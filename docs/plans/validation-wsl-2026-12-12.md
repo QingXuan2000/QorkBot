@@ -702,4 +702,4 @@ Grep 搜索改为每次执行只安全打开一次 workspace 根目录，并对�
 
 ### 2026-12-14 Bash printf 常用格式
 
-对照 OMP 固定提交 18eece4314290ecd302b71734673f91027b47c63 的 bash/vm/builtins/printf.rs，将与 QorkBot evaluator 解耦的格式转换规则移植到现有 builtin：%s/%c、%d/%i/%u/%o/%x/%X、%%，标志位、宽度/精度、整数长度修饰符、格式串按参数重放，以及 \n/\t/反斜杠转义。宽度和精度受 Shell 的 64 KiB 资源限额约束；动态宽度、浮点及 OMP 依赖 shell state 的 %b/%q/%n 未接入，仍明确失败。GNU Bash 差分覆盖补零、左对齐、符号、八/十六进制、精度和格式串重放。真实 Gateway Sandbox Bash 用例覆盖 %04d 输出。GNU Bash 差分及 Bash crate 57+4+2 测试通过；Native toolchain 发布构建/Engine smoke、根目录 pnpm check 和目标 Sandbox E2E（1 passed）通过。
+对照 OMP 固定提交 18eece4314290ecd302b71734673f91027b47c63 的 bash/vm/builtins/printf.rs，将与 QorkBot evaluator 解耦的格式转换规则移植到现有 builtin：%s/%c、%d/%i/%u/%o/%x/%X、%%，标志位、宽度/精度、整数长度修饰符、格式串按参数重放，以及 \n/\t/反斜杠转义。宽度和精度受 Shell 的 64 KiB 资源限额约束；动态宽度、浮点及 OMP 依赖 shell state 的 %q/%n 未接入，仍明确失败；%b 复用 OMP 的转义消耗和 \c 停止语义，八进制/十六进制字节限制在 UTF-8 文本范围内。GNU Bash 差分覆盖补零、左对齐、符号、八/十六进制、精度、格式串重放，以及 %b 的八/十六进制/Unicode 转义、\c 和格式串 ESC 转义。真实 Gateway Sandbox Bash 用例覆盖 %04d 和 %b 输出。GNU Bash 差分及 Bash crate 57+4+2 测试通过；Native toolchain 发布构建/Engine smoke、根目录 pnpm check 和目标 Sandbox E2E（1 passed）通过。

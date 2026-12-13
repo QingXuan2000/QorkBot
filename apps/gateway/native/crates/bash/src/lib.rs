@@ -86,6 +86,110 @@ fn text(b: &[u8]) -> Result<&str> {
     std::str::from_utf8(b).map_err(|_| "bash_invalid_utf8")
 }
 
+fn printf_escape(input: &str, for_b: bool) -> Result<(String, usize, bool)> {
+    let bytes = input.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return Ok(("\\".to_owned(), 0, false));
+    };
+    let mut used = 1;
+    let value = match first {
+        b'a' => "\x07".to_owned(),
+        b'b' => "\x08".to_owned(),
+        b'e' | b'E' => "\x1b".to_owned(),
+        b'f' => "\x0c".to_owned(),
+        b'n' => "\n".to_owned(),
+        b'r' => "\r".to_owned(),
+        b't' => "\t".to_owned(),
+        b'v' => "\x0b".to_owned(),
+        b'0'..=b'7' => {
+            let mut number = u32::from(first - b'0');
+            let mut remaining = 2 + usize::from(first == b'0' && for_b);
+            while remaining > 0 {
+                let Some(&digit) = bytes.get(used) else { break };
+                if !(b'0'..=b'7').contains(&digit) {
+                    break;
+                }
+                number = number * 8 + u32::from(digit - b'0');
+                used += 1;
+                remaining -= 1;
+            }
+            let byte = (number & 0xff) as u8;
+            if byte > 0x7f {
+                return Err("bash_invalid_utf8");
+            }
+            char::from(byte).to_string()
+        }
+        b'x' | b'u' | b'U' => {
+            let max_digits = match first {
+                b'x' => 2,
+                b'u' => 4,
+                _ => 8,
+            };
+            let mut number = 0u32;
+            let mut count = 0;
+            while count < max_digits {
+                let Some(&digit) = bytes.get(used) else { break };
+                let Some(hex) = hex_digit(digit) else { break };
+                number = number.checked_mul(16).and_then(|n| n.checked_add(u32::from(hex)))
+                    .ok_or(UNSUPPORTED)?;
+                used += 1;
+                count += 1;
+            }
+            if count == 0 {
+                return Ok(("\\".to_owned(), 0, false));
+            }
+            if first == b'x' {
+                if number > 0x7f {
+                    return Err("bash_invalid_utf8");
+                }
+                char::from(number as u8).to_string()
+            } else {
+                char::from_u32(number).ok_or("bash_invalid_utf8")?.to_string()
+            }
+        }
+        b'\\' => "\\".to_owned(),
+        b'\'' | b'"' | b'?' if !for_b => char::from(first).to_string(),
+        b'c' if for_b => return Ok((String::new(), 1, true)),
+        _ => return Ok(("\\".to_owned(), 0, false)),
+    };
+    Ok((value, used, false))
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn expand_printf_b(value: &str) -> Result<(String, bool)> {
+    let mut expanded = String::new();
+    let mut index = 0;
+    let mut stop = false;
+    while index < value.len() {
+        let rest = &value[index..];
+        if !rest.starts_with('\\') {
+            let character = rest.chars().next().ok_or(UNSUPPORTED)?;
+            expanded.push(character);
+            index += character.len_utf8();
+        } else {
+            let (decoded, used, stop_here) = printf_escape(&rest[1..], true)?;
+            expanded.push_str(&decoded);
+            index += 1 + used;
+            if stop_here {
+                stop = true;
+                break;
+            }
+        }
+        if expanded.len() > LIMIT {
+            return Err(RESOURCE);
+        }
+    }
+    Ok((expanded, stop))
+}
+
 fn read_chars(line: &str, raw: bool) -> Vec<(char, bool)> {
     let mut chars = line.chars().peekable();
     let mut result = Vec::new();
@@ -1147,19 +1251,18 @@ impl Run<'_> {
                 let bytes = fmt.as_bytes();
                 let mut arg_index = 0;
                 let mut rendered = String::new();
+                let mut stop = false;
                 loop {
                     let pass_start = arg_index;
                     let mut i = 0;
                     while i < bytes.len() {
                         if bytes[i] == b'\\' {
-                            i += 1;
-                            match bytes.get(i) {
-                                Some(b'n') => rendered.push('\n'),
-                                Some(b't') => rendered.push('\t'),
-                                Some(b'\\') => rendered.push('\\'),
-                                _ => return Err(UNSUPPORTED),
+                            let (decoded, used, _) = printf_escape(&fmt[i + 1..], false)?;
+                            rendered.push_str(&decoded);
+                            i += 1 + used;
+                            if rendered.len() > LIMIT {
+                                return Err(RESOURCE);
                             }
-                            i += 1;
                             continue;
                         }
                         if bytes[i] != b'%' {
@@ -1233,13 +1336,29 @@ impl Run<'_> {
                         i += 1;
                         let value = values.get(arg_index).copied().unwrap_or("");
                         arg_index = arg_index.saturating_add(1);
-                        if conversion == b's' || conversion == b'c' {
-                            let body = if conversion == b'c' {
-                                value.chars().next().map_or_else(|| "\0".to_owned(), |ch| ch.to_string())
+                        if conversion == b's' || conversion == b'c' || conversion == b'b' {
+                            let (mut body, stop_after) = if conversion == b'b' {
+                                expand_printf_b(value)?
+                            } else if conversion == b'c' {
+                                (value.chars().next().map_or_else(|| "\0".to_owned(), |ch| ch.to_string()), false)
                             } else {
-                                value.chars().take(precision.unwrap_or(usize::MAX)).collect()
+                                (value.to_owned(), false)
                             };
-                            let size = body.chars().count();
+                            if let Some(limit) = precision {
+                                if conversion == b'b' {
+                                    let mut end = 0;
+                                    for character in body.chars() {
+                                        if end + character.len_utf8() > limit {
+                                            break;
+                                        }
+                                        end += character.len_utf8();
+                                    }
+                                    body.truncate(end);
+                                } else {
+                                    body = body.chars().take(limit).collect();
+                                }
+                            }
+                            let size = if conversion == b'b' { body.len() } else { body.chars().count() };
                             let padding = " ".repeat(width.saturating_sub(size));
                             if left {
                                 rendered.push_str(&body);
@@ -1250,6 +1369,10 @@ impl Run<'_> {
                             }
                             if rendered.len() > LIMIT {
                                 return Err(RESOURCE);
+                            }
+                            if stop_after {
+                                stop = true;
+                                break;
                             }
                             continue;
                         }
@@ -1315,7 +1438,7 @@ impl Run<'_> {
                             return Err(RESOURCE);
                         }
                     }
-                    if arg_index == pass_start || arg_index >= values.len() {
+                    if stop || arg_index == pass_start || arg_index >= values.len() {
                         break;
                     }
                 }
