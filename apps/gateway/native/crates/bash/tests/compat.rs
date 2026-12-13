@@ -1,0 +1,199 @@
+use qorkbot_bash::{Host, execute};
+struct NoIo;
+impl Host for NoIo {
+    fn read(&self, _: &str) -> Result<String, &'static str> {
+        Err("read_denied")
+    }
+    fn glob(&self, _: &str) -> Result<Vec<String>, &'static str> {
+        Err("glob_denied")
+    }
+}
+
+struct Files;
+impl Host for Files {
+    fn read(&self, _: &str) -> Result<String, &'static str> {
+        Err("read_denied")
+    }
+    fn glob(&self, _: &str) -> Result<Vec<String>, &'static str> {
+        Err("glob_denied")
+    }
+    fn file_test(
+        &self,
+        path: &str,
+        test: qorkbot_bash::FileTest,
+    ) -> Result<bool, &'static str> {
+        let (is_file, is_dir, bytes) = match path {
+            "file.txt" => (true, false, 4),
+            "empty.txt" => (true, false, 0),
+            "folder" => (false, true, 0),
+            _ => return Ok(false),
+        };
+        Ok(match test {
+            qorkbot_bash::FileTest::Exists => true,
+            qorkbot_bash::FileTest::RegularFile => is_file,
+            qorkbot_bash::FileTest::Directory => is_dir,
+            qorkbot_bash::FileTest::NonEmpty => bytes > 0,
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn compare_gnu_bash() {
+    for script in [
+        // omp-shell tests/obash.rs: for_loop_prints_one_two
+        "for i in 1 2; do echo $i; done",
+        "echo $((2+2)) $((1 + 2 * 3))",
+        "((0))",
+        "((4))",
+        "n=7; echo $((n-2))",
+        "for ((i=0; i<3; i++)); do echo $i; done",
+        "case feature in f*) echo prefix;; *) echo other;; esac",
+        "case abc in [a-z][a-z][a-z]) echo letters;; esac",
+        "case x in x) echo first;;& *) echo fallback;; esac",
+        "case x in x) echo first;& y) echo second;; esac",
+        "[[ -n value && 2 -lt 3 ]] && echo condition",
+        "[[ abc == a* ]] && echo pattern",
+        "[[ abc == \"a*\" ]] || echo literal-pattern",
+        "case star in \"*\") echo literal-star;; *) echo wrong;; esac",
+        "case value in \"*\") echo wrong;; *) echo quoted-pattern;; esac",
+        "[[ value != other ]] || echo wrong",
+        r"echo $'first\tsecond\nthird'",
+        "x=$(false); echo $?; x=$(echo hi); echo $x",
+        r#"x='two words'; echo "$x" a\ b '$x'"#,
+        r#"echo "$(printf '%s\n' abc)" "#,
+        r#"false && echo no || echo $?; ! true"#,
+        r##"f(){ printf '%s:%s\n' "$1" "$#"; }; f 'a b' c"##,
+        r#"f(){ printf '<%s>\n' "$@"; }; f 'two words' '' tail"#,
+        r#"f(){ printf '<%s>\n' pre"$@"post; }; f 'two words' '' tail"#,
+        r#"f(){ printf '<%s>\n' pre"$@"post; }; f"#,
+        r#"f(){ printf '<%s>\n' "$*"; }; f 'two words' '' tail"#,
+        r#"items=(one 'two words' ''); printf '<%s>\n' pre"${items[@]}"post"#,
+        r#"items=(one 'two words' ''); printf '<%s>\n' "${items[*]}""#,
+        r#"for i in one two; do if [ "$i" = one ]; then echo 1; else echo "$i"; fi; done"#,
+        r#"x=y; while test "$x" = y; do echo ok; x=n; done"#,
+        r#"printf '%s\n' a b c | cat | wc -l"#,
+        r#"wc -w <<< "one two""#,
+        r#"echo start; (exit 7); echo $?; exit 3; echo skipped"#,
+        r#"x=abc; echo "${#x}" "${missing:-default}""#,
+        r#"echo "${missing-default}"; echo "${missing:=fallback}" "$missing"; echo "${missing:+set}""#,
+        r#"empty=; echo "${empty:-fallback}" "${empty:+wrong}"; echo "${empty:=assigned}" "$empty""#,
+        r#"x="a b"; printf '<%s>\n' $x "$x" "" "#,
+        r#"x=before; echo hi | x=after; echo "$x""#,
+        r#"items=(one 'two words' ''); printf '<%s>\n' "${items[@]}""#,
+        r#"items=([2]=three [0]=one); items+=(four); printf '<%s>\n' "${items[@]}""#,
+        r#"items=(one two); items[4]=five; printf '%s:%s:%s\n' "${#items[@]}" "${items[0]}" "${items[4]}""#,
+        r#"items=(one 'two words'); for item in "${items[@]}"; do printf '<%s>\n' "$item"; done"#,
+        r#"items=(one two); unset items; echo "${#items[@]}""#,
+        r#"items=(one); items[0]+=two; items+=(three); printf '<%s>\n' "${items[@]}""#,
+        r#"x=abcabc; printf '%s:%s:%s:%s\n' "${x#a*c}" "${x##a*c}" "${x%a*c}" "${x%%a*c}""#,
+        r#"x=abcdef; printf '%s:%s:%s\n' "${x:1:3}" "${x: -2}" "${x:2}""#,
+        r#"x=abcabc; printf '%s:%s:%s:%s:%s\n' "${x/a/X}" "${x//a/X}" "${x/#a/X}" "${x/%bc/X}" "${x/b*c/X}""#,
+        r#"x=abcabc; printf '%s:%s\n' "${x/bc/}" "${x/bc/Z}""#,
+        r#"x=abc; echo "${x/b/&X}""#,
+    ] {
+        let oracle = std::process::Command::new("/bin/bash")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .args(["--noprofile", "--norc", "-c", script])
+            .output()
+            .unwrap();
+        assert!(oracle.stderr.is_empty(), "{script}");
+        assert_eq!(
+            execute(script, &NoIo),
+            Ok((
+                String::from_utf8(oracle.stdout).unwrap(),
+                oracle.status.code().unwrap() as u8
+            )),
+            "{script}"
+        );
+    }
+}
+
+#[test]
+fn closed_and_bounded() {
+    for (script, err) in [
+        ("echo '", "bash_parse_error"),
+        ("echo hi >file", "bash_write_redirect_denied"),
+        ("sleep 10", "bash_external_process_denied"),
+        ("while true; do :; done", "bash_resource_limit"),
+        ("f(){ f; }; f", "bash_resource_limit"),
+        ("echo hi &", "bash_unsupported_syntax"),
+        ("cat < file", "read_denied"),
+        ("echo $((1/0))", "bash_arithmetic_error"),
+    ] {
+        assert_eq!(execute(script, &NoIo), Err(err), "{script}");
+    }
+    assert_eq!(execute("x=a", &NoIo), Ok((String::new(), 0)));
+    assert_eq!(execute("echo \"$x\"", &NoIo), Ok(("\n".into(), 0)));
+    let large_subject = "a".repeat(2_000);
+    let large_pattern = "*a".repeat(1_000);
+    assert_eq!(execute(&format!("[[ {large_subject} == {large_pattern} ]]"), &NoIo), Err("bash_resource_limit"));
+}
+
+#[test]
+fn workspace_file_conditions() {
+    for (script, expected) in [
+        ("[[ -e file.txt ]] && echo file", "file\n"),
+        ("[[ -f file.txt && -s file.txt ]] && echo nonempty", "nonempty\n"),
+        ("[[ -d folder ]] && echo directory", "directory\n"),
+        ("[[ -e missing ]] || echo missing", "missing\n"),
+        ("[ -f file.txt ] && echo test-builtin", "test-builtin\n"),
+        ("test -d folder && echo test-directory", "test-directory\n"),
+        ("[ -s empty.txt ] || echo empty", "empty\n"),
+    ] {
+        assert_eq!(execute(script, &Files), Ok((expected.into(), 0)), "{script}");
+    }
+    assert_eq!(
+        execute("[[ -f file.txt ]]", &NoIo),
+        Err("bash_file_test_denied")
+    );
+    assert_eq!(
+        execute("[[ -r file.txt ]]", &Files),
+        Err("bash_unsupported_syntax")
+    );
+}
+
+// Test double with a single fixed executable. Production uses the denying host.
+#[cfg(target_os = "linux")]
+#[test]
+fn external_stage_contract() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    struct Filter;
+    impl Host for Filter {
+        fn read(&self, p: &str) -> Result<String, &'static str> {
+            NoIo.read(p)
+        }
+        fn glob(&self, p: &str) -> Result<Vec<String>, &'static str> {
+            NoIo.glob(p)
+        }
+        fn external(&self, argv: &[String], input: &str) -> Result<(String, u8), &'static str> {
+            assert_eq!(argv, ["tr", "a-z", "A-Z"]);
+            let mut child = Command::new("/usr/bin/tr")
+                .args(["a-z", "A-Z"])
+                .env_clear()
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.as_bytes())
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            Ok((
+                String::from_utf8(output.stdout).unwrap(),
+                output.status.code().unwrap() as u8,
+            ))
+        }
+    }
+    assert_eq!(
+        execute("echo example | tr a-z A-Z", &Filter),
+        Ok(("EXAMPLE\n".into(), 0))
+    );
+}

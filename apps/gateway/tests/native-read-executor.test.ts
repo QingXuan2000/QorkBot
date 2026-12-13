@@ -1,0 +1,283 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import { assertRunExecutionSettlementSafe } from '../src/modules/execution/settlement-safety.js';
+import { NativeReadExecutor } from '../src/modules/execution/native-read-executor.js';
+import { GatewayStore } from '../src/modules/store/sqlite-store.js';
+import { WorkerPool } from '../src/worker/pool.js';
+
+const engineBinary = fileURLToPath(new URL('../native/bin/qorkbot-engine', import.meta.url));
+const workerEntry = fileURLToPath(new URL('../dist/worker/index.js', import.meta.url));
+let dataDirectory: string | undefined;
+let workspace: string | undefined;
+let store: GatewayStore | undefined;
+let workerPool: WorkerPool | undefined;
+
+
+function seedReadScenario(toolName = 'read', toolPath = 'hello.txt', mode?: 'process' | 'gnu', authorized = true) {
+  const botId = randomUUID();
+  const runId = randomUUID();
+  const toolCallId = randomUUID();
+  const invocationId = randomUUID();
+  const profileId = randomUUID();
+  const providerToolCallId = randomUUID();
+  const args = toolName === 'bash' ? { command: toolPath, ...(mode ? { mode } : {}) } : toolName === 'glob' || toolName === 'grep' ? { pattern: toolPath } : { path: toolPath };
+  const requestDigest = createHash('sha256').update(JSON.stringify(args)).digest('hex');
+  const now = Date.now();
+  const content = 'Registry-backed isolated read\n';
+  writeFileSync(join(workspace!, 'hello.txt'), content, { mode: 0o400 });
+  store!.transaction((db) => {
+    db.prepare(`INSERT INTO bots(id,name,lifecycle_status,workspace_path,model,active_run_id,current_permission_profile_id,created_at,updated_at)
+      VALUES (?,?,'enabled',?,'mock/default',?,?,?,?)`).run(botId, botId, workspace!, runId, profileId, now, now);
+    db.prepare('INSERT INTO permission_profiles(id,bot_id,version,profile,created_at) VALUES (?,?,1,?,?)')
+      .run(profileId, botId, JSON.stringify({ tools: mode && authorized ? [toolName, 'bash_process'] : [toolName] }), now);
+    db.prepare(`INSERT INTO runs(id,bot_id,permission_profile_id,admission_sequence,context_version,status,trigger_type,trigger_snapshot,
+      deadline_at,created_at,updated_at) VALUES (?,?,?,1,1,'running','interactive','{}',?,?,?)`)
+      .run(runId, botId, profileId, now + 60_000, now, now);
+    db.prepare(`INSERT INTO model_invocations(id,run_id,ordinal,provider,model,status,transport_status,usage_status,
+      request_digest,request_snapshot,response,created_at) VALUES (?,?,1,'fixture','fixture','completed','succeeded','reported',?,'{}',?,?)`)
+      .run(invocationId, runId, 'a'.repeat(64), JSON.stringify({ text: '', toolCalls: [
+        { providerToolCallId, name: toolName, arguments: args },
+      ] }), now);
+    db.prepare(`INSERT INTO tool_calls(id,bot_id,run_id,invocation_id,provider_tool_call_id,ordinal,tool_name,arguments,
+      request_digest,status,idempotency_class,created_at,updated_at)
+      VALUES (?,?,?,?,?,1,?,?,?,'intent_committed','read_only',?,?)`)
+      .run(toolCallId, botId, runId, invocationId, providerToolCallId, toolName, JSON.stringify(args), requestDigest, now, now);
+    db.prepare(`INSERT INTO messages(id,bot_id,run_id,tool_call_id,model_invocation_id,message_ordinal,role,source,content,
+      visibility,content_trust,instruction_authority,provenance,created_at)
+      VALUES (?,?,?, ?,?,1,'tool','tool_reference',NULL,'staged','unknown','data','[]',?)`)
+      .run(randomUUID(), botId, runId, toolCallId, invocationId, now);
+    db.prepare('UPDATE runs SET checkpoint=? WHERE id=?').run(JSON.stringify({ version: 1, runId, phase: 'execute_tool',
+      step: 0, invocationId, pendingToolCallId: toolCallId, updatedAt: now }), runId);
+  });
+  return { botId, runId, toolCallId, args, requestDigest, content };
+}
+
+afterEach(async () => {
+  if (workerPool) { await workerPool.close(); workerPool = undefined; }
+  store?.close();
+  store = undefined;
+  if (dataDirectory) rmSync(dataDirectory, { recursive: true, force: true });
+  if (workspace) rmSync(workspace, { recursive: true, force: true });
+  dataDirectory = undefined;
+  workspace = undefined;
+});
+
+describe('Native read execution through Registry and Receipt adoption', () => {
+  const integration = it.skipIf(process.env.QORKBOT_NATIVE_INTEGRATION !== '1' || !existsSync(engineBinary) || !existsSync(workerEntry));
+  async function bashFixture(command: string, mode: 'process' | 'gnu', authorized = true) {
+    dataDirectory = mkdtempSync(join(tmpdir(), 'qorkbot-bash-data-'));
+    workspace = mkdtempSync(join(tmpdir(), 'qorkbot-bash-workspace-'));
+    store = await GatewayStore.open(dataDirectory);
+    const { toolCallId } = seedReadScenario('bash', command, mode, authorized);
+    workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000,
+      receiptSpoolDirectory: join(dataDirectory, 'execution', 'receipts') });
+    return { executor: new NativeReadExecutor(store, dataDirectory, workerPool), toolCallId };
+  }
+
+  integration.each(['process','gnu'] as const)('uses a disposable overlay for %s', async (mode) => {
+    const script = mode === 'process'
+      ? 'echo hello > out; echo world >> out; cat out | tr a-z A-Z; python3 -c \'import sys;print("diagnostic",file=sys.stderr)\'; exit 7'
+      : 'set -o pipefail; a=(hello world); printf "%s\\n" "${a[@]}" >out; tr a-z A-Z <out; echo diagnostic >&2; exit 7';
+    const { executor, toolCallId } = await bashFixture(script, mode);
+    expect(await executor.execute({ toolCallId })).toMatchObject({ stdout: 'HELLO\nWORLD\n', stderr: 'diagnostic\n', exitCode: 7 });
+    expect(existsSync(join(workspace!, 'out'))).toBe(false);
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
+  integration('checks overlay toolchain availability and discards overwrites', async () => {
+    const {executor,toolCallId} = await bashFixture(
+      'set -e; git --version; node --version; npm --version; chmod u+w hello.txt; echo changed >hello.txt; cat hello.txt', 'gnu');
+    const result = await executor.execute({ toolCallId });
+    expect(result).toMatchObject({exitCode:0,stdout:expect.stringMatching(/^git version .+\nv\d+.*\n\d+.*\nchanged\n$/)});
+    expect(readFileSync(join(workspace!, 'hello.txt'),'utf8')).toEqual('Registry-backed isolated read\n');
+  }, 30000);
+
+  integration('limits overlay output without returning partial results', async () => {
+    const {executor,toolCallId} = await bashFixture('yes long', 'process');
+    await expect(executor.execute({toolCallId})).rejects.toThrow('bash_output_limit');
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
+  integration('requires explicit process permission before prepare', async () => {
+    const { executor, toolCallId } = await bashFixture('true', 'gnu', false);
+    await expect(executor.execute({toolCallId})).rejects.toThrow('native_bash_process_permission_denied');
+    expect(workerPool!.activeCount).toBe(0);
+  });
+
+  integration('interrupts running Bash and closes its cgroup', async () => {
+    const { executor, toolCallId } = await bashFixture('sleep 12', 'process');
+    const controller = new AbortController();
+    const pending = executor.execute({toolCallId,signal:controller.signal});
+    const timer = setTimeout(() => controller.abort(), 5500);
+    try { await expect(pending).rejects.toThrow('bash_cancelled'); }
+    finally { clearTimeout(timer); }
+    expect(workerPool!.activeCount).toBe(0);
+    expect(store!.read(db => db.prepare('SELECT lifecycle_status FROM execution_instances WHERE tool_call_id=?').get(toolCallId)))
+      .toMatchObject({lifecycle_status:'stopped'});
+  }, 30000);
+
+  it.skipIf(process.env.QORKBOT_NATIVE_INTEGRATION !== '1' || !existsSync(engineBinary) || !existsSync(workerEntry))(
+    'runs read-only Bash through the sandbox and adopts a nonzero shell status', async () => {
+      dataDirectory = mkdtempSync(join(tmpdir(), 'qorkbot-native-bash-data-'));
+      workspace = mkdtempSync(join(tmpdir(), 'qorkbot-native-bash-workspace-'));
+      store = await GatewayStore.open(dataDirectory);
+      const { runId, toolCallId } = seedReadScenario('bash', 'i=1; echo $((i+1)); items=(one \'two words\'); printf \'<%s>\\n\' "${items[@]}"; x=abcabc; echo "${x#a*c}"; echo "${x//a/X}"; echo "${x: -2}"; for ((i=1; i<=3; i++)); do echo $i; done; case hello.txt in h*.txt) echo case-matched;; esac; if [[ hello.txt == h*.txt && -n yes ]]; then echo conditional; fi; if [[ hello.txt == \"h*.txt\" ]]; then echo wrong-quote; else echo quote-correct; fi; echo ${missing:=fallback}:$missing; echo *.txt; cat < hello.txt | wc -l; f(){ printf \'<%s>\\n\' "$@"; }; f \'two words\' \'\' tail; exit 7');
+      workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000,
+        receiptSpoolDirectory: join(dataDirectory, 'execution', 'receipts') });
+      const result = await new NativeReadExecutor(store, dataDirectory, workerPool).execute({ toolCallId });
+      expect(result).toMatchObject({ stdout: '2\n<one>\n<two words>\nabc\nXbcXbc\nbc\n1\n2\n3\ncase-matched\nconditional\nquote-correct\nfallback:fallback\nhello.txt\n1\n<two words>\n<>\n<tail>\n', stderr: '', exitCode: 7 });
+      expect(store.read((db) => db.prepare('SELECT status FROM tool_calls WHERE id=?').get(toolCallId)))
+        .toMatchObject({ status: 'succeeded' });
+      store.read((db) => assertRunExecutionSettlementSafe(db, runId));
+    }, 30_000);
+
+  it.skipIf(process.env.QORKBOT_NATIVE_INTEGRATION !== '1' || !existsSync(engineBinary) || !existsSync(workerEntry))(
+    'persists a one-shot launch, verifies Supervisor closure and atomically adopts a read-only result', async () => {
+      dataDirectory = mkdtempSync(join(tmpdir(), 'qorkbot-native-read-data-'));
+      workspace = mkdtempSync(join(tmpdir(), 'qorkbot-native-read-workspace-'));
+      store = await GatewayStore.open(dataDirectory);
+      const { runId, toolCallId, content } = seedReadScenario();
+
+      workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDirectory, 'execution', 'receipts') });
+      const result = await new NativeReadExecutor(store, dataDirectory, workerPool).execute({ toolCallId });
+      expect(result).toMatchObject({ content, bytesRead: Buffer.byteLength(content) });
+      expect(store.read((db) => db.prepare(`SELECT t.status,t.selected_execution_id AS selectedExecutionId,
+          t.current_execution_id AS currentExecutionId,e.launch_status AS launchStatus,e.lifecycle_status AS lifecycleStatus,
+          e.outcome,e.effect_status AS effectStatus,r.adopted_at AS adoptedAt,r.spool_deleted_at AS spoolDeletedAt
+        FROM tool_calls t JOIN execution_instances e ON e.id=t.selected_execution_id
+        JOIN execution_receipts r ON r.execution_id=e.id WHERE t.id=?`).get(toolCallId)))
+        .toMatchObject({ status: 'succeeded', selectedExecutionId: result.executionId, currentExecutionId: null,
+          launchStatus: 'closed', lifecycleStatus: 'stopped', outcome: 'succeeded', effectStatus: 'none' });
+      expect(store.read((db) => db.prepare('SELECT adopted_at AS adoptedAt,spool_deleted_at AS spoolDeletedAt FROM execution_receipts WHERE execution_id=?')
+        .get(result.executionId))).toMatchObject({ adoptedAt: expect.any(Number), spoolDeletedAt: expect.any(Number) });
+      expect(() => store!.read((db) => assertRunExecutionSettlementSafe(db, runId))).not.toThrow();
+    }, 45_000,
+  );
+
+  it.skipIf(process.env.QORKBOT_NATIVE_INTEGRATION !== '1' || !existsSync(engineBinary) || !existsSync(workerEntry))(
+    'starts the launch window after waiting for a reusable Worker', async () => {
+      dataDirectory = mkdtempSync(join(tmpdir(), 'qorkbot-native-read-queue-deadline-data-'));
+      workspace = mkdtempSync(join(tmpdir(), 'qorkbot-native-read-queue-deadline-workspace-'));
+      store = await GatewayStore.open(dataDirectory);
+      const { toolCallId, content } = seedReadScenario();
+      workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000,
+        receiptSpoolDirectory: join(dataDirectory, 'execution', 'receipts') });
+      const heldLease = await workerPool.acquire();
+      await new Promise((resolve) => setTimeout(resolve, 10_100));
+      heldLease.release();
+
+      const result = await new NativeReadExecutor(store, dataDirectory, workerPool).execute({ toolCallId });
+      expect(result).toMatchObject({ content, bytesRead: Buffer.byteLength(content) });
+      expect(store.read((db) => db.prepare('SELECT status FROM tool_calls WHERE id=?').get(toolCallId)))
+        .toEqual({ status: 'succeeded' });
+    }, 45_000,
+  );
+
+  it.skipIf(process.env.QORKBOT_NATIVE_INTEGRATION !== '1' || !existsSync(engineBinary) || !existsSync(workerEntry))(
+    'executes and adopts a sandboxed stat result through the real Engine and Receipt path', async () => {
+      dataDirectory = mkdtempSync(join(tmpdir(), 'qorkbot-native-stat-data-'));
+      workspace = mkdtempSync(join(tmpdir(), 'qorkbot-native-stat-workspace-'));
+      store = await GatewayStore.open(dataDirectory);
+      const { toolCallId } = seedReadScenario('stat');
+
+      workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDirectory, 'execution', 'receipts') });
+      const result = await new NativeReadExecutor(store, dataDirectory, workerPool).execute({ toolCallId });
+      expect(result).toMatchObject({ toolName: 'stat', kind: 'file', bytes: Buffer.byteLength('Registry-backed isolated read\n') });
+      expect(store.read((db) => db.prepare('SELECT status,logical_result FROM tool_calls WHERE id=?').get(toolCallId)))
+        .toEqual({ status: 'succeeded', logical_result: JSON.stringify({
+          bytes: Buffer.byteLength('Registry-backed isolated read\n'), kind: 'file',
+        }) });
+      expect(store.read((db) => db.prepare('SELECT adopted_at,spool_deleted_at FROM execution_receipts WHERE execution_id=?')
+        .get(result.executionId))).toMatchObject({ adopted_at: expect.any(Number), spool_deleted_at: expect.any(Number) });
+    }, 45_000,
+  );
+
+  it.skipIf(process.env.QORKBOT_NATIVE_INTEGRATION !== '1' || !existsSync(engineBinary) || !existsSync(workerEntry))(
+    'lists a bounded workspace directory through the real Engine and adopts its Receipt', async () => {
+      dataDirectory = mkdtempSync(join(tmpdir(), 'qorkbot-native-list-data-'));
+      workspace = mkdtempSync(join(tmpdir(), 'qorkbot-native-list-workspace-'));
+      store = await GatewayStore.open(dataDirectory);
+      const { toolCallId } = seedReadScenario('list', '.');
+      workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDirectory, 'execution', 'receipts') });
+      const result = await new NativeReadExecutor(store, dataDirectory, workerPool).execute({ toolCallId });
+      const entries = [{ name: 'hello.txt', kind: 'file', bytes: Buffer.byteLength('Registry-backed isolated read\n') }];
+      expect(result).toMatchObject({ toolName: 'list', entries });
+      expect(store.read((db) => db.prepare('SELECT status,logical_result FROM tool_calls WHERE id=?').get(toolCallId)))
+        .toEqual({ status: 'succeeded', logical_result: JSON.stringify({ entries: [{ bytes: entries[0]!.bytes, kind: entries[0]!.kind, name: entries[0]!.name }] }) });
+      expect(store.read((db) => db.prepare('SELECT adopted_at,spool_deleted_at FROM execution_receipts WHERE execution_id=?').get(result.executionId)))
+        .toMatchObject({ adopted_at: expect.any(Number), spool_deleted_at: expect.any(Number) });
+    }, 45_000,
+  );
+
+  it.skipIf(process.env.QORKBOT_NATIVE_INTEGRATION !== '1' || !existsSync(engineBinary) || !existsSync(workerEntry))(
+    'matches a bounded workspace glob through the real Engine and adopts its Receipt', async () => {
+      dataDirectory = mkdtempSync(join(tmpdir(), 'qorkbot-native-glob-data-'));
+      workspace = mkdtempSync(join(tmpdir(), 'qorkbot-native-glob-workspace-'));
+      store = await GatewayStore.open(dataDirectory);
+      const { toolCallId } = seedReadScenario('glob', '**/*.txt');
+      workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDirectory, 'execution', 'receipts') });
+      const result = await new NativeReadExecutor(store, dataDirectory, workerPool).execute({ toolCallId });
+      expect(result).toMatchObject({ toolName: 'glob', matches: ['hello.txt'] });
+      expect(store.read((db) => db.prepare('SELECT status,logical_result FROM tool_calls WHERE id=?').get(toolCallId)))
+        .toEqual({ status: 'succeeded', logical_result: JSON.stringify({ matches: ['hello.txt'] }) });
+      expect(store.read((db) => db.prepare('SELECT adopted_at,spool_deleted_at FROM execution_receipts WHERE execution_id=?').get(result.executionId)))
+        .toMatchObject({ adopted_at: expect.any(Number), spool_deleted_at: expect.any(Number) });
+    }, 45_000,
+  );
+
+  it.skipIf(process.env.QORKBOT_NATIVE_INTEGRATION !== '1' || !existsSync(engineBinary) || !existsSync(workerEntry))(
+    'searches workspace text through the real Engine and adopts matching lines', async () => {
+      dataDirectory = mkdtempSync(join(tmpdir(), 'qorkbot-native-grep-data-'));
+      workspace = mkdtempSync(join(tmpdir(), 'qorkbot-native-grep-workspace-'));
+      store = await GatewayStore.open(dataDirectory);
+      const { toolCallId } = seedReadScenario('grep', 'Registry-backed');
+      workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDirectory, 'execution', 'receipts') });
+      const result = await new NativeReadExecutor(store, dataDirectory, workerPool).execute({ toolCallId });
+      const matches = [{ line: 1, path: 'hello.txt', text: 'Registry-backed isolated read' }];
+      expect(result).toMatchObject({ toolName: 'grep', matches });
+      expect(store.read((db) => db.prepare('SELECT status,logical_result FROM tool_calls WHERE id=?').get(toolCallId)))
+        .toEqual({ status: 'succeeded', logical_result: JSON.stringify({ matches }) });
+      expect(store.read((db) => db.prepare('SELECT adopted_at,spool_deleted_at FROM execution_receipts WHERE execution_id=?').get(result.executionId)))
+        .toMatchObject({ adopted_at: expect.any(Number), spool_deleted_at: expect.any(Number) });
+    }, 45_000,
+  );
+
+  it.skipIf(process.env.QORKBOT_NATIVE_INTEGRATION !== '1' || !existsSync(engineBinary) || !existsSync(workerEntry)).each(['read', 'bash'])(
+    'revokes and closes a prepared %s execution after authorization and before dispatch', async (tool) => {
+      dataDirectory = mkdtempSync(join(tmpdir(), 'qorkbot-native-read-cancel-data-'));
+      workspace = mkdtempSync(join(tmpdir(), 'qorkbot-native-read-cancel-workspace-'));
+      store = await GatewayStore.open(dataDirectory);
+      const scenario = tool === 'bash' ? seedReadScenario('bash', 'echo cancelled') : seedReadScenario();
+      workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDirectory, 'execution', 'receipts') });
+      const controller = new AbortController();
+      let abortChecks = 0;
+      const signal = new Proxy(controller.signal, {
+        get(target, property, receiver) {
+          if (property === 'throwIfAborted') return () => {
+            abortChecks++;
+            if (abortChecks === 4) controller.abort(new Error('cancel_before_launch'));
+            target.throwIfAborted();
+          };
+          const value = Reflect.get(target, property, receiver) as unknown;
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      await expect(new NativeReadExecutor(store, dataDirectory, workerPool).execute({
+        toolCallId: scenario.toolCallId, signal,
+      })).rejects.toThrow('cancel_before_launch');
+      expect(abortChecks).toBe(4);
+      expect(store.read((db) => db.prepare(`SELECT e.launch_status AS launchStatus,e.lifecycle_status AS lifecycleStatus,
+          e.start_status AS startStatus,e.process_status AS processStatus,e.outcome,t.current_execution_id AS currentExecutionId,
+          r.adopted_at AS adoptedAt FROM execution_instances e JOIN tool_calls t ON t.id=e.tool_call_id
+          JOIN execution_receipts r ON r.execution_id=e.id WHERE t.id=?`).get(scenario.toolCallId)))
+        .toMatchObject({ launchStatus: 'closed', lifecycleStatus: 'not_started', startStatus: 'not_started',
+          processStatus: 'not_applicable', outcome: 'not_started', currentExecutionId: expect.any(String), adoptedAt: null });
+      expect(workerPool.activeCount).toBe(0);
+    }, 45_000,
+  );
+
+});

@@ -655,3 +655,7 @@ Grep 搜索改为每次执行只安全打开一次 workspace 根目录，并对�
 ### 2026-12-14 Gateway 全量回归与子进程预算夹具修复
 
 初次完整回归为 Gateway 50/51 个文件、582/583 项通过；唯一失败的 SIGKILL/ManualReview 用例在子 Gateway 配置远端 fixture Provider，却没有显式设置必需的模型预算，导致它依赖开发者本机环境。修复 apps/gateway/tests/gateway.test.ts，为该子进程传入与 .env.example 一致的测试值 MODEL_MAX_RESERVATION_MICROS=1000000。定点重跑该用例 1/1 通过。随后根目录 pnpm check 通过，QORKBOT_NATIVE_INTEGRATION=1 pnpm test 完整通过：Gateway 51/51 个文件、583/583 项，SDK 9/9 项。此次全量回归包括数组和参数模式替换的真实 Bash Sandbox E2E，以及 AgentLoop、Worker、Supervisor、Engine、Receipt adoption、取消/资源关闭和恢复测试。
+
+### 2026-12-14 Bash 位置参数与双引号字段边界
+
+自研 Bash 解释器现在支持位置参数的 `"$@"`（每个参数独立保留，包括空字符串）、`"$*"`（以默认 IFS 空格拼接为一个参数），并支持它们与同一双引号词中的前缀/后缀拼接；数组 `[@]` 和 `[*]` 也按多参数/单字段语义展开。GNU Bash 差分覆盖有空参数、空参数列表、含空格的参数、前后缀拼接及数组星号展开，4/4 通过。完整 Native toolchain 测试/发布构建、artifact 校验、Engine smoke、根目录 `pnpm check` 通过；真实 Gateway→Native Sandbox→Receipt 测试验证 `"$@"` 保留边界；Gateway 全量 51/51 文件、583/583 项通过，SDK 9/9 项通过。

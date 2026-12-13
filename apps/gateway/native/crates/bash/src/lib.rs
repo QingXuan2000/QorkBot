@@ -1,0 +1,983 @@
+extern crate alloc;
+mod arithmetic;
+#[allow(dead_code, unused_imports)]
+pub mod bash {
+    pub mod syntax;
+}
+
+mod glob;
+use bash::syntax::*;
+use std::collections::BTreeMap;
+
+type Result<T> = std::result::Result<T, &'static str>;
+const LIMIT: usize = 65536;
+const MAX_ARRAY_ELEMENTS: usize = 1024;
+const UNSUPPORTED: &str = "bash_unsupported_syntax";
+const RESOURCE: &str = "bash_resource_limit";
+
+/// Only the enclosing Engine supplies workspace operations.
+pub trait Host {
+    fn checkpoint(&self) -> Result<()> {
+        Ok(())
+    }
+    fn read(&self, path: &str) -> Result<String>;
+    fn file_test(&self, _path: &str, _test: FileTest) -> Result<bool> {
+        Err("bash_file_test_denied")
+    }
+    fn glob(&self, pattern: &str) -> Result<Vec<String>>;
+    fn redirect(&self, _path: &str, _append: bool) -> Result<Box<dyn std::io::Write>> {
+        Err("bash_write_redirect_denied")
+    }
+    fn external(&self, _argv: &[String], _stdin: &str) -> Result<(String, u8)> {
+        Err("bash_external_process_denied")
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FileTest {
+    Exists,
+    RegularFile,
+    Directory,
+    NonEmpty,
+}
+
+#[derive(Clone, Default)]
+struct State<'a> {
+    vars: BTreeMap<String, String>,
+    arrays: BTreeMap<String, Vec<Option<String>>>,
+    funcs: BTreeMap<String, Command<'a>>,
+    args: Vec<String>,
+    status: u8,
+    exit: bool,
+}
+struct Run<'h> {
+    host: &'h dyn Host,
+    remaining: usize,
+    bytes: usize,
+    depth: usize,
+    substitution_status: Option<u8>,
+}
+
+fn text(b: &[u8]) -> Result<&str> {
+    std::str::from_utf8(b).map_err(|_| "bash_invalid_utf8")
+}
+fn push(out: &mut String, s: &str) -> Result<()> {
+    if out.len() + s.len() > LIMIT {
+        return Err(RESOURCE);
+    }
+    out.push_str(s);
+    Ok(())
+}
+pub fn execute(source: &str, host: &dyn Host) -> Result<(String, u8)> {
+    if source.len() > 8192 || source.contains('\0') || source.trim().is_empty() {
+        return Err("bash_invalid_command");
+    }
+    host.checkpoint()?;
+    let prog = parse_all(source.as_bytes(), Features::NONE).map_err(|_| "bash_parse_error")?;
+    let mut run = Run {
+        host,
+        remaining: 4096,
+        bytes: 2 * 1024 * 1024,
+        depth: 0,
+        substitution_status: None,
+    };
+    let mut state = State::default();
+    let mut out = String::new();
+    for unit in &prog.commands {
+        run.list(&mut state, unit.list(), "", &mut out)?;
+        if state.exit {
+            break;
+        }
+    }
+    host.checkpoint()?;
+    Ok((out, state.status))
+}
+
+impl Run<'_> {
+    fn tick(&mut self) -> Result<()> {
+        self.host.checkpoint()?;
+        self.remaining = self.remaining.checked_sub(1).ok_or(RESOURCE)?;
+        Ok(())
+    }
+    fn charge(&mut self, n: usize) -> Result<()> {
+        self.bytes = self.bytes.checked_sub(n).ok_or(RESOURCE)?;
+        Ok(())
+    }
+    fn condition<'a>(&mut self, state: &mut State<'a>, expression: CondExpr<'a>) -> Result<bool> {
+        match expression.get() {
+            Cond::Word(word) => Ok(!self.scalar(state, word)?.is_empty()),
+            Cond::Not(inner) => Ok(!self.condition(state, inner)?),
+            Cond::Group(inner) => self.condition(state, inner),
+            Cond::And(left, right) => {
+                if !self.condition(state, left)? { return Ok(false); }
+                self.condition(state, right)
+            }
+            Cond::Or(left, right) => {
+                if self.condition(state, left)? { return Ok(true); }
+                self.condition(state, right)
+            }
+            Cond::Unary { op, arg } => {
+                let value = self.scalar(state, arg)?;
+                match op {
+                    b"-n" => Ok(!value.is_empty()),
+                    b"-z" => Ok(value.is_empty()),
+                    b"-e" => self.host.file_test(&value, FileTest::Exists),
+                    b"-f" => self.host.file_test(&value, FileTest::RegularFile),
+                    b"-d" => self.host.file_test(&value, FileTest::Directory),
+                    b"-s" => self.host.file_test(&value, FileTest::NonEmpty),
+                    _ => Err(UNSUPPORTED),
+                }
+            }
+            Cond::Binary { op, lhs, rhs } => {
+                let left = self.scalar(state, lhs)?;
+                if matches!(op, b"=" | b"==" | b"!=") {
+                    let right = self.pattern_scalar(state, rhs)?;
+                    let matched = glob::pattern_matches(right.as_bytes(), left.as_bytes()).ok_or(RESOURCE)?;
+                    return Ok(if op == b"!=" { !matched } else { matched });
+                }
+                let right = self.scalar(state, rhs)?;
+                match op {
+                    b"<" => Ok(left < right),
+                    b">" => Ok(left > right),
+                    b"-eq" | b"-ne" | b"-lt" | b"-le" | b"-gt" | b"-ge" => {
+                        let a = left.parse::<i64>().map_err(|_| UNSUPPORTED)?;
+                        let b = right.parse::<i64>().map_err(|_| UNSUPPORTED)?;
+                        Ok(match op {
+                            b"-eq" => a == b,
+                            b"-ne" => a != b,
+                            b"-lt" => a < b,
+                            b"-le" => a <= b,
+                            b"-gt" => a > b,
+                            _ => a >= b,
+                        })
+                    }
+                    _ => Err(UNSUPPORTED),
+                }
+            }
+        }
+    }
+    fn list<'a>(
+        &mut self,
+        s: &mut State<'a>,
+        list: List<'a>,
+        input: &str,
+        out: &mut String,
+    ) -> Result<()> {
+        for item in list.items().iter() {
+            if matches!(item.sep(), Sep::Amp | Sep::Disown) {
+                return Err(UNSUPPORTED);
+            }
+            let chain = item.and_or();
+            self.pipe(s, chain.first(), input, out)?;
+            for (op, p) in chain.rest() {
+                if s.exit {
+                    break;
+                }
+                if (op == AndOrOp::And) == (s.status == 0) {
+                    self.pipe(s, p, input, out)?
+                }
+            }
+            if s.exit {
+                break;
+            }
+        }
+        Ok(())
+    }
+    fn pipe<'a>(
+        &mut self,
+        s: &mut State<'a>,
+        p: Pipeline<'a>,
+        input: &str,
+        out: &mut String,
+    ) -> Result<()> {
+        if p.time().is_some() {
+            return Err(UNSUPPORTED);
+        }
+        let multi = p.stages().len() > 1;
+        let mut buf = input.to_owned();
+        let mut code = 0;
+        for c in p.stages().iter() {
+            let mut next = String::new();
+            if multi {
+                let mut child = s.clone();
+                self.cmd(&mut child, c, &buf, &mut next)?;
+                code = child.status;
+            } else {
+                self.cmd(s, c, &buf, &mut next)?;
+                code = s.status;
+            }
+            buf = next;
+        }
+        s.status = if p.bang() { u8::from(code == 0) } else { code };
+        push(out, &buf)
+    }
+    fn cmd<'a>(
+        &mut self,
+        s: &mut State<'a>,
+        c: Command<'a>,
+        input: &str,
+        out: &mut String,
+    ) -> Result<()> {
+        self.tick()?;
+        if self.depth >= 24 {
+            return Err(RESOURCE);
+        }
+        self.depth += 1;
+        if c.pipe_stderr() || c.redirs().len() > 1 {
+            return Err(UNSUPPORTED);
+        }
+        let data;
+        let mut stdin = input;
+        let mut redirect = None;
+        let output_start = out.len();
+        if let Some(r) = c.redirs().first() {
+            if r.fd().is_some() {
+                return Err(UNSUPPORTED);
+            }
+            let RedirTarget::Word(w) = r.target() else {
+                return Err(UNSUPPORTED);
+            };
+            if matches!(r.op(), RedirOp::Out | RedirOp::Append) {
+                let path = self.scalar(s, w)?;
+                if glob::has_meta(path.as_bytes(), false) {
+                    return Err(UNSUPPORTED);
+                }
+                redirect = Some(self.host.redirect(&path, r.op() == RedirOp::Append)?);
+            } else {
+                data = match r.op() {
+                    RedirOp::In => {
+                        let path = self.scalar(s, w)?;
+                        if glob::has_meta(path.as_bytes(), false) {
+                            return Err(UNSUPPORTED);
+                        }
+                        self.host.read(&path)?
+                    }
+                    RedirOp::HereString => self.scalar(s, w)? + "\n",
+                    _ => return Err("bash_write_redirect_denied"),
+                };
+                self.charge(data.len())?;
+                stdin = &data;
+            }
+        }
+        match c.kind() {
+            CommandKind::Simple(x) => self.simple(s, x, stdin, out)?,
+            CommandKind::Cond(expression) => s.status = u8::from(!self.condition(s, expression)?),
+            CommandKind::Brace(l) => self.list(s, l, stdin, out)?,
+            CommandKind::Subshell(l) => {
+                let mut sub = s.clone();
+                self.list(&mut sub, l, stdin, out)?;
+                s.status = sub.status;
+            }
+            CommandKind::Case(expression) => {
+                let subject = self.scalar(s, expression.word())?;
+                let mut fall_through = false;
+                let mut matched_any = false;
+                for arm in expression.arms() {
+                    let matched = fall_through || arm.patterns().iter().try_fold(false, |found, pattern| {
+                        if found { return Ok(true); }
+                        let value = self.pattern_scalar(s, pattern)?;
+                        self.charge(value.len())?;
+                        Ok(glob::pattern_matches(value.as_bytes(), subject.as_bytes()).ok_or(RESOURCE)?)
+                    })?;
+                    if !matched { continue; }
+                    matched_any = true;
+                    self.list(s, arm.body(), stdin, out)?;
+                    if s.exit { break; }
+                    match arm.term() {
+                        CaseTerm::Break => break,
+                        CaseTerm::FallThrough => fall_through = true,
+                        CaseTerm::Continue => fall_through = false,
+                    }
+                }
+                if !matched_any { s.status = 0; }
+            }
+            CommandKind::Arith(expression) => {
+                let value = arithmetic::evaluate(text(expression.src())?, &mut s.vars)?;
+                s.status = u8::from(value == 0);
+            }
+            CommandKind::ArithFor(expression) => {
+                let init = text(expression.init().src())?;
+                if !init.trim().is_empty() { arithmetic::evaluate(init, &mut s.vars)?; }
+                loop {
+                    self.tick()?;
+                    let condition = text(expression.cond().src())?;
+                    if !condition.trim().is_empty() && arithmetic::evaluate(condition, &mut s.vars)? == 0 {
+                        s.status = 0;
+                        break;
+                    }
+                    self.list(s, expression.body(), stdin, out)?;
+                    if s.exit { break; }
+                    let step = text(expression.step().src())?;
+                    if !step.trim().is_empty() { arithmetic::evaluate(step, &mut s.vars)?; }
+                }
+            }
+            CommandKind::FuncDef(f) => {
+                s.funcs.insert(text(f.name())?.into(), f.body());
+                s.status = 0;
+            }
+            CommandKind::If(x) => {
+                let mut body = x.else_body();
+                for arm in x.arms() {
+                    self.list(s, arm.cond, stdin, out)?;
+                    if s.exit {
+                        break;
+                    }
+                    if s.status == 0 {
+                        body = Some(arm.body);
+                        break;
+                    }
+                }
+                if !s.exit {
+                    if let Some(l) = body {
+                        self.list(s, l, stdin, out)?
+                    } else {
+                        s.status = 0
+                    }
+                }
+            }
+            CommandKind::For(x) => {
+                let args = if let Some(words) = x.words() {
+                    self.words(s, words)?
+                } else {
+                    s.args.clone()
+                };
+                if args.is_empty() {
+                    s.status = 0
+                }
+                for arg in args {
+                    self.tick()?;
+                    s.vars.insert(text(x.var())?.into(), arg);
+                    self.list(s, x.body(), stdin, out)?;
+                    if s.exit {
+                        break;
+                    }
+                }
+            }
+            CommandKind::While(x) => {
+                let mut last = 0;
+                loop {
+                    self.tick()?;
+                    self.list(s, x.cond(), stdin, out)?;
+                    if s.exit {
+                        break;
+                    }
+                    if (s.status == 0) == x.until() {
+                        s.status = last;
+                        break;
+                    }
+                    self.list(s, x.body(), stdin, out)?;
+                    last = s.status;
+                    if s.exit {
+                        break;
+                    }
+                }
+            }
+            _ => return Err(UNSUPPORTED),
+        }
+        if let Some(mut file) = redirect {
+            file.write_all(&out.as_bytes()[output_start..])
+                .map_err(|_| "bash_write_failed")?;
+            out.truncate(output_start);
+        }
+        self.depth -= 1;
+        Ok(())
+    }
+
+    fn scalar<'a>(&mut self, s: &mut State<'a>, w: Word<'a>) -> Result<String> {
+        let mut v = String::new();
+        for p in w.parts().iter() {
+            push(&mut v, &self.part(s, p.get())?)?
+        }
+        self.charge(v.len())?;
+        Ok(v)
+    }
+
+    fn array_index<'a>(&mut self, s: &mut State<'a>, w: Word<'a>) -> Result<usize> {
+        let expression = self.scalar(s, w)?;
+        let index = arithmetic::evaluate(&expression, &mut s.vars)?;
+        let index = usize::try_from(index).map_err(|_| UNSUPPORTED)?;
+        if index >= MAX_ARRAY_ELEMENTS { return Err(RESOURCE); }
+        Ok(index)
+    }
+
+    fn array_values<'a>(&self, s: &State<'a>, name: &str) -> Vec<String> {
+        s.arrays.get(name).map(|array| array.iter().flatten().cloned().collect()).unwrap_or_default()
+    }
+    fn quoted_values<'a>(&self, s: &State<'a>, param: Param<'a>) -> Result<Option<Vec<String>>> {
+        if param.indirect() || !matches!(param.op(), ParamOp::None) {
+            return Ok(None);
+        }
+        Ok(match param.name() {
+            ParamName::Special(Special::At) if param.index().is_none() => Some(s.args.clone()),
+            ParamName::Special(Special::Star) if param.index().is_none() => Some(vec![s.args.join(" ")]),
+            ParamName::Var(name) => {
+                let name = text(name)?;
+                match param.index() {
+                    Some(Subscript::At) => Some(self.array_values(s, name)),
+                    Some(Subscript::Star) => Some(vec![self.array_values(s, name).join(" ")]),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+    }
+    fn pattern_scalar<'a>(&mut self, s: &mut State<'a>, word: Word<'a>) -> Result<String> {
+        fn quote(value: &str, out: &mut String) -> Result<()> {
+            for character in value.chars() {
+                if matches!(character, '*' | '?' | '[' | ']' | '\\') { push(out, "\\")?; }
+                let mut buffer = [0; 4];
+                push(out, character.encode_utf8(&mut buffer))?;
+            }
+            Ok(())
+        }
+        let mut result = String::new();
+        for item in word.parts().iter() {
+            let part = item.get();
+            match part {
+                Part::Lit(raw) => push(&mut result, text(raw)?)?,
+                Part::Escaped(raw) | Part::SQuote(raw) => quote(text(raw)?, &mut result)?,
+                Part::AnsiC(raw) => quote(text(&ansi_decode(raw))?, &mut result)?,
+                Part::DQuote(parts) | Part::Locale(parts) => {
+                    for nested in parts.iter() {
+                        let value = self.part(s, nested.get())?;
+                        quote(&value, &mut result)?;
+                    }
+                }
+                Part::DroppedQuote => {}
+                _ => push(&mut result, &self.part(s, part)?)?,
+            }
+        }
+        self.charge(result.len())?;
+        Ok(result)
+    }
+
+    fn replacement_value<'a>(&mut self, s: &mut State<'a>, word: Word<'a>, matched: &str) -> Result<String> {
+        let mut result = String::new();
+        for item in word.parts().iter() {
+            match item.get() {
+                Part::Lit(raw) => {
+                    let literal = text(raw)?;
+                    let mut start = 0;
+                    for (index, byte) in literal.bytes().enumerate() {
+                        if byte == b'&' {
+                            push(&mut result, &literal[start..index])?;
+                            push(&mut result, matched)?;
+                            start = index + 1;
+                        }
+                    }
+                    push(&mut result, &literal[start..])?;
+                }
+                Part::DQuote(parts) | Part::Locale(parts) => {
+                    for nested in parts.iter() {
+                        push(&mut result, &self.part(s, nested.get())?)?;
+                    }
+                }
+                part => push(&mut result, &self.part(s, part)?)?,
+            }
+        }
+        self.charge(result.len())?;
+        Ok(result)
+    }
+
+    fn part<'a>(&mut self, s: &mut State<'a>, p: Part<'a>) -> Result<String> {
+        self.tick()?;
+        match p {
+            Part::AnsiC(raw) => Ok(text(&ansi_decode(raw))?.into()),
+            Part::Arith(expression) => Ok(arithmetic::evaluate(text(expression.src())?, &mut s.vars)?.to_string()),
+            Part::Lit(b) | Part::Escaped(b) | Part::SQuote(b) => Ok(text(b)?.into()),
+            Part::DQuote(parts) => {
+                let mut v = String::new();
+                for p in parts.iter() {
+                    push(&mut v, &self.part(s, p.get())?)?
+                }
+                Ok(v)
+            }
+            Part::Comsub(x) if matches!(x.kind(), ComsubKind::Dollar | ComsubKind::Backtick) => {
+                let mut v = String::new();
+                let mut child = s.clone();
+                self.list(&mut child, x.body(), "", &mut v)?;
+                self.substitution_status = Some(child.status);
+                Ok(v.trim_end_matches('\n').into())
+            }
+            Part::Param(x) if !x.indirect() => {
+                let name = x.name();
+                let variable = match name { ParamName::Var(n) => Some(text(n)?), _ => None };
+                let array_values = if let Some(variable) = variable {
+                    match x.index() {
+                        Some(Subscript::Expr(index)) => {
+                            let index = self.array_index(s, index)?;
+                            s.arrays.get(variable).and_then(|a| a.get(index)).and_then(Clone::clone).into_iter().collect()
+                        }
+                        Some(Subscript::At | Subscript::Star) => self.array_values(s, variable),
+                        None => s.arrays.get(variable).and_then(|a| a.first()).and_then(Clone::clone).into_iter().collect(),
+                    }
+                } else { Vec::new() };
+                let val = match name {
+                    ParamName::Var(n) => {
+                        if x.index().is_some() { Some(array_values.join(" ")) }
+                        else { s.vars.get(text(n)?).cloned().or_else(|| array_values.first().cloned()) }
+                    }
+                    ParamName::Positional(i) if i > 0 && x.index().is_none() => s.args.get(i as usize - 1).cloned(),
+                    ParamName::Special(Special::At | Special::Star) => Some(s.args.join(" ")),
+                    ParamName::Special(Special::Status) => Some(s.status.to_string()),
+                    ParamName::Special(Special::Count) => Some(s.args.len().to_string()),
+                    _ => return Err(UNSUPPORTED),
+                };
+                match x.op() {
+                    ParamOp::None => Ok(val.unwrap_or_default()),
+                    ParamOp::Length => if variable.is_some() && matches!(x.index(), Some(Subscript::At | Subscript::Star)) {
+                        Ok(array_values.len().to_string())
+                    } else { Ok(val.unwrap_or_default().chars().count().to_string()) },
+                    ParamOp::Default { colon, word } => match val {
+                        Some(v) if !colon || !v.is_empty() => Ok(v),
+                        _ => self.scalar(s, word),
+                    },
+                    ParamOp::Assign { colon, word } => match val {
+                        Some(v) if !colon || !v.is_empty() => Ok(v),
+                        _ => {
+                            let value = self.scalar(s, word)?;
+                            let ParamName::Var(variable) = name else { return Err(UNSUPPORTED) };
+                            s.vars.insert(text(variable)?.to_owned(), value.clone());
+                            Ok(value)
+                        }
+                    },
+                    ParamOp::Alt { colon, word } => match val {
+                        Some(v) if !colon || !v.is_empty() => self.scalar(s, word),
+                        _ => Ok(String::new()),
+                    },
+                    ParamOp::Trim { suffix, longest, pat } => {
+                        if x.index().is_some() { return Err(UNSUPPORTED); }
+                        let subject = val.unwrap_or_default();
+                        let pattern = self.pattern_scalar(s, pat)?;
+                        if pattern.len().saturating_mul(subject.len().saturating_add(1)) > 2_000_000 {
+                            return Err(RESOURCE);
+                        }
+                        let mut boundaries: Vec<usize> = subject.char_indices().map(|(index, _)| index).collect();
+                        boundaries.push(subject.len());
+                        let candidates: Box<dyn Iterator<Item = usize>> = if longest != suffix {
+                            Box::new((0..boundaries.len()).rev())
+                        } else { Box::new(0..boundaries.len()) };
+                        let mut matched = None;
+                        let mut budget = 0usize;
+                        for candidate in candidates {
+                            let slice = if suffix { &subject[boundaries[candidate]..] }
+                                else { &subject[..boundaries[candidate]] };
+                            budget = budget.saturating_add(pattern.len().saturating_mul(slice.len().max(1)));
+                            if budget > 2_000_000 { return Err(RESOURCE); }
+                            if glob::pattern_matches(pattern.as_bytes(), slice.as_bytes()).ok_or(RESOURCE)? {
+                                matched = Some(boundaries[candidate]);
+                                break;
+                            }
+                        }
+                        let Some(boundary) = matched else { return Ok(subject) };
+                        Ok(if suffix { subject[..boundary].to_owned() } else { subject[boundary..].to_owned() })
+                    }
+                    ParamOp::Substr { offset, len } => {
+                        if x.index().is_some() { return Err(UNSUPPORTED); }
+                        let subject = val.unwrap_or_default();
+                        let offset = arithmetic::evaluate(text(offset.src())?, &mut s.vars)?;
+                        let characters: Vec<char> = subject.chars().collect();
+                        let start = if offset < 0 {
+                            characters.len().saturating_sub(usize::try_from(offset.unsigned_abs()).unwrap_or(usize::MAX))
+                        } else { usize::try_from(offset).map_err(|_| RESOURCE)?.min(characters.len()) };
+                        let end = if let Some(length) = len {
+                            let length = arithmetic::evaluate(text(length.src())?, &mut s.vars)?;
+                            if length < 0 { return Err(UNSUPPORTED); }
+                            start.saturating_add(usize::try_from(length).map_err(|_| RESOURCE)?).min(characters.len())
+                        } else { characters.len() };
+                        Ok(characters[start..end].iter().collect())
+                    }
+                    ParamOp::Replace { mode, pat, rep } => {
+                        if x.index().is_some() { return Err(UNSUPPORTED); }
+                        let subject = val.unwrap_or_default();
+                        let pattern = self.pattern_scalar(s, pat)?;
+                        if pattern.is_empty() || pattern.len().saturating_mul(subject.len().max(1)) > 2_000_000 {
+                            return Err(if pattern.is_empty() { UNSUPPORTED } else { RESOURCE });
+                        }
+                        if !subject.is_ascii() && glob::has_meta(pattern.as_bytes(), false) { return Err(UNSUPPORTED); }
+                        let mut boundaries: Vec<usize> = subject.char_indices().map(|(index, _)| index).collect();
+                        boundaries.push(subject.len());
+                        let mut matches = Vec::<(usize, usize)>::new();
+                        let mut budget = 0usize;
+                        match mode {
+                            ReplaceMode::Prefix => {
+                                for end in (1..boundaries.len()).rev() {
+                                    let slice = &subject[..boundaries[end]];
+                                    budget = budget.saturating_add(pattern.len().saturating_mul(slice.len()));
+                                    if budget > 2_000_000 { return Err(RESOURCE); }
+                                    if glob::pattern_matches(pattern.as_bytes(), slice.as_bytes()).ok_or(RESOURCE)? {
+                                        matches.push((0, boundaries[end]));
+                                        break;
+                                    }
+                                }
+                            }
+                            ReplaceMode::Suffix => {
+                                for start in 0..boundaries.len().saturating_sub(1) {
+                                    let slice = &subject[boundaries[start]..];
+                                    budget = budget.saturating_add(pattern.len().saturating_mul(slice.len()));
+                                    if budget > 2_000_000 { return Err(RESOURCE); }
+                                    if glob::pattern_matches(pattern.as_bytes(), slice.as_bytes()).ok_or(RESOURCE)? {
+                                        matches.push((boundaries[start], subject.len()));
+                                        break;
+                                    }
+                                }
+                            }
+                            ReplaceMode::First | ReplaceMode::All => {
+                                let mut start = 0usize;
+                                while start + 1 < boundaries.len() {
+                                    let mut found = None;
+                                    for end in ((start + 1)..boundaries.len()).rev() {
+                                        let slice = &subject[boundaries[start]..boundaries[end]];
+                                        budget = budget.saturating_add(pattern.len().saturating_mul(slice.len()));
+                                        if budget > 2_000_000 { return Err(RESOURCE); }
+                                        if glob::pattern_matches(pattern.as_bytes(), slice.as_bytes()).ok_or(RESOURCE)? {
+                                            found = Some(end);
+                                            break;
+                                        }
+                                    }
+                                    if let Some(end) = found {
+                                        matches.push((boundaries[start], boundaries[end]));
+                                        if mode == ReplaceMode::First { break; }
+                                        start = end;
+                                    } else { start += 1; }
+                                }
+                            }
+                        }
+                        if matches.is_empty() { return Ok(subject); }
+                        let mut result = String::new();
+                        let mut cursor = 0;
+                        for (start, end) in matches {
+                            push(&mut result, &subject[cursor..start])?;
+                            if let Some(word) = rep {
+                                push(&mut result, &self.replacement_value(s, word, &subject[start..end])?)?;
+                            }
+                            cursor = end;
+                        }
+                        push(&mut result, &subject[cursor..])?;
+                        self.charge(result.len())?;
+                        Ok(result)
+                    }
+                    _ => Err(UNSUPPORTED),
+                }
+            }
+            _ => Err(UNSUPPORTED),
+        }
+    }
+    fn words<'a>(&mut self, s: &mut State<'a>, words: Seq<'a, Word<'a>>) -> Result<Vec<String>> {
+        let mut args = vec![];
+        for w in words.iter() {
+            let parts: Vec<_> = w.parts().iter().map(|part| part.get()).collect();
+            let quoted_values = if let [Part::DQuote(inner)] = parts.as_slice() {
+                let nested: Vec<_> = inner.iter().map(|part| part.get()).collect();
+                match nested.as_slice() {
+                    [Part::Param(param)] => self.quoted_values(s, *param)?,
+                    _ => None,
+                }
+            } else { None };
+            if let Some(values) = quoted_values {
+                args.extend(values);
+                if args.len() > MAX_ARRAY_ELEMENTS { return Err(RESOURCE); }
+                continue;
+            }
+            let mut fields = vec![String::new()];
+            let mut keep = false;
+            let mut glob = false;
+            let mut protected = false;
+            for part in w.parts().iter() {
+                let p = part.get();
+                if let Part::DQuote(quoted) | Part::Locale(quoted) = p {
+                    let mut saw_part = false;
+                    for nested in quoted.iter() {
+                        saw_part = true;
+                        let nested = nested.get();
+                        if let Part::Param(param) = nested {
+                            if let Some(values) = self.quoted_values(s, param)? {
+                                for (index, value) in values.into_iter().enumerate() {
+                                    self.charge(value.len())?;
+                                    protected |= glob::has_meta(value.as_bytes(), false);
+                                    if index == 0 {
+                                        push(fields.last_mut().unwrap(), &value)?;
+                                    } else {
+                                        fields.push(value);
+                                    }
+                                    keep = true;
+                                }
+                                continue;
+                            }
+                        }
+                        let value = self.part(s, nested)?;
+                        self.charge(value.len())?;
+                        protected |= glob::has_meta(value.as_bytes(), false);
+                        push(fields.last_mut().unwrap(), &value)?;
+                        keep = true;
+                    }
+                    if !saw_part {
+                        keep = true;
+                    }
+                    continue;
+                }
+                let v = self.part(s, p)?;
+                self.charge(v.len())?;
+                let split = matches!(p, Part::Param(_) | Part::Comsub(_));
+                let quoted = !split && !matches!(p, Part::Lit(_));
+                if !quoted
+                    && (v.contains("**")
+                        || v.contains(['{', '}']) && v.contains([',', '.'])
+                        || v.starts_with('~'))
+                {
+                    return Err(UNSUPPORTED);
+                }
+                if glob::has_meta(v.as_bytes(), false) {
+                    protected |= quoted;
+                    glob |= !quoted;
+                }
+                if split {
+                    for piece in v.split_inclusive([' ', '\t', '\n']) {
+                        let t = piece.trim_end_matches([' ', '\t', '\n']);
+                        if !t.is_empty() {
+                            push(fields.last_mut().unwrap(), t)?;
+                            keep = true
+                        }
+                        if t != piece && keep {
+                            fields.push(String::new());
+                            keep = false
+                        }
+                    }
+                } else {
+                    push(fields.last_mut().unwrap(), &v)?;
+                    keep = true
+                }
+            }
+            if !keep {
+                fields.pop();
+            }
+            if glob && protected {
+                return Err(UNSUPPORTED);
+            }
+            for field in fields {
+                if glob && glob::has_meta(field.as_bytes(), false) {
+                    self.tick()?;
+                    let hits = self.host.glob(&field)?;
+                    if !hits.is_empty() {
+                        self.charge(hits.iter().map(String::len).sum())?;
+                        args.extend(hits);
+                        continue;
+                    }
+                }
+                args.push(field);
+            }
+            if args.len() > 1024 {
+                return Err(RESOURCE);
+            }
+        }
+        Ok(args)
+    }
+
+    fn simple<'a>(
+        &mut self,
+        s: &mut State<'a>,
+        x: Simple<'a>,
+        stdin: &str,
+        out: &mut String,
+    ) -> Result<()> {
+        if x.assigns().len() > 0 && x.words().len() > 0 {
+            return Err(UNSUPPORTED);
+        }
+        self.substitution_status = None;
+        for a in x.assigns().iter() {
+            let name = text(a.name())?.to_owned();
+            match a.value() {
+                AssignValue::Scalar(w) => {
+                    let value = self.scalar(s, w)?;
+                    if let Some(index) = a.index() {
+                        let index = self.array_index(s, index)?;
+                        let array = s.arrays.entry(name.clone()).or_default();
+                        array.resize(array.len().max(index + 1), None);
+                        if a.append() {
+                            let mut combined = array[index].take().unwrap_or_default();
+                            push(&mut combined, &value)?;
+                            array[index] = Some(combined);
+                        } else {
+                            array[index] = Some(value);
+                        }
+                        s.vars.remove(&name);
+                    } else if a.append() {
+                        let array = s.arrays.entry(name.clone()).or_default();
+                        let index = array.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
+                        if index >= MAX_ARRAY_ELEMENTS { return Err(RESOURCE); }
+                        array.resize(array.len().max(index + 1), None);
+                        array[index] = Some(value);
+                        s.vars.remove(&name);
+                    } else {
+                        s.arrays.remove(&name);
+                        s.vars.insert(name, value);
+                    }
+                }
+                AssignValue::Array(elements) => {
+                    let mut array = if a.append() { s.arrays.remove(&name).unwrap_or_default() } else { Vec::new() };
+                    for element in elements.iter() {
+                        let index = if let Some(key) = element.key() {
+                            self.array_index(s, key)?
+                        } else {
+                            array.iter().rposition(Option::is_some).map_or(0, |i| i + 1)
+                        };
+                        if index >= MAX_ARRAY_ELEMENTS { return Err(RESOURCE); }
+                        let value = self.scalar(s, element.value())?;
+                        array.resize(array.len().max(index + 1), None);
+                        if element.append() {
+                            let mut combined = array[index].take().unwrap_or_default();
+                            push(&mut combined, &value)?;
+                            array[index] = Some(combined);
+                        } else {
+                            array[index] = Some(value);
+                        }
+                    }
+                    s.vars.remove(&name);
+                    s.arrays.insert(name, array);
+                }
+            }
+        }
+        let argv = self.words(s, x.words())?;
+        let Some((name, args)) = argv.split_first() else {
+            s.status = self.substitution_status.unwrap_or(0);
+            return Ok(());
+        };
+        if let Some(&body) = s.funcs.get(name) {
+            let old = std::mem::replace(&mut s.args, args.to_vec());
+            self.cmd(s, body, stdin, out)?;
+            s.args = old;
+            return Ok(());
+        }
+        let a: Vec<_> = args.iter().map(String::as_str).collect();
+        s.status = match name.as_str() {
+            ":" | "true" => 0,
+            "false" => 1,
+            "exit" => {
+                s.exit = true;
+                match a.as_slice() {
+                    [] => s.status,
+                    [n] => n.parse().map_err(|_| UNSUPPORTED)?,
+                    _ => return Err(UNSUPPORTED),
+                }
+            }
+            "echo" => {
+                let no_nl = a.first() == Some(&"-n");
+                if matches!(a.first(), Some(&"-e" | &"-E")) {
+                    return Err(UNSUPPORTED);
+                }
+                push(out, &a[usize::from(no_nl)..].join(" "))?;
+                if !no_nl {
+                    push(out, "\n")?
+                }
+                0
+            }
+            "printf" => {
+                let Some((fmt, values)) = a.split_first() else {
+                    return Err(UNSUPPORTED);
+                };
+                let mut i = 0;
+                loop {
+                    let before = i;
+                    let mut chars = fmt.chars();
+                    while let Some(c) = chars.next() {
+                        match c {
+                            '%' => match chars.next() {
+                                Some('s') => {
+                                    push(out, values.get(i).unwrap_or(&""))?;
+                                    i += 1
+                                }
+                                Some('%') => push(out, "%")?,
+                                _ => return Err(UNSUPPORTED),
+                            },
+                            '\\' => push(
+                                out,
+                                match chars.next() {
+                                    Some('n') => "\n",
+                                    Some('t') => "\t",
+                                    Some('\\') => "\\",
+                                    _ => return Err(UNSUPPORTED),
+                                },
+                            )?,
+                            _ => push(out, c.encode_utf8(&mut [0; 4]))?,
+                        }
+                    }
+                    if i == before || i >= values.len() {
+                        break;
+                    }
+                }
+                0
+            }
+            "test" | "[" => {
+                let expr = if name == "[" {
+                    a.strip_suffix(&["]"]).ok_or(UNSUPPORTED)?
+                } else {
+                    &a
+                };
+                let yes = match expr {
+                    [] => false,
+                    [v] | ["-n", v] => !v.is_empty(),
+                    ["-z", v] => v.is_empty(),
+                    ["-e", path] => self.host.file_test(path, FileTest::Exists)?,
+                    ["-f", path] => self.host.file_test(path, FileTest::RegularFile)?,
+                    ["-d", path] => self.host.file_test(path, FileTest::Directory)?,
+                    ["-s", path] => self.host.file_test(path, FileTest::NonEmpty)?,
+                    [l, "=" | "==", r] => l == r,
+                    [l, "!=", r] => l != r,
+                    [l, op, r] => {
+                        let l = l.parse::<i64>().map_err(|_| UNSUPPORTED)?;
+                        let r = r.parse::<i64>().map_err(|_| UNSUPPORTED)?;
+                        match *op {
+                            "-eq" => l == r,
+                            "-ne" => l != r,
+                            "-lt" => l < r,
+                            "-gt" => l > r,
+                            "-le" => l <= r,
+                            "-ge" => l >= r,
+                            _ => return Err(UNSUPPORTED),
+                        }
+                    }
+                    _ => return Err(UNSUPPORTED),
+                };
+                u8::from(!yes)
+            }
+            "unset" => {
+                for k in a {
+                    s.vars.remove(k);
+                    s.arrays.remove(k);
+                }
+                0
+            }
+            "cat" => {
+                if a.is_empty() {
+                    push(out, stdin)?
+                }
+                for path in a {
+                    if path.starts_with('-') {
+                        return Err(UNSUPPORTED);
+                    }
+                    self.tick()?;
+                    let data = self.host.read(path)?;
+                    self.charge(data.len())?;
+                    push(out, &data)?;
+                }
+                0
+            }
+            "wc" => {
+                let n = match a.as_slice() {
+                    ["-l"] => stdin.matches('\n').count(),
+                    ["-c"] => stdin.len(),
+                    ["-w"] => stdin.split_ascii_whitespace().count(),
+                    _ => return Err(UNSUPPORTED),
+                };
+                push(out, &format!("{n}\n"))?;
+                0
+            }
+            _ => {
+                let (data, status) = self.host.external(&argv, stdin)?;
+                push(out, &data)?;
+                status
+            }
+        };
+        Ok(())
+    }
+}
