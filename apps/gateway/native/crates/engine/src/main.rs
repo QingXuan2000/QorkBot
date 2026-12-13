@@ -709,6 +709,14 @@ fn read_text(workspace_root: &str, path: &str, requested: u64) -> Result<String,
 }
 
 fn workspace_glob(workspace_root: &str, pattern: &str) -> Result<Vec<String>, &'static str> {
+    workspace_glob_with_extglob(workspace_root, pattern, false)
+}
+
+fn workspace_glob_with_extglob(
+    workspace_root: &str,
+    pattern: &str,
+    extglob: bool,
+) -> Result<Vec<String>, &'static str> {
     if pattern.is_empty()
         || pattern.len() > MAX_GLOB_PATTERN_BYTES
         || pattern.starts_with('/')
@@ -717,12 +725,18 @@ fn workspace_glob(workspace_root: &str, pattern: &str) -> Result<Vec<String>, &'
     {
         return Err("invalid_pattern");
     }
-    let matcher = match globset::GlobBuilder::new(pattern)
-        .literal_separator(true)
-        .build()
-    {
-        Ok(glob) => glob.compile_matcher(),
-        Err(_) => return Err("invalid_pattern"),
+    let matcher = if extglob {
+        None
+    } else {
+        Some(
+            match globset::GlobBuilder::new(pattern)
+                .literal_separator(true)
+                .build()
+            {
+                Ok(glob) => glob.compile_matcher(),
+                Err(_) => return Err("invalid_pattern"),
+            },
+        )
     };
     let walker = ignore::WalkBuilder::new(workspace_root)
         .hidden(false)
@@ -733,6 +747,7 @@ fn workspace_glob(workspace_root: &str, pattern: &str) -> Result<Vec<String>, &'
         .build();
     let mut matches = Vec::new();
     let mut scanned = 0usize;
+    let mut matcher_work = 0usize;
     for entry in walker {
         let entry = match entry {
             Ok(entry) => entry,
@@ -758,7 +773,18 @@ fn workspace_glob(workspace_root: &str, pattern: &str) -> Result<Vec<String>, &'
         let Some(relative_text) = relative.to_str() else {
             return Err("filename_not_utf8");
         };
-        if matcher.is_match(relative) {
+        let matched = if let Some(matcher) = &matcher {
+            matcher.is_match(relative)
+        } else {
+            matcher_work =
+                matcher_work.saturating_add(pattern.len().saturating_mul(relative_text.len()));
+            if matcher_work > 2_000_000 {
+                return Err("glob_limit_exceeded");
+            }
+            qorkbot_bash::pathname_matches(pattern.as_bytes(), relative_text.as_bytes())
+                .ok_or("glob_limit_exceeded")?
+        };
+        if matched {
             matches.push(relative_text.to_owned());
             if matches.len() > MAX_GLOB_MATCHES {
                 return Err("glob_limit_exceeded");
@@ -860,6 +886,14 @@ impl qorkbot_bash::Host for BashWorkspace<'_> {
                 .zip(pattern.split('/'))
                 .all(|(name, part)| !name.starts_with('.') || part.starts_with('.'))
         });
+        if hits.iter().map(String::len).sum::<usize>() > 65536 {
+            return Err("glob_limit_exceeded");
+        }
+        Ok(hits)
+    }
+
+    fn glob_extglob(&self, pattern: &str) -> Result<Vec<String>, &'static str> {
+        let hits = workspace_glob_with_extglob(self.0, pattern, true)?;
         if hits.iter().map(String::len).sum::<usize>() > 65536 {
             return Err("glob_limit_exceeded");
         }

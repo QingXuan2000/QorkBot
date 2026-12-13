@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -218,6 +218,30 @@ describe('Native read execution through Registry and Receipt adoption', () => {
         .toMatchObject({ status: 'succeeded' });
       store.read((db) => assertRunExecutionSettlementSafe(db, runId));
     }, 30_000);
+
+  integration('expands OMP-backed extglob pathname patterns inside the Native workspace boundary', async () => {
+    dataDirectory = mkdtempSync(join(tmpdir(), 'qorkbot-native-extglob-data-'));
+    workspace = mkdtempSync(join(tmpdir(), 'qorkbot-native-extglob-workspace-'));
+    writeFileSync(join(workspace, 'alpha.txt'), 'alpha\n');
+    writeFileSync(join(workspace, 'beta.txt'), 'beta\n');
+    writeFileSync(join(workspace, 'gamma.log'), 'gamma\n');
+    writeFileSync(join(workspace, '.hidden.txt'), 'hidden\n');
+    mkdirSync(join(workspace, 'nested'));
+    writeFileSync(join(workspace, 'nested', 'alpha.txt'), 'nested alpha\n');
+    store = await GatewayStore.open(dataDirectory);
+    const script = `shopt -s extglob\nprintf '<%s>\\n' @(alpha|beta).txt\nprintf '<%s>\\n' *.@(txt|log)\nprintf '<%s>\\n' @(.hidden|alpha).txt\nprintf '<%s>\\n' '@(alpha|beta).txt'`;
+    const { runId, toolCallId } = seedReadScenario('bash', script);
+    workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000,
+      receiptSpoolDirectory: join(dataDirectory, 'execution', 'receipts') });
+
+    const result = await new NativeReadExecutor(store, dataDirectory, workerPool).execute({ toolCallId });
+
+    expect(result).toMatchObject({ stdout: '<alpha.txt>\n<beta.txt>\n<alpha.txt>\n<beta.txt>\n<gamma.log>\n<hello.txt>\n<.hidden.txt>\n<alpha.txt>\n<@(alpha|beta).txt>\n',
+      stderr: '', exitCode: 0 });
+    expect(store.read((db) => db.prepare('SELECT status FROM tool_calls WHERE id=?').get(toolCallId)))
+      .toMatchObject({ status: 'succeeded' });
+    expect(() => store!.read((db) => assertRunExecutionSettlementSafe(db, runId))).not.toThrow();
+  }, 45_000);
 
   it.skipIf(process.env.QORKBOT_NATIVE_INTEGRATION !== '1' || !existsSync(engineBinary) || !existsSync(workerEntry))(
     'persists a one-shot launch, verifies Supervisor closure and atomically adopts a read-only result', async () => {

@@ -9,6 +9,7 @@ mod glob;
 mod omp_pattern;
 mod printf_float;
 use bash::syntax::*;
+pub use glob::{has_extglob, pathname_matches};
 use std::collections::BTreeMap;
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -27,6 +28,9 @@ pub trait Host {
         Err("bash_file_test_denied")
     }
     fn glob(&self, pattern: &str) -> Result<Vec<String>>;
+    fn glob_extglob(&self, pattern: &str) -> Result<Vec<String>> {
+        self.glob(pattern)
+    }
     fn redirect(&self, _path: &str, _append: bool) -> Result<Box<dyn std::io::Write>> {
         Err("bash_write_redirect_denied")
     }
@@ -1085,7 +1089,7 @@ impl Run<'_> {
                             if let Some(values) = self.quoted_values(s, param)? {
                                 for (index, value) in values.into_iter().enumerate() {
                                     self.charge(value.len())?;
-                                    protected |= glob::has_meta(value.as_bytes(), false);
+                                    protected |= glob::has_meta(value.as_bytes(), s.extglob);
                                     if index == 0 {
                                         push(fields.last_mut().unwrap(), &value)?;
                                     } else {
@@ -1098,7 +1102,7 @@ impl Run<'_> {
                         }
                         let value = self.part(s, nested)?;
                         self.charge(value.len())?;
-                        protected |= glob::has_meta(value.as_bytes(), false);
+                        protected |= glob::has_meta(value.as_bytes(), s.extglob);
                         push(fields.last_mut().unwrap(), &value)?;
                         keep = true;
                     }
@@ -1118,7 +1122,7 @@ impl Run<'_> {
                 {
                     return Err(UNSUPPORTED);
                 }
-                if glob::has_meta(v.as_bytes(), false) {
+                if glob::has_meta(v.as_bytes(), s.extglob) {
                     protected |= quoted;
                     glob |= !quoted;
                 }
@@ -1146,9 +1150,13 @@ impl Run<'_> {
                 return Err(UNSUPPORTED);
             }
             for field in fields {
-                if glob && glob::has_meta(field.as_bytes(), false) {
+                if glob && glob::has_meta(field.as_bytes(), s.extglob) {
                     self.tick()?;
-                    let hits = self.host.glob(&field)?;
+                    let hits = if s.extglob && glob::has_extglob(field.as_bytes()) {
+                        self.host.glob_extglob(&field)?
+                    } else {
+                        self.host.glob(&field)?
+                    };
                     if !hits.is_empty() {
                         self.charge(hits.iter().map(String::len).sum())?;
                         args.extend(hits);

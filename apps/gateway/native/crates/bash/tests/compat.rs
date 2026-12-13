@@ -215,6 +215,32 @@ fn closed_and_bounded() {
 }
 
 #[test]
+fn detects_only_unquoted_extglob_operators() {
+    for pattern in [
+        b"@(alpha|beta).txt".as_slice(),
+        b"*.@(txt|log)",
+        b"!(hidden)",
+    ] {
+        assert!(
+            qorkbot_bash::has_extglob(pattern),
+            "{}",
+            String::from_utf8_lossy(pattern)
+        );
+    }
+    for pattern in [
+        b"\\@(alpha|beta).txt".as_slice(),
+        b"[+](value)",
+        b"plain.txt",
+    ] {
+        assert!(
+            !qorkbot_bash::has_extglob(pattern),
+            "{}",
+            String::from_utf8_lossy(pattern)
+        );
+    }
+}
+
+#[test]
 fn workspace_file_conditions() {
     for (script, expected) in [
         ("[[ -e file.txt ]] && echo file", "file\n"),

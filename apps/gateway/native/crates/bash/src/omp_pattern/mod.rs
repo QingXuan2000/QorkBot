@@ -16,9 +16,22 @@ pub(crate) fn matches(
     strmatch::strmatch_bounded(pattern, value, flags, work_limit)
 }
 
+pub(crate) fn matches_pathname(
+    pattern: &[u32],
+    value: &[u32],
+    work_limit: usize,
+) -> Option<bool> {
+    strmatch::strmatch_bounded(
+        pattern,
+        value,
+        strmatch::PATHNAME | strmatch::PERIOD | strmatch::EXTMATCH,
+        work_limit,
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::matches;
+    use super::{matches, matches_pathname};
 
     fn units(text: &str) -> Vec<u32> {
         text.chars().map(u32::from).collect()
@@ -41,5 +54,17 @@ mod tests {
         let pattern = units("@(foo|bar)");
         assert_eq!(matches(&pattern, &units("bar"), false, 10_000), Some(false));
         assert_eq!(matches(&pattern, &units("bar"), true, 10_000), Some(true));
+    }
+
+    #[test]
+    fn pathname_matcher_keeps_wildcards_within_components_and_excludes_hidden_names() {
+        let matches_path = |pattern: &str, value: &str| {
+            matches_pathname(&units(pattern), &units(value), 10_000)
+        };
+        assert_eq!(matches_path("*.txt", "nested/file.txt"), Some(false));
+        assert_eq!(matches_path("nested/*.txt", "nested/file.txt"), Some(true));
+        assert_eq!(matches_path("*", ".hidden"), Some(false));
+        assert_eq!(matches_path("@(a|b).txt", "b.txt"), Some(true));
+        assert_eq!(matches_path("@(.hidden|a).txt", ".hidden.txt"), Some(true));
     }
 }
