@@ -56,6 +56,7 @@ struct State<'a> {
     locals: Vec<BTreeMap<String, SavedBinding>>,
     status: u8,
     exit: bool,
+    returning: bool,
 }
 struct Run<'h> {
     host: &'h dyn Host,
@@ -177,14 +178,14 @@ impl Run<'_> {
             let chain = item.and_or();
             self.pipe(s, chain.first(), input, out)?;
             for (op, p) in chain.rest() {
-                if s.exit {
+                if s.exit || s.returning {
                     break;
                 }
                 if (op == AndOrOp::And) == (s.status == 0) {
                     self.pipe(s, p, input, out)?
                 }
             }
-            if s.exit {
+            if s.exit || s.returning {
                 break;
             }
         }
@@ -289,7 +290,7 @@ impl Run<'_> {
                     if !matched { continue; }
                     matched_any = true;
                     self.list(s, arm.body(), stdin, out)?;
-                    if s.exit { break; }
+                    if s.exit || s.returning { break; }
                     match arm.term() {
                         CaseTerm::Break => break,
                         CaseTerm::FallThrough => fall_through = true,
@@ -313,7 +314,7 @@ impl Run<'_> {
                         break;
                     }
                     self.list(s, expression.body(), stdin, out)?;
-                    if s.exit { break; }
+                    if s.exit || s.returning { break; }
                     let step = text(expression.step().src())?;
                     if !step.trim().is_empty() { arithmetic::evaluate(step, &mut s.vars)?; }
                 }
@@ -326,7 +327,7 @@ impl Run<'_> {
                 let mut body = x.else_body();
                 for arm in x.arms() {
                     self.list(s, arm.cond, stdin, out)?;
-                    if s.exit {
+                    if s.exit || s.returning {
                         break;
                     }
                     if s.status == 0 {
@@ -334,7 +335,7 @@ impl Run<'_> {
                         break;
                     }
                 }
-                if !s.exit {
+                if !s.exit && !s.returning {
                     if let Some(l) = body {
                         self.list(s, l, stdin, out)?
                     } else {
@@ -355,7 +356,7 @@ impl Run<'_> {
                     self.tick()?;
                     s.vars.insert(text(x.var())?.into(), arg);
                     self.list(s, x.body(), stdin, out)?;
-                    if s.exit {
+                    if s.exit || s.returning {
                         break;
                     }
                 }
@@ -365,7 +366,7 @@ impl Run<'_> {
                 loop {
                     self.tick()?;
                     self.list(s, x.cond(), stdin, out)?;
-                    if s.exit {
+                    if s.exit || s.returning {
                         break;
                     }
                     if (s.status == 0) == x.until() {
@@ -374,7 +375,7 @@ impl Run<'_> {
                     }
                     self.list(s, x.body(), stdin, out)?;
                     last = s.status;
-                    if s.exit {
+                    if s.exit || s.returning {
                         break;
                     }
                 }
@@ -851,6 +852,7 @@ impl Run<'_> {
         };
         if let Some(&body) = s.funcs.get(name) {
             let old_args = std::mem::replace(&mut s.args, args.to_vec());
+            let old_returning = std::mem::replace(&mut s.returning, false);
             s.locals.push(BTreeMap::new());
             let result = self.cmd(s, body, stdin, out);
             let locals = s.locals.pop().expect("function local scope");
@@ -865,6 +867,7 @@ impl Run<'_> {
                 }
             }
             s.args = old_args;
+            s.returning = old_returning;
             result?;
             return Ok(());
         }
@@ -879,6 +882,18 @@ impl Run<'_> {
                     [n] => n.parse().map_err(|_| UNSUPPORTED)?,
                     _ => return Err(UNSUPPORTED),
                 }
+            }
+            "return" => {
+                if s.locals.is_empty() {
+                    return Err(UNSUPPORTED);
+                }
+                let status = match a.as_slice() {
+                    [] => s.status,
+                    [n] => n.parse::<i64>().map_err(|_| UNSUPPORTED)? as u8,
+                    _ => return Err(UNSUPPORTED),
+                };
+                s.returning = true;
+                status
             }
             "echo" => {
                 let no_nl = a.first() == Some(&"-n");

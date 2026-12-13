@@ -668,3 +668,8 @@ Grep 搜索改为每次执行只安全打开一次 workspace 根目录，并对�
 ### 2026-12-14 Bash shift 位置参数移动
 
 参考 OMP crates/shell/src/bash/vm/builtins/vars.rs 的 shift 行为，QorkBot 复用相同的位置参数移除与越界判断语义，并操作现有函数调用参数向量；支持默认移动 1 项、shift n、shift -- n 与 shift 0。计数超过当前参数数时返回状态 1；非数字/多个计数明确报 unsupported，不伪装成完整 Bash 诊断。GNU Bash 差分新增默认移动、显式计数、--、零计数及越界状态场景并通过；Native Bash crate 57 个单测、4 个兼容/边界测试、2 个 doctest 通过，Native toolchain 测试/发布构建、artifact 校验及 Engine smoke 通过，根目录 pnpm check 通过。真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption 集成用例通过 1/1，验证 shift 后带空格的参数仍以独立字段展开。
+
+
+### 2026-12-14 Bash 函数 return 控制流
+
+参考 OMP crates/shell/src/bash/vm/builtins/flow.rs 的 return_ 控制流语义，为解释器增加 return [n]：带状态参数时函数调用保留低 8 位退出状态；省略参数时沿用函数内上一条命令状态。return 从当前函数体退出并传播到顺序命令、条件分支、case、for/while 循环；嵌套函数返回只结束内层函数，函数外使用 return 明确报 unsupported。GNU Bash 差分覆盖显式/隐式状态、函数嵌套、条件/循环退出，兼容套件通过；Bash crate 57 个单测、4 个兼容/边界测试、2 个 doctest 通过，根目录 pnpm check 通过。重建 Native toolchain 后发布构建、产物校验和 Engine smoke 通过；真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption 用例 1/1 通过，检查函数 return 不执行后续命令并返回状态 8。
