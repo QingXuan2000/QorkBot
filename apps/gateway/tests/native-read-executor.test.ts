@@ -24,7 +24,9 @@ function seedReadScenario(toolName = 'read', toolPath = 'hello.txt', mode?: 'pro
   const invocationId = randomUUID();
   const profileId = randomUUID();
   const providerToolCallId = randomUUID();
-  const args = toolName === 'bash' ? { command: toolPath, ...(mode ? { mode } : {}) } : toolName === 'glob' || toolName === 'grep' ? { pattern: toolPath } : { path: toolPath };
+  const args = toolName === 'bash' ? { command: toolPath, ...(mode ? { mode } : {}) }
+    : toolName === 'glob' || toolName === 'grep' ? { pattern: toolPath }
+      : toolName === 'write' || toolName === 'edit' ? { path: toolPath, content: 'Atomic update\n' } : { path: toolPath };
   const requestDigest = createHash('sha256').update(JSON.stringify(args)).digest('hex');
   const now = Date.now();
   const content = 'Registry-backed isolated read\n';
@@ -44,8 +46,9 @@ function seedReadScenario(toolName = 'read', toolPath = 'hello.txt', mode?: 'pro
       ] }), now);
     db.prepare(`INSERT INTO tool_calls(id,bot_id,run_id,invocation_id,provider_tool_call_id,ordinal,tool_name,arguments,
       request_digest,status,idempotency_class,created_at,updated_at)
-      VALUES (?,?,?,?,?,1,?,?,?,'intent_committed','read_only',?,?)`)
-      .run(toolCallId, botId, runId, invocationId, providerToolCallId, toolName, JSON.stringify(args), requestDigest, now, now);
+      VALUES (?,?,?,?,?,1,?,?,?,'intent_committed',?,?,?)`)
+      .run(toolCallId, botId, runId, invocationId, providerToolCallId, toolName, JSON.stringify(args), requestDigest,
+        toolName === 'write' || toolName === 'edit' ? 'conditional_idempotent' : 'read_only', now, now);
     db.prepare(`INSERT INTO messages(id,bot_id,run_id,tool_call_id,model_invocation_id,message_ordinal,role,source,content,
       visibility,content_trust,instruction_authority,provenance,created_at)
       VALUES (?,?,?, ?,?,1,'tool','tool_reference',NULL,'staged','unknown','data','[]',?)`)
@@ -119,6 +122,29 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(store!.read(db => db.prepare('SELECT lifecycle_status FROM execution_instances WHERE tool_call_id=?').get(toolCallId)))
       .toMatchObject({lifecycle_status:'stopped'});
   }, 30000);
+
+  integration('applies an authorized single-file write through the persistent mutation Sandbox and Receipt path', async () => {
+    dataDirectory = mkdtempSync(join(tmpdir(), 'qorkbot-native-mutation-data-'));
+    workspace = mkdtempSync(join(tmpdir(), 'qorkbot-native-mutation-workspace-'));
+    store = await GatewayStore.open(dataDirectory);
+    const { runId, toolCallId } = seedReadScenario('write', 'hello.txt');
+    workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000,
+      receiptSpoolDirectory: join(dataDirectory, 'execution', 'receipts') });
+
+    const result = await new NativeReadExecutor(store, dataDirectory, workerPool).executeMutation({ toolCallId });
+
+    expect(result).toMatchObject({ toolName: 'write', path: 'hello.txt',
+      contentDigest: createHash('sha256').update('Atomic update\n').digest('hex'), noOp: false });
+    expect(readFileSync(join(workspace, 'hello.txt'), 'utf8')).toBe('Atomic update\n');
+    expect(store.read((db) => db.prepare(`SELECT t.status AS toolStatus,e.outcome AS outcome,e.effect_status AS effectStatus,
+      r.adopted_at AS adoptedAt,r.spool_deleted_at AS spoolDeletedAt FROM tool_calls t
+      JOIN execution_instances e ON e.id=t.selected_execution_id
+      JOIN execution_receipts r ON r.execution_id=t.selected_execution_id WHERE t.id=?`).get(toolCallId)))
+      .toMatchObject({ toolStatus: 'succeeded', outcome: 'succeeded', effectStatus: 'confirmed',
+        adoptedAt: expect.any(Number), spoolDeletedAt: expect.any(Number) });
+    expect(() => store!.read((db) => assertRunExecutionSettlementSafe(db, runId))).not.toThrow();
+    expect(workerPool.activeCount).toBe(0);
+  }, 45_000);
 
   it.skipIf(process.env.QORKBOT_NATIVE_INTEGRATION !== '1' || !existsSync(engineBinary) || !existsSync(workerEntry))(
     'runs read-only Bash through the sandbox and adopts a nonzero shell status', async () => {
