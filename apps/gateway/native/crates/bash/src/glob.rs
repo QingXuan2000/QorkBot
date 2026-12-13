@@ -23,7 +23,7 @@ pub fn has_meta(word: &[u8], extglob: bool) -> bool {
 }
 
 /// Match a Bash pattern with the OMP matcher under a bounded work budget.
-pub fn pattern_matches(pattern: &[u8], value: &[u8]) -> Option<bool> {
+pub fn pattern_matches(pattern: &[u8], value: &[u8], extglob: bool) -> Option<bool> {
     const MAX_PATTERN_WORK: usize = 2_000_000;
     if pattern.len().saturating_mul(value.len()) > MAX_PATTERN_WORK {
         return None;
@@ -32,5 +32,5 @@ pub fn pattern_matches(pattern: &[u8], value: &[u8]) -> Option<bool> {
     let value = std::str::from_utf8(value).ok()?;
     let pattern = pattern.chars().map(u32::from).collect::<Vec<_>>();
     let value = value.chars().map(u32::from).collect::<Vec<_>>();
-    crate::omp_pattern::matches(&pattern, &value, MAX_PATTERN_WORK)
+    crate::omp_pattern::matches(&pattern, &value, extglob, MAX_PATTERN_WORK)
 }

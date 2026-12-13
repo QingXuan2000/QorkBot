@@ -6,8 +6,14 @@
 mod class;
 mod strmatch;
 
-pub(crate) fn matches(pattern: &[u32], value: &[u32], work_limit: usize) -> Option<bool> {
-    strmatch::strmatch_bounded(pattern, value, 0, work_limit)
+pub(crate) fn matches(
+    pattern: &[u32],
+    value: &[u32],
+    extglob: bool,
+    work_limit: usize,
+) -> Option<bool> {
+    let flags = if extglob { strmatch::EXTMATCH } else { 0 };
+    strmatch::strmatch_bounded(pattern, value, flags, work_limit)
 }
 
 #[cfg(test)]
@@ -20,13 +26,20 @@ mod tests {
 
     #[test]
     fn matches_posix_classes_and_utf8_characters() {
-        assert_eq!(matches(&units("[[:alpha:]]*"), &units("中文"), 10_000), Some(true));
-        assert_eq!(matches(&units("?"), &units("中"), 10_000), Some(true));
-        assert_eq!(matches(&units("[0-9]"), &units("x"), 10_000), Some(false));
+        assert_eq!(matches(&units("[[:alpha:]]*"), &units("中文"), false, 10_000), Some(true));
+        assert_eq!(matches(&units("?"), &units("中"), false, 10_000), Some(true));
+        assert_eq!(matches(&units("[0-9]"), &units("x"), false, 10_000), Some(false));
     }
 
     #[test]
     fn reports_work_budget_exhaustion() {
-        assert_eq!(matches(&units("*a"), &units("aaaaaaaa"), 0), None);
+        assert_eq!(matches(&units("*a"), &units("aaaaaaaa"), false, 0), None);
+    }
+
+    #[test]
+    fn extglob_is_explicitly_enabled() {
+        let pattern = units("@(foo|bar)");
+        assert_eq!(matches(&pattern, &units("bar"), false, 10_000), Some(false));
+        assert_eq!(matches(&pattern, &units("bar"), true, 10_000), Some(true));
     }
 }

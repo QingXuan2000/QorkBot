@@ -75,6 +75,7 @@ struct State<'a> {
     loop_depth: usize,
     loop_control: Option<LoopControl>,
     stdin_offset: usize,
+    extglob: bool,
 }
 struct Run<'h> {
     host: &'h dyn Host,
@@ -413,7 +414,9 @@ pub fn execute(source: &str, host: &dyn Host) -> Result<(String, u8)> {
         return Err("bash_invalid_command");
     }
     host.checkpoint()?;
-    let prog = parse_all(source.as_bytes(), Features::NONE).map_err(|_| "bash_parse_error")?;
+    // Keep extglob groups intact in the AST; runtime `shopt` state controls
+    // matching in case/parameter contexts. [[ ]] always enables extglob as Bash does.
+    let prog = parse_all(source.as_bytes(), Features::EXTGLOB).map_err(|_| "bash_parse_error")?;
     let mut run = Run {
         host,
         remaining: 4096,
@@ -490,7 +493,7 @@ impl Run<'_> {
                 let left = self.scalar(state, lhs)?;
                 if matches!(op, b"=" | b"==" | b"!=") {
                     let right = self.pattern_scalar(state, rhs)?;
-                    let matched = glob::pattern_matches(right.as_bytes(), left.as_bytes()).ok_or(RESOURCE)?;
+                    let matched = glob::pattern_matches(right.as_bytes(), left.as_bytes(), true).ok_or(RESOURCE)?;
                     return Ok(if op == b"!=" { !matched } else { matched });
                 }
                 let right = self.scalar(state, rhs)?;
@@ -639,7 +642,7 @@ impl Run<'_> {
                         if found { return Ok(true); }
                         let value = self.pattern_scalar(s, pattern)?;
                         self.charge(value.len())?;
-                        Ok(glob::pattern_matches(value.as_bytes(), subject.as_bytes()).ok_or(RESOURCE)?)
+                        Ok(glob::pattern_matches(value.as_bytes(), subject.as_bytes(), s.extglob).ok_or(RESOURCE)?)
                     })?;
                     if !matched { continue; }
                     matched_any = true;
@@ -952,7 +955,7 @@ impl Run<'_> {
                                 else { &subject[..boundaries[candidate]] };
                             budget = budget.saturating_add(pattern.len().saturating_mul(slice.len().max(1)));
                             if budget > 2_000_000 { return Err(RESOURCE); }
-                            if glob::pattern_matches(pattern.as_bytes(), slice.as_bytes()).ok_or(RESOURCE)? {
+                            if glob::pattern_matches(pattern.as_bytes(), slice.as_bytes(), s.extglob).ok_or(RESOURCE)? {
                                 matched = Some(boundaries[candidate]);
                                 break;
                             }
@@ -993,7 +996,7 @@ impl Run<'_> {
                                     let slice = &subject[..boundaries[end]];
                                     budget = budget.saturating_add(pattern.len().saturating_mul(slice.len()));
                                     if budget > 2_000_000 { return Err(RESOURCE); }
-                                    if glob::pattern_matches(pattern.as_bytes(), slice.as_bytes()).ok_or(RESOURCE)? {
+                                    if glob::pattern_matches(pattern.as_bytes(), slice.as_bytes(), s.extglob).ok_or(RESOURCE)? {
                                         matches.push((0, boundaries[end]));
                                         break;
                                     }
@@ -1004,7 +1007,7 @@ impl Run<'_> {
                                     let slice = &subject[boundaries[start]..];
                                     budget = budget.saturating_add(pattern.len().saturating_mul(slice.len()));
                                     if budget > 2_000_000 { return Err(RESOURCE); }
-                                    if glob::pattern_matches(pattern.as_bytes(), slice.as_bytes()).ok_or(RESOURCE)? {
+                                    if glob::pattern_matches(pattern.as_bytes(), slice.as_bytes(), s.extglob).ok_or(RESOURCE)? {
                                         matches.push((boundaries[start], subject.len()));
                                         break;
                                     }
@@ -1018,7 +1021,7 @@ impl Run<'_> {
                                         let slice = &subject[boundaries[start]..boundaries[end]];
                                         budget = budget.saturating_add(pattern.len().saturating_mul(slice.len()));
                                         if budget > 2_000_000 { return Err(RESOURCE); }
-                                        if glob::pattern_matches(pattern.as_bytes(), slice.as_bytes()).ok_or(RESOURCE)? {
+                                        if glob::pattern_matches(pattern.as_bytes(), slice.as_bytes(), s.extglob).ok_or(RESOURCE)? {
                                             found = Some(end);
                                             break;
                                         }
@@ -1687,6 +1690,18 @@ impl Run<'_> {
                 s.args = values.iter().map(|value| (*value).to_owned()).collect();
                 0
             }
+            "shopt" => match a.as_slice() {
+                ["-s", "extglob"] => {
+                    s.extglob = true;
+                    0
+                }
+                ["-u", "extglob"] => {
+                    s.extglob = false;
+                    0
+                }
+                ["-q", "extglob"] => u8::from(!s.extglob),
+                _ => return Err(UNSUPPORTED),
+            },
             "local" => {
                 if s.locals.is_empty() || a.is_empty() {
                     return Err(UNSUPPORTED);
