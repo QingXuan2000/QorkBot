@@ -6,6 +6,7 @@ pub mod bash {
 }
 
 mod glob;
+mod omp_pattern;
 mod printf_float;
 use bash::syntax::*;
 use std::collections::BTreeMap;

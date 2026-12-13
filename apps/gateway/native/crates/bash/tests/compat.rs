@@ -54,6 +54,8 @@ fn compare_gnu_bash() {
         "case x in x) echo first;& y) echo second;; esac",
         "[[ -n value && 2 -lt 3 ]] && echo condition",
         "[[ abc == a* ]] && echo pattern",
+        "[[ alpha == [[:alpha:]]* ]] && echo posix-class",
+        "[[ 中 == ? ]] && echo utf8-character",
         "[[ abc == \"a*\" ]] || echo literal-pattern",
         "case star in \"*\") echo literal-star;; *) echo wrong;; esac",
         "case value in \"*\") echo wrong;; *) echo quoted-pattern;; esac",
