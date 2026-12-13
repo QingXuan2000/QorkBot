@@ -97,6 +97,8 @@ fn compare_gnu_bash() {
         r#"while read -r line; do printf '<%s>\n' "$line"; done <<< $'one\ntwo\n'"#,
         r#"printf '%s\n' one two | while read line; do echo "$line"; done"#,
         r#"printf '%04d %.3s %-4s %x %X %#x\n' 7 abcdef hi 255 255 255"#,
+        r#"printf '<%*.*s>|<%-*s>|<%.*s>\n' 8 3 abcdef -6 'two words' -1 full"#,
+        r#"printf '%0*d|%*s\n' 6 12 -5 hello"#,
         r#"printf '%+05d|%#06x\n' -12 31"#,
         r#"printf '%d:%s\n' 1 one 2 two"#,
         r#"printf '%u:%o\n' 12 12"#,

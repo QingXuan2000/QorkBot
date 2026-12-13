@@ -1366,31 +1366,46 @@ impl Run<'_> {
                             i += 1;
                         }
                         let width_start = i;
-                        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                        let width = if bytes.get(i) == Some(&b'*') {
                             i += 1;
-                        }
-                        let width = if width_start == i {
-                            0
+                            let raw = values.get(arg_index).copied().unwrap_or("");
+                            arg_index = arg_index.saturating_add(1);
+                            let width = if raw.is_empty() { 0 } else { raw.parse::<i64>().map_err(|_| UNSUPPORTED)? };
+                            if width < 0 { left = true; }
+                            usize::try_from(width.unsigned_abs()).map_err(|_| RESOURCE)?
                         } else {
-                            fmt[width_start..i].parse::<usize>().map_err(|_| RESOURCE)?
+                            while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                                i += 1;
+                            }
+                            if width_start == i { 0 } else { fmt[width_start..i].parse::<usize>().map_err(|_| RESOURCE)? }
                         };
                         if width > LIMIT {
                             return Err(RESOURCE);
                         }
                         let precision = if bytes.get(i) == Some(&b'.') {
                             i += 1;
-                            let start = i;
-                            while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                            if bytes.get(i) == Some(&b'*') {
                                 i += 1;
-                            }
-                            if start == i {
-                                Some(0)
-                            } else {
-                                let value = fmt[start..i].parse::<usize>().map_err(|_| RESOURCE)?;
-                                if value > LIMIT {
-                                    return Err(RESOURCE);
+                                let raw = values.get(arg_index).copied().unwrap_or("");
+                                arg_index = arg_index.saturating_add(1);
+                                if raw.is_empty() { Some(0) } else {
+                                    let precision = raw.parse::<i64>().map_err(|_| UNSUPPORTED)?;
+                                    if precision < 0 { None } else {
+                                        let precision = usize::try_from(precision).map_err(|_| RESOURCE)?;
+                                        if precision > LIMIT { return Err(RESOURCE); }
+                                        Some(precision)
+                                    }
                                 }
-                                Some(value)
+                            } else {
+                                let start = i;
+                                while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                                    i += 1;
+                                }
+                                if start == i { Some(0) } else {
+                                    let value = fmt[start..i].parse::<usize>().map_err(|_| RESOURCE)?;
+                                    if value > LIMIT { return Err(RESOURCE); }
+                                    Some(value)
+                                }
                             }
                         } else {
                             None
