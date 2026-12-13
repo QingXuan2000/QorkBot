@@ -226,6 +226,56 @@ export class AdminSocket {
     if (method === 'GET' && path === '/api/ops/receipt-spool/unresolved-temporaries') {
       return this.receiptSpool.listUnresolvedTemporaryReceipts();
     }
+    if (method === 'GET' && path === '/api/ops/receipt-spool/unresolved-final') {
+      return this.receiptSpool.listUnresolvedFinalReceipts();
+    }
+    if (method === 'GET' && path === '/api/ops/receipt-spool/quarantined-final') {
+      return this.receiptSpool.listQuarantinedFinalReceipts();
+    }
+    if (method === 'POST' && path === '/api/ops/receipt-spool/unresolved-final/quarantine') {
+      const value = this.#object(body);
+      if (Object.keys(value).some((key) => !['sha256', 'reason'].includes(key))
+        || typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.sha256)
+        || typeof value.reason !== 'string' || value.reason.trim().length < 10 || value.reason.trim().length > 2_000) {
+        throw new AdminRequestError(400, 'invalid_final_receipt_quarantine');
+      }
+      const sha256 = value.sha256;
+      const reason = value.reason.trim();
+      const action = 'receipt_spool.final.quarantine';
+      await this.#audit(action, 'requested', { sha256, reason });
+      let result: { sha256: string; bytes: number };
+      try { result = await this.receiptSpool.quarantineUnresolvedFinalReceipt(sha256); }
+      catch (error) {
+        const code = error instanceof ReceiptSpoolError ? error.code : 'io_failure';
+        await this.#audit(action, 'denied', { sha256, reason, errorCode: code });
+        if (code === 'adoption_required' || code === 'receipt_conflict') throw new AdminRequestError(409, 'final_receipt_changed');
+        throw new AdminRequestError(503, `final_receipt_quarantine_${code}`);
+      }
+      await this.#audit(action, 'allow', { sha256, bytes: result.bytes, reason });
+      return result;
+    }
+    if (method === 'POST' && path === '/api/ops/receipt-spool/quarantined-final/discard') {
+      const value = this.#object(body);
+      if (Object.keys(value).some((key) => !['sha256', 'reason'].includes(key))
+        || typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.sha256)
+        || typeof value.reason !== 'string' || value.reason.trim().length < 10 || value.reason.trim().length > 2_000) {
+        throw new AdminRequestError(400, 'invalid_final_receipt_discard');
+      }
+      const sha256 = value.sha256;
+      const reason = value.reason.trim();
+      const action = 'receipt_spool.final.discard';
+      await this.#audit(action, 'requested', { sha256, reason });
+      let result: { sha256: string; bytes: number };
+      try { result = await this.receiptSpool.discardQuarantinedFinalReceipt(sha256); }
+      catch (error) {
+        const code = error instanceof ReceiptSpoolError ? error.code : 'io_failure';
+        await this.#audit(action, 'denied', { sha256, reason, errorCode: code });
+        if (code === 'adoption_required' || code === 'receipt_conflict') throw new AdminRequestError(409, 'quarantined_final_receipt_changed');
+        throw new AdminRequestError(503, `final_receipt_discard_${code}`);
+      }
+      await this.#audit(action, 'allow', { sha256, bytes: result.bytes, reason });
+      return result;
+    }
     if (method === 'GET' && path === '/api/ops/receipt-spool/quarantined-temporaries') {
       return this.receiptSpool.listQuarantinedTemporaryReceipts();
     }
