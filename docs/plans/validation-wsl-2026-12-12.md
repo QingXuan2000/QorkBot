@@ -673,3 +673,8 @@ Grep 搜索改为每次执行只安全打开一次 workspace 根目录，并对�
 ### 2026-12-14 Bash 函数 return 控制流
 
 参考 OMP crates/shell/src/bash/vm/builtins/flow.rs 的 return_ 控制流语义，为解释器增加 return [n]：带状态参数时函数调用保留低 8 位退出状态；省略参数时沿用函数内上一条命令状态。return 从当前函数体退出并传播到顺序命令、条件分支、case、for/while 循环；嵌套函数返回只结束内层函数，函数外使用 return 明确报 unsupported。GNU Bash 差分覆盖显式/隐式状态、函数嵌套、条件/循环退出，兼容套件通过；Bash crate 57 个单测、4 个兼容/边界测试、2 个 doctest 通过，根目录 pnpm check 通过。重建 Native toolchain 后发布构建、产物校验和 Engine smoke 通过；真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption 用例 1/1 通过，检查函数 return 不执行后续命令并返回状态 8。
+
+
+### 2026-12-14 Bash break 与 continue 循环控制
+
+参考 OMP crates/shell/src/bash/vm/builtins/flow.rs 的 break_ 语义，为自研解释器增加 break/continue 与正整数嵌套层数。循环节点消费本层控制或递减层数后向外传播；顺序命令、条件与 case 不再执行循环控制之后的语句。算术 for、for、while 均处理 break/continue；控制作用域按 GNU Bash 函数边界隔离，函数调用者循环不会被函数内部 break 越界修改。层数超出当前函数内循环嵌套、零/非数字/多参数及循环外使用明确失败。GNU Bash 差分覆盖基本 break/continue、break 2、continue 2、条件内 continue 与算术 for continue，通过；Bash crate 57 个单测、4 个兼容/边界测试、2 个 doctest 和根目录 pnpm check 通过。重建 Native toolchain 后发布构建、产物校验与 Engine smoke 通过；真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption 用例 1/1 通过，验证 for 循环 continue、嵌套循环 break 2 与控制流后的脚本继续执行。

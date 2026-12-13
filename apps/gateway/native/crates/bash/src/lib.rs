@@ -47,6 +47,19 @@ struct SavedBinding {
     array: Option<Vec<Option<String>>>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LoopControl {
+    Break(u32),
+    Continue(u32),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LoopAction {
+    Break,
+    Continue,
+    Propagate,
+}
+
 #[derive(Clone, Default)]
 struct State<'a> {
     vars: BTreeMap<String, String>,
@@ -57,6 +70,8 @@ struct State<'a> {
     status: u8,
     exit: bool,
     returning: bool,
+    loop_depth: usize,
+    loop_control: Option<LoopControl>,
 }
 struct Run<'h> {
     host: &'h dyn Host,
@@ -102,6 +117,24 @@ pub fn execute(source: &str, host: &dyn Host) -> Result<(String, u8)> {
 }
 
 impl Run<'_> {
+    fn take_loop_action(&self, s: &mut State<'_>) -> Option<LoopAction> {
+        let control = s.loop_control.take()?;
+        let (levels, action) = match control {
+            LoopControl::Break(levels) => (levels, LoopAction::Break),
+            LoopControl::Continue(levels) => (levels, LoopAction::Continue),
+        };
+        if levels <= 1 {
+            Some(action)
+        } else {
+            s.loop_control = Some(match action {
+                LoopAction::Break => LoopControl::Break(levels - 1),
+                LoopAction::Continue => LoopControl::Continue(levels - 1),
+                LoopAction::Propagate => unreachable!(),
+            });
+            Some(LoopAction::Propagate)
+        }
+    }
+
     fn tick(&mut self) -> Result<()> {
         self.host.checkpoint()?;
         self.remaining = self.remaining.checked_sub(1).ok_or(RESOURCE)?;
@@ -178,14 +211,14 @@ impl Run<'_> {
             let chain = item.and_or();
             self.pipe(s, chain.first(), input, out)?;
             for (op, p) in chain.rest() {
-                if s.exit || s.returning {
+                if s.exit || s.returning || s.loop_control.is_some() {
                     break;
                 }
                 if (op == AndOrOp::And) == (s.status == 0) {
                     self.pipe(s, p, input, out)?
                 }
             }
-            if s.exit || s.returning {
+            if s.exit || s.returning || s.loop_control.is_some() {
                 break;
             }
         }
@@ -290,7 +323,7 @@ impl Run<'_> {
                     if !matched { continue; }
                     matched_any = true;
                     self.list(s, arm.body(), stdin, out)?;
-                    if s.exit || s.returning { break; }
+                    if s.exit || s.returning || s.loop_control.is_some() { break; }
                     match arm.term() {
                         CaseTerm::Break => break,
                         CaseTerm::FallThrough => fall_through = true,
@@ -306,6 +339,7 @@ impl Run<'_> {
             CommandKind::ArithFor(expression) => {
                 let init = text(expression.init().src())?;
                 if !init.trim().is_empty() { arithmetic::evaluate(init, &mut s.vars)?; }
+                s.loop_depth += 1;
                 loop {
                     self.tick()?;
                     let condition = text(expression.cond().src())?;
@@ -315,9 +349,14 @@ impl Run<'_> {
                     }
                     self.list(s, expression.body(), stdin, out)?;
                     if s.exit || s.returning { break; }
+                    match self.take_loop_action(s) {
+                        Some(LoopAction::Break | LoopAction::Propagate) => break,
+                        Some(LoopAction::Continue) | None => {}
+                    }
                     let step = text(expression.step().src())?;
                     if !step.trim().is_empty() { arithmetic::evaluate(step, &mut s.vars)?; }
                 }
+                s.loop_depth -= 1;
             }
             CommandKind::FuncDef(f) => {
                 s.funcs.insert(text(f.name())?.into(), f.body());
@@ -327,7 +366,7 @@ impl Run<'_> {
                 let mut body = x.else_body();
                 for arm in x.arms() {
                     self.list(s, arm.cond, stdin, out)?;
-                    if s.exit || s.returning {
+                    if s.exit || s.returning || s.loop_control.is_some() {
                         break;
                     }
                     if s.status == 0 {
@@ -335,7 +374,7 @@ impl Run<'_> {
                         break;
                     }
                 }
-                if !s.exit && !s.returning {
+                if !s.exit && !s.returning && s.loop_control.is_none() {
                     if let Some(l) = body {
                         self.list(s, l, stdin, out)?
                     } else {
@@ -352,6 +391,7 @@ impl Run<'_> {
                 if args.is_empty() {
                     s.status = 0
                 }
+                s.loop_depth += 1;
                 for arg in args {
                     self.tick()?;
                     s.vars.insert(text(x.var())?.into(), arg);
@@ -359,15 +399,26 @@ impl Run<'_> {
                     if s.exit || s.returning {
                         break;
                     }
+                    match self.take_loop_action(s) {
+                        Some(LoopAction::Break | LoopAction::Propagate) => break,
+                        Some(LoopAction::Continue) | None => {}
+                    }
                 }
+                s.loop_depth -= 1;
             }
             CommandKind::While(x) => {
                 let mut last = 0;
+                s.loop_depth += 1;
                 loop {
                     self.tick()?;
                     self.list(s, x.cond(), stdin, out)?;
                     if s.exit || s.returning {
                         break;
+                    }
+                    match self.take_loop_action(s) {
+                        Some(LoopAction::Break | LoopAction::Propagate) => break,
+                        Some(LoopAction::Continue) => continue,
+                        None => {}
                     }
                     if (s.status == 0) == x.until() {
                         s.status = last;
@@ -378,7 +429,12 @@ impl Run<'_> {
                     if s.exit || s.returning {
                         break;
                     }
+                    match self.take_loop_action(s) {
+                        Some(LoopAction::Break | LoopAction::Propagate) => break,
+                        Some(LoopAction::Continue) | None => {}
+                    }
                 }
+                s.loop_depth -= 1;
             }
             _ => return Err(UNSUPPORTED),
         }
@@ -853,6 +909,8 @@ impl Run<'_> {
         if let Some(&body) = s.funcs.get(name) {
             let old_args = std::mem::replace(&mut s.args, args.to_vec());
             let old_returning = std::mem::replace(&mut s.returning, false);
+            let old_loop_depth = std::mem::replace(&mut s.loop_depth, 0);
+            let old_loop_control = std::mem::replace(&mut s.loop_control, None);
             s.locals.push(BTreeMap::new());
             let result = self.cmd(s, body, stdin, out);
             let locals = s.locals.pop().expect("function local scope");
@@ -868,6 +926,8 @@ impl Run<'_> {
             }
             s.args = old_args;
             s.returning = old_returning;
+            s.loop_depth = old_loop_depth;
+            s.loop_control = old_loop_control;
             result?;
             return Ok(());
         }
@@ -894,6 +954,28 @@ impl Run<'_> {
                 };
                 s.returning = true;
                 status
+            }
+            "break" | "continue" => {
+                if s.loop_depth == 0 {
+                    return Err(UNSUPPORTED);
+                }
+                let levels = match a.as_slice() {
+                    [] => 1,
+                    [n] => n.parse::<u32>().map_err(|_| UNSUPPORTED)?,
+                    _ => return Err(UNSUPPORTED),
+                };
+                if levels == 0 {
+                    return Err(UNSUPPORTED);
+                }
+                if levels as usize > s.loop_depth {
+                    return Err(UNSUPPORTED);
+                }
+                s.loop_control = Some(if name == "break" {
+                    LoopControl::Break(levels)
+                } else {
+                    LoopControl::Continue(levels)
+                });
+                0
             }
             "echo" => {
                 let no_nl = a.first() == Some(&"-n");

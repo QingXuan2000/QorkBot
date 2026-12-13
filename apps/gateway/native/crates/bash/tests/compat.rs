@@ -72,6 +72,11 @@ fn compare_gnu_bash() {
         r#"f(){ false; return; echo wrong; }; f; echo status:$?"#,
         r#"inner(){ return 3; echo wrong; }; outer(){ inner; echo inner:$?; return 5; echo wrong; }; outer; echo outer:$?"#,
         r#"f(){ for x in one two; do return 6; done; echo wrong; }; f; echo status:$?"#,
+        r#"for i in 1 2 3; do echo $i; break; done; echo done"#,
+        r#"for i in 1 2 3; do if [ "$i" = 2 ]; then continue; fi; echo $i; done"#,
+        r#"for i in 1 2; do for j in a b; do echo "$i$j"; break 2; done; echo wrong; done; echo done"#,
+        r#"for i in 1 2; do for j in a b; do echo "$i$j"; continue 2; echo wrong; done; echo wrong; done; echo done"#,
+        r#"for ((i=1; i<=3; i++)); do if ((i==2)); then continue; fi; echo $i; done"#,
         r#"x=outer; f(){ local x=inner; echo "$x"; }; f; echo "$x""#,
         r#"x=outer; outer(){ local x=inner; inner(){ local x=nested; echo "$x"; }; inner; echo "$x"; }; outer; echo "$x""#,
         r#"f(){ local x; echo "<$x>"; x=changed; }; f"#,
@@ -136,6 +141,10 @@ fn closed_and_bounded() {
         ("echo $((1/0))", "bash_arithmetic_error"),
         ("f(){ shift nope; }; f", "bash_unsupported_syntax"),
         ("return", "bash_unsupported_syntax"),
+        ("break", "bash_unsupported_syntax"),
+        ("continue", "bash_unsupported_syntax"),
+        ("for i in 1; do break 2; done", "bash_unsupported_syntax"),
+        ("f(){ break; }; for i in 1; do f; done", "bash_unsupported_syntax"),
     ] {
         assert_eq!(execute(script, &NoIo), Err(err), "{script}");
     }
