@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { GatewayStore } from '../store/sqlite-store.js';
 import type { StorageWriteCommandQueue } from '../store/storage-write-command-queue.js';
 import type { StorageWriteCommandProcessor } from '../store/storage-write-processor.js';
+import { hasWorkspaceMutationDiskHeadroom, observeWorkspaceFilesystem, warningFreeBytes } from './storage-policy.js';
 
 export interface WorkspaceUsagePolicy {
   softLimitBytes: number;
@@ -12,6 +13,7 @@ export interface WorkspaceUsagePolicy {
   maxFiles: number;
   maxSingleFileBytes: number;
   scanIntervalMs: number;
+  minimumFreeBytes?: number;
 }
 
 export interface WorkspaceUsageRecord {
@@ -46,7 +48,8 @@ export class WorkspaceUsageService {
   ) {
     if (![policy.softLimitBytes, policy.stopThresholdBytes, policy.maxFiles, policy.maxSingleFileBytes, policy.scanIntervalMs].every(Number.isSafeInteger)
       || policy.softLimitBytes < 1 || policy.stopThresholdBytes < policy.softLimitBytes
-      || policy.maxFiles < 1 || policy.maxFiles > 200_000 || policy.maxSingleFileBytes < 1 || policy.scanIntervalMs < 1_000) {
+      || policy.maxFiles < 1 || policy.maxFiles > 200_000 || policy.maxSingleFileBytes < 1 || policy.scanIntervalMs < 1_000
+      || (policy.minimumFreeBytes !== undefined && (!Number.isSafeInteger(policy.minimumFreeBytes) || policy.minimumFreeBytes < 1))) {
       throw new RangeError('Workspace usage scan policy is invalid.');
     }
   }
@@ -106,14 +109,19 @@ export class WorkspaceUsageService {
     if (!botId || !Number.isSafeInteger(maximumTemporaryGrowthBytes) || maximumTemporaryGrowthBytes < 0
       || maximumTemporaryGrowthBytes > this.policy.maxSingleFileBytes) return false;
     await this.reconcile();
+    const workspace = this.store.read((db) => db.prepare('SELECT workspace_path AS path FROM bots WHERE id=?').get(botId)) as
+      { path: string } | undefined;
     const usage = this.store.read((db) => db.prepare(`SELECT scanned_at AS scannedAt,scan_status AS scanStatus,
       total_bytes AS totalBytes FROM workspace_usage WHERE bot_id=?`).get(botId)) as
       { scannedAt: number; scanStatus: WorkspaceUsageRecord['scanStatus']; totalBytes: number } | undefined;
-    if (!usage || !Number.isSafeInteger(usage.scannedAt) || !Number.isSafeInteger(usage.totalBytes)
+    if (!workspace || !usage || !Number.isSafeInteger(usage.scannedAt) || !Number.isSafeInteger(usage.totalBytes)
       || this.now() - usage.scannedAt > this.policy.scanIntervalMs * 2
       || !['complete', 'soft_limit'].includes(usage.scanStatus)) return false;
     // The old file still occupies space while the same-directory replacement is written.
-    return usage.totalBytes + maximumTemporaryGrowthBytes < this.policy.stopThresholdBytes;
+    if (usage.totalBytes + maximumTemporaryGrowthBytes >= this.policy.stopThresholdBytes) return false;
+    const minimumFreeBytes = this.policy.minimumFreeBytes ?? warningFreeBytes;
+    return hasWorkspaceMutationDiskHeadroom(observeWorkspaceFilesystem(workspace.path, minimumFreeBytes),
+      maximumTemporaryGrowthBytes, minimumFreeBytes);
   }
 
   #schedule(): void {

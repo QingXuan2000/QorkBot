@@ -45,6 +45,7 @@ function service(overrides: Partial<ConstructorParameters<typeof WorkspaceUsageS
     maxFiles: 100,
     maxSingleFileBytes: 128,
     scanIntervalMs: 60_000,
+    minimumFreeBytes: 1,
     ...overrides,
   }, writes!, () => 1_800_000_000_000);
 }
@@ -99,6 +100,7 @@ describe('best-effort workspace usage accounting', () => {
     expect(await usage.ensureMutationHeadroom('mutation-capacity-bot', 2)).toBe(true);
     expect(await usage.ensureMutationHeadroom('mutation-capacity-bot', 3)).toBe(false);
     expect(await usage.ensureMutationHeadroom('mutation-capacity-bot', 129)).toBe(false);
+    expect(await service({ minimumFreeBytes: Number.MAX_SAFE_INTEGER }).ensureMutationHeadroom('mutation-capacity-bot', 0)).toBe(false);
   });
 
   it('fails closed for missing workspace usage and over-limit workspaces', async () => {
