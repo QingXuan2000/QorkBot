@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -235,9 +236,15 @@ describe('Native read execution through Registry and Receipt adoption', () => {
       receiptSpoolDirectory: join(dataDirectory, 'execution', 'receipts') });
 
     const result = await new NativeReadExecutor(store, dataDirectory, workerPool).execute({ toolCallId });
+    const reference = spawnSync('/bin/bash', ['--noprofile', '--norc', '-c', script], {
+      cwd: workspace, env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' }, encoding: 'utf8',
+    });
 
+    if (result.toolName !== 'bash') throw new Error(`Expected a Bash result, received ${result.toolName}.`);
     expect(result).toMatchObject({ stdout: '<alpha.txt>\n<beta.txt>\n<alpha.txt>\n<beta.txt>\n<gamma.log>\n<hello.txt>\n<.hidden.txt>\n<alpha.txt>\n<@(alpha|beta).txt>\n',
       stderr: '', exitCode: 0 });
+    expect(reference.status, reference.stderr).toBe(0);
+    expect(result.stdout).toBe(reference.stdout);
     expect(store.read((db) => db.prepare('SELECT status FROM tool_calls WHERE id=?').get(toolCallId)))
       .toMatchObject({ status: 'succeeded' });
     expect(() => store!.read((db) => assertRunExecutionSettlementSafe(db, runId))).not.toThrow();
