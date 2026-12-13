@@ -1320,6 +1320,7 @@ impl Run<'_> {
                 let mut stop = false;
                 loop {
                     let pass_start = arg_index;
+                    let pass_output_start = rendered.len();
                     let mut i = 0;
                     while i < bytes.len() {
                         if bytes[i] == b'\\' {
@@ -1417,6 +1418,19 @@ impl Run<'_> {
                         i += 1;
                         let value = values.get(arg_index).copied().unwrap_or("");
                         arg_index = arg_index.saturating_add(1);
+                        if conversion == b'n' {
+                            if !value.is_empty() {
+                                let name = value.as_bytes();
+                                if !((name[0] == b'_' || name[0].is_ascii_alphabetic())
+                                    && name[1..].iter().all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric())
+                                ) {
+                                    return Err(UNSUPPORTED);
+                                }
+                                s.arrays.remove(value);
+                                s.vars.insert(value.to_owned(), (rendered.len() - pass_output_start).to_string());
+                            }
+                            continue;
+                        }
                         if matches!(conversion, b's' | b'c' | b'b' | b'q') {
                             let (mut body, stop_after) = if conversion == b'b' {
                                 expand_printf_b(value)?
