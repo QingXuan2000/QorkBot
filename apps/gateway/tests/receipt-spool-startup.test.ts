@@ -42,7 +42,7 @@ async function availablePort(): Promise<number> {
 }
 
 describe('Gateway startup Receipt Spool recovery', () => {
-  it('imports and adopts a confirmed Mutation Receipt during Gateway startup after a publish crash', async () => {
+  it('imports valid receipts and preserves a malformed sibling during startup recovery after a publish crash', async () => {
     dataDir = await mkdtemp(join(tmpdir(), 'qorkbot-receipt-startup-'));
     const now = Date.now();
     const deadline = now + 60_000;
@@ -156,6 +156,9 @@ describe('Gateway startup Receipt Spool recovery', () => {
     };
     await crashChild('publish', 'receipt-linked');
     expect(await spool.read(executionId)).toMatchObject({ executionId });
+    const damagedReceiptPath = join(spool.directory, 'damaged.receipt');
+    const damagedReceiptBytes = '{invalid-json';
+    await writeFile(damagedReceiptPath, damagedReceiptBytes, { mode: 0o600 });
 
     const config: GatewayConfig = {
       server: { host: '127.0.0.1', port: await availablePort() }, dataDir, logLevel: 'silent',
@@ -177,6 +180,7 @@ describe('Gateway startup Receipt Spool recovery', () => {
         .toMatchObject({ adopted_at: expect.any(Number), spool_deleted_at: expect.any(Number) });
       await expect(stat(join(dataDir, 'execution', 'receipts'))).resolves.toBeDefined();
       expect(await spool.read(executionId)).toBeUndefined();
+      await expect(stat(damagedReceiptPath)).resolves.toMatchObject({ size: Buffer.byteLength(damagedReceiptBytes) });
     } finally { recovered.close(); }
   }, 30000);
 });
