@@ -231,17 +231,18 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     writeFileSync(join(workspace, 'nested', 'alpha.txt'), 'nested alpha\n');
     store = await GatewayStore.open(dataDirectory);
     const script = `shopt -s extglob\nprintf '<%s>\\n' @(alpha|beta).txt\nprintf '<%s>\\n' *.@(txt|log)\nprintf '<%s>\\n' @(.hidden|alpha).txt\nprintf '<%s>\\n' '@(alpha|beta).txt'`;
-    const { runId, toolCallId } = seedReadScenario('bash', script);
+    const actualScript = `${script}\necho -e 'A\\x42\\u0043\\0101'\necho -en 'left\\cright'; printf '|after\\n'`;
+    const { runId, toolCallId } = seedReadScenario('bash', actualScript);
     workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000,
       receiptSpoolDirectory: join(dataDirectory, 'execution', 'receipts') });
 
     const result = await new NativeReadExecutor(store, dataDirectory, workerPool).execute({ toolCallId });
-    const reference = spawnSync('/bin/bash', ['--noprofile', '--norc', '-c', script], {
+    const reference = spawnSync('/bin/bash', ['--noprofile', '--norc', '-c', actualScript], {
       cwd: workspace, env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' }, encoding: 'utf8',
     });
 
     if (result.toolName !== 'bash') throw new Error(`Expected a Bash result, received ${result.toolName}.`);
-    expect(result).toMatchObject({ stdout: '<alpha.txt>\n<beta.txt>\n<alpha.txt>\n<beta.txt>\n<gamma.log>\n<hello.txt>\n<.hidden.txt>\n<alpha.txt>\n<@(alpha|beta).txt>\n',
+    expect(result).toMatchObject({ stdout: '<alpha.txt>\n<beta.txt>\n<alpha.txt>\n<beta.txt>\n<gamma.log>\n<hello.txt>\n<.hidden.txt>\n<alpha.txt>\n<@(alpha|beta).txt>\nABCA\nleft|after\n',
       stderr: '', exitCode: 0 });
     expect(reference.status, reference.stderr).toBe(0);
     expect(result.stdout).toBe(reference.stdout);

@@ -197,6 +197,34 @@ fn expand_printf_b(value: &str) -> Result<(String, bool)> {
     Ok((expanded, stop))
 }
 
+fn expand_echo_escapes(value: &str) -> Result<(String, bool)> {
+    let mut expanded = String::new();
+    let mut index = 0;
+    while index < value.len() {
+        let rest = &value[index..];
+        if !rest.starts_with('\\') {
+            let character = rest.chars().next().ok_or(UNSUPPORTED)?;
+            expanded.push(character);
+            index += character.len_utf8();
+        } else if rest.as_bytes().get(1).is_some_and(|byte| (b'1'..=b'7').contains(byte)) {
+            // Bash echo recognizes octal escapes only when they start with \0.
+            expanded.push('\\');
+            index += 1;
+        } else {
+            let (decoded, used, stop_here) = printf_escape(&rest[1..], true)?;
+            expanded.push_str(&decoded);
+            index += 1 + used;
+            if stop_here {
+                return Ok((expanded, true));
+            }
+        }
+        if expanded.len() > LIMIT {
+            return Err(RESOURCE);
+        }
+    }
+    Ok((expanded, false))
+}
+
 /// Reusable shell quoting adapted from OMP's `bash/vm/quote.rs`.
 /// The engine accepts UTF-8 text, so invalid-byte octal quoting is unnecessary.
 fn quote_for_printf(value: &str, force_single: bool) -> String {
@@ -1313,12 +1341,31 @@ impl Run<'_> {
                 0
             }
             "echo" => {
-                let no_nl = a.first() == Some(&"-n");
-                if matches!(a.first(), Some(&"-e" | &"-E")) {
-                    return Err(UNSUPPORTED);
+                let (mut no_nl, mut escapes) = (false, false);
+                let mut first_value = 0;
+                while let Some(option) = a.get(first_value).filter(|value| {
+                    value.starts_with('-')
+                        && value.len() > 1
+                        && value[1..].chars().all(|flag| matches!(flag, 'n' | 'e' | 'E'))
+                }) {
+                    for flag in option[1..].chars() {
+                        match flag {
+                            'n' => no_nl = true,
+                            'e' => escapes = true,
+                            'E' => escapes = false,
+                            _ => unreachable!(),
+                        }
+                    }
+                    first_value += 1;
                 }
-                push(out, &a[usize::from(no_nl)..].join(" "))?;
-                if !no_nl {
+                let value = a[first_value..].join(" ");
+                let (value, stopped) = if escapes {
+                    expand_echo_escapes(&value)?
+                } else {
+                    (value, false)
+                };
+                push(out, &value)?;
+                if !no_nl && !stopped {
                     push(out, "\n")?
                 }
                 0

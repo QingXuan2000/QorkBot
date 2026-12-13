@@ -41,6 +41,12 @@ impl Host for Files {
 #[test]
 fn compare_gnu_bash() {
     for script in [
+        r"echo -n first",
+        r"echo -ne 'one\ntwo' tail",
+        r"echo -en 'one\ctwo' tail",
+        r"echo -e '\q'",
+        r"echo -eE '\n'",
+        r"echo -e 'A\x42\u0043\0101'",
         // omp-shell tests/obash.rs: for_loop_prints_one_two
         "for i in 1 2; do echo $i; done",
         "echo $((2+2)) $((1 + 2 * 3))",
