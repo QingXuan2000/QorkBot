@@ -130,6 +130,8 @@ export class SandboxedEngineSession {
         resourceGroupKey: request.resourceGroupKey, boundaryVerified: true,
         processIdentityVerified: true, systemdUnit: unit, cgroup: observed.cgroup,
         enginePid: observed.pid, engineStartTime: observed.startTime,
+        ...(!request.profile.process.allowProcessExecution && request.profile.filesystem.writableRoots.length === 1
+          ? { singleFileLimitBytes: request.profile.resources.maxSingleFileBytes } : {}),
       });
     } catch (error) {
       lines.close();
@@ -325,6 +327,7 @@ export class SandboxedEngineSession {
       `--property=TasksMax=${r.maxProcesses}`, `--property=CPUQuota=${r.cpuQuotaPercent}%`,
       `--property=RuntimeMaxSec=${Math.ceil(r.maxDurationMs / 1000)}s`, '--property=TimeoutStopSec=750ms',
       '--property=SendSIGKILL=yes', `--property=LimitNOFILE=${r.maxOpenFiles}`, '--property=KillMode=control-group',
+      ...(mutationMode ? [`--property=LimitFSIZE=${r.maxSingleFileBytes}`] : []),
       '--', '/usr/bin/bwrap', '--unshare-all', '--uid', '0', '--gid', '0', '--cap-drop', 'ALL',
       '--ro-bind', '/usr', '/usr', ...(processMode
         ? ['--overlay-src', workspace, '--tmp-overlay', '/workspace/bot', '--chdir', '/workspace/bot', '--new-session',
@@ -344,6 +347,7 @@ export class SandboxedEngineSession {
 
   #verifyBoundary(unit: string, enginePath: string, profile: SandboxExecutionProfile): { cgroup: string; pid: number; startTime: string } {
     const expectedExecutable = statSync(enginePath);
+    const mutationMode = !profile.process.allowProcessExecution && profile.filesystem.writableRoots.length === 1;
     let pid: number | undefined;
     const cgroupRoot = this.#executionSliceCgroupPath
       ?? (this.#executionSliceCgroupPath = this.#systemdShow('qorkbot-executions.slice', 'ControlGroup'));
@@ -382,8 +386,9 @@ export class SandboxedEngineSession {
     const hostUserNs = readlinkSync('/proc/self/ns/user');
     const status = readFileSync(`/proc/${pid}/status`, 'utf8');
     const noNewPrivileges = /^NoNewPrivs:\s+1$/m.test(status);
-    const limits = readFileSync(`/proc/${pid}/limits`, 'utf8').split('\n').find((line) => line.startsWith('Max open files'));
-    const openFileLimits = limits?.trim().split(/\s+/).slice(3, 5) ?? [];
+    const limits = readFileSync(`/proc/${pid}/limits`, 'utf8').split('\n');
+    const openFileLimits = limits.find((line) => line.startsWith('Max open files'))?.trim().split(/\s+/).slice(3, 5) ?? [];
+    const singleFileLimits = limits.find((line) => line.startsWith('Max file size'))?.trim().split(/\s+/).slice(3, 5) ?? [];
     const mountInfo = readFileSync(`/proc/${pid}/mountinfo`, 'utf8').split('\n');
     const workspaceMount = mountInfo.find((line) => line.split(' ')[4] === '/workspace/bot');
     const workspaceMountFields = workspaceMount?.split(' ') ?? [];
@@ -410,7 +415,10 @@ export class SandboxedEngineSession {
       && readlinkSync(`/proc/${pid}/ns/net`) !== hostNetNs
       && readlinkSync(`/proc/${pid}/ns/user`) !== hostUserNs;
     if (!noNewPrivileges || openFileLimits[0] !== String(profile.resources.maxOpenFiles)
-      || openFileLimits[1] !== String(profile.resources.maxOpenFiles) || !namespacesIsolated || !tempFilesystemBounded) {
+      || openFileLimits[1] !== String(profile.resources.maxOpenFiles)
+      || mutationMode && (singleFileLimits[0] !== String(profile.resources.maxSingleFileBytes)
+        || singleFileLimits[1] !== String(profile.resources.maxSingleFileBytes))
+      || !namespacesIsolated || !tempFilesystemBounded) {
       throw new Error('sandbox_boundary_mismatch');
     }
     return { cgroup, pid, startTime: this.#processStartTime(pid) };

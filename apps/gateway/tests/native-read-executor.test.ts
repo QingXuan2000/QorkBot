@@ -17,7 +17,8 @@ let store: GatewayStore | undefined;
 let workerPool: WorkerPool | undefined;
 
 
-function seedReadScenario(toolName = 'read', toolPath = 'hello.txt', mode?: 'process' | 'gnu', authorized = true) {
+function seedReadScenario(toolName = 'read', toolPath = 'hello.txt', mode?: 'process' | 'gnu', authorized = true,
+  mutationContent = 'Atomic update\n') {
   const botId = randomUUID();
   const runId = randomUUID();
   const toolCallId = randomUUID();
@@ -26,7 +27,7 @@ function seedReadScenario(toolName = 'read', toolPath = 'hello.txt', mode?: 'pro
   const providerToolCallId = randomUUID();
   const args = toolName === 'bash' ? { command: toolPath, ...(mode ? { mode } : {}) }
     : toolName === 'glob' || toolName === 'grep' ? { pattern: toolPath }
-      : toolName === 'write' || toolName === 'edit' ? { path: toolPath, content: 'Atomic update\n' } : { path: toolPath };
+    : toolName === 'write' || toolName === 'edit' ? { path: toolPath, content: mutationContent } : { path: toolPath };
   const requestDigest = createHash('sha256').update(JSON.stringify(args)).digest('hex');
   const now = Date.now();
   const content = 'Registry-backed isolated read\n';
@@ -127,21 +128,26 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     dataDirectory = mkdtempSync(join(tmpdir(), 'qorkbot-native-mutation-data-'));
     workspace = mkdtempSync(join(tmpdir(), 'qorkbot-native-mutation-workspace-'));
     store = await GatewayStore.open(dataDirectory);
-    const { runId, toolCallId } = seedReadScenario('write', 'hello.txt');
+    const content = 'x'.repeat(65_536);
+    const { runId, toolCallId } = seedReadScenario('write', 'hello.txt', undefined, true, content);
     workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000,
       receiptSpoolDirectory: join(dataDirectory, 'execution', 'receipts') });
 
     const result = await new NativeReadExecutor(store, dataDirectory, workerPool).executeMutation({ toolCallId });
 
     expect(result).toMatchObject({ toolName: 'write', path: 'hello.txt',
-      contentDigest: createHash('sha256').update('Atomic update\n').digest('hex'), noOp: false });
-    expect(readFileSync(join(workspace, 'hello.txt'), 'utf8')).toBe('Atomic update\n');
+      contentDigest: createHash('sha256').update(content).digest('hex'), noOp: false });
+    expect(readFileSync(join(workspace, 'hello.txt'), 'utf8')).toBe(content);
     expect(store.read((db) => db.prepare(`SELECT t.status AS toolStatus,e.outcome AS outcome,e.effect_status AS effectStatus,
       r.adopted_at AS adoptedAt,r.spool_deleted_at AS spoolDeletedAt FROM tool_calls t
       JOIN execution_instances e ON e.id=t.selected_execution_id
       JOIN execution_receipts r ON r.execution_id=t.selected_execution_id WHERE t.id=?`).get(toolCallId)))
       .toMatchObject({ toolStatus: 'succeeded', outcome: 'succeeded', effectStatus: 'confirmed',
         adoptedAt: expect.any(Number), spoolDeletedAt: expect.any(Number) });
+    const preparedEvidence = store.read((db) => db.prepare(`SELECT ev.payload FROM tool_calls t
+      JOIN execution_evidence ev ON ev.execution_id=t.selected_execution_id
+      WHERE t.id=? AND ev.source='supervisor' AND ev.evidence_type='resource_prepared'`).get(toolCallId)?.payload);
+    expect(JSON.parse(String(preparedEvidence))).toMatchObject({ boundaryVerified: true, singleFileLimitBytes: 65_536 });
     expect(() => store!.read((db) => assertRunExecutionSettlementSafe(db, runId))).not.toThrow();
     expect(workerPool.activeCount).toBe(0);
   }, 45_000);
