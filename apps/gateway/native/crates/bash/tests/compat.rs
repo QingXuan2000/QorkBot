@@ -67,6 +67,8 @@ fn compare_gnu_bash() {
         r#"x=outer; f(){ local x=inner; echo "$x"; }; f; echo "$x""#,
         r#"x=outer; outer(){ local x=inner; inner(){ local x=nested; echo "$x"; }; inner; echo "$x"; }; outer; echo "$x""#,
         r#"f(){ local x; echo "<$x>"; x=changed; }; f"#,
+        r#"x=outer; f(){ local -a x=inner; printf '<%s>\n' "${x[@]}"; }; f; echo "$x""#,
+        r#"f(){ local -a values; values=(one 'two words'); printf '<%s>\n' "${values[@]}"; }; f"#,
         r#"f(){ printf '<%s>\n' "$@"; }; f 'two words' '' tail"#,
         r#"f(){ printf '<%s>\n' pre"$@"post; }; f 'two words' '' tail"#,
         r#"f(){ printf '<%s>\n' pre"$@"post; }; f"#,

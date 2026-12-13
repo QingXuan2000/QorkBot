@@ -971,7 +971,12 @@ impl Run<'_> {
                 if s.locals.is_empty() || a.is_empty() {
                     return Err(UNSUPPORTED);
                 }
+                let mut indexed_array = false;
                 for declaration in a {
+                    if declaration == "-a" {
+                        indexed_array = true;
+                        continue;
+                    }
                     if declaration.starts_with('-') {
                         return Err(UNSUPPORTED);
                     }
@@ -994,7 +999,13 @@ impl Run<'_> {
                         s.arrays.remove(name);
                     }
                     if let Some(value) = value {
-                        s.vars.insert(name.to_owned(), value.to_owned());
+                        if indexed_array {
+                            s.arrays.insert(name.to_owned(), vec![Some(value.to_owned())]);
+                        } else {
+                            s.vars.insert(name.to_owned(), value.to_owned());
+                        }
+                    } else if indexed_array {
+                        s.arrays.insert(name.to_owned(), Vec::new());
                     }
                 }
                 0
