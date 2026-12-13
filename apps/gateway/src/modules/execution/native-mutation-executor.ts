@@ -1,0 +1,40 @@
+import type { GatewayStore } from '../store/sqlite-store.js';
+import type { WorkerPool } from '../../worker/pool.js';
+import type { StorageWriteCommandQueue } from '../store/storage-write-command-queue.js';
+import { NativeReadExecutor, type NativeMutationResult, type NativeReadInput } from './native-read-executor.js';
+import type { ControlPlaneCapacityProtection } from '../ops/control-plane-capacity-protection.js';
+import type { WorkspaceUsageService } from '../ops/workspace-usage.js';
+
+/** Mutation execution remains unpublished until writable Sandbox and physical capacity gates pass. */
+export class NativeMutationExecutor {
+  private readonly execution: NativeReadExecutor;
+
+  constructor(private readonly store: GatewayStore, dataDirectory: string, workerPool: WorkerPool, modelWrites: StorageWriteCommandQueue,
+    private readonly capacityProtection: ControlPlaneCapacityProtection,
+    private readonly workspaceUsage: WorkspaceUsageService) {
+    this.execution = new NativeReadExecutor(store, dataDirectory, workerPool, modelWrites);
+  }
+
+  async execute(input: NativeReadInput): Promise<NativeMutationResult> {
+    const request = this.executionWorkspaceRequest(input.toolCallId);
+    if (!request || !await this.workspaceUsage.ensureMutationHeadroom(request.botId, request.maximumTemporaryGrowthBytes)) {
+      throw new Error('native_mutation_workspace_capacity_unavailable');
+    }
+    const capacity = await this.capacityProtection.ensureProtection();
+    if (capacity.status !== 'protected') throw new Error('native_mutation_capacity_unavailable');
+    return this.execution.executeMutation(input);
+  }
+
+  private executionWorkspaceRequest(toolCallId: string): { botId: string; maximumTemporaryGrowthBytes: number } | undefined {
+    const row = this.store.read((db) => db.prepare('SELECT bot_id AS botId,arguments FROM tool_calls WHERE id=?')
+      .get(toolCallId) as { botId: string; arguments: string } | undefined);
+    if (!row) return undefined;
+    try {
+      const arguments_ = JSON.parse(row.arguments) as { content?: unknown };
+      if (typeof arguments_.content !== 'string') return undefined;
+      const maximumTemporaryGrowthBytes = Buffer.byteLength(arguments_.content, 'utf8');
+      if (maximumTemporaryGrowthBytes > 65_536) return undefined;
+      return { botId: row.botId, maximumTemporaryGrowthBytes };
+    } catch { return undefined; }
+  }
+}
