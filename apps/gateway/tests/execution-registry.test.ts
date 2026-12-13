@@ -697,4 +697,78 @@ describe('durable Execution Anchor and Launch Authorization', () => {
       .get(executionId))).toMatchObject({ adoptedAt: now + 16 });
   });
 
+  it('keeps a launched Mutation in Manual Review when crash recovery has no Applied Receipt', async () => {
+    const executionId = 'execution-write-handoff-unknown';
+    const requestId = `request-${executionId}`;
+    const resourceGroupKey = `resource-${executionId}`;
+    const content = 'after\n';
+    store!.transaction((db) => {
+      db.prepare(`UPDATE tool_calls SET tool_name='write',arguments=?,idempotency_class='conditional_idempotent',
+        provider_tool_call_id='provider-write-call' WHERE id=?`)
+        .run(JSON.stringify({ path: 'notes.txt', content }), toolCallId);
+      db.prepare(`UPDATE model_invocations SET response=? WHERE id='execution-invocation'`).run(JSON.stringify({
+        text: '', toolCalls: [{ providerToolCallId: 'provider-write-call', name: 'write', arguments: { path: 'notes.txt', content } }],
+      }));
+      db.prepare(`UPDATE runs SET checkpoint=? WHERE id=?`).run(JSON.stringify({ version: 1, runId, phase: 'execute_tool',
+        step: 0, invocationId: 'execution-invocation', pendingToolCallId: toolCallId, updatedAt: now + 1 }), runId);
+      db.prepare(`INSERT INTO messages(id,bot_id,run_id,tool_call_id,model_invocation_id,message_ordinal,role,source,content,
+        visibility,content_trust,instruction_authority,provenance,created_at)
+        VALUES ('execution-write-reference-unknown',?,?,?,'execution-invocation',1,'tool','tool_reference',NULL,'staged','unknown','data','[]',?)`)
+        .run(botId, runId, toolCallId, now + 1);
+    });
+    register(executionId, resourceGroupKey);
+    store!.transaction((db) => db.prepare('UPDATE tool_calls SET current_execution_id=? WHERE id=?')
+      .run(executionId, toolCallId));
+    beginExecutionPreparation(store!, executionId, now + 1);
+    const signEvidence = (id: string, evidenceType: 'resource_prepared' | 'process_started' | 'launch_gate_closed' | 'resource_group_closed' | 'process_stopped',
+      createdAt: number, payload: Record<string, unknown>) => {
+      const unsigned = { version: 1 as const, executionId, evidenceType, createdAt, payload };
+      return { id, evidence: {
+        ...unsigned, signature: signBytes(null, Buffer.from(canonical(unsigned)), supervisorKeys.privateKey).toString('base64'),
+      } };
+    };
+    const prepared = { executionId, resourceGroupKey, workerIdentity: 'worker-fixture', boundaryVerified: true,
+      processIdentityVerified: true, systemdUnit: 'qorkbot-write.service', cgroup: '/user.slice/qorkbot-write' };
+    recordEvidence(executionId, 'resource_prepared', now + 2, prepared);
+    markExecutionPrepared(store!, executionId, now + 3);
+    issueLaunchAuthorization(store!, executionId, { permissionDigest, sandboxProfileDigest, now: now + 4 });
+    consumeLaunchAuthorization(store!, executionId, { requestId, workerIdentity: 'worker-fixture', requestDigest: 'd'.repeat(64),
+      permissionDigest, sandboxProfileDigest, now: now + 5 });
+    const started = { executionId, resourceGroupKey, workerIdentity: 'worker-fixture', processIdentityVerified: true,
+      processId: 2223, processStartTime: 'write-start-unknown', startedAt: now + 6 };
+    recordEvidence(executionId, 'process_started', now + 6, started);
+    markExecutionStarted(store!, executionId, now + 7);
+    revokeLaunchAuthorization(store!, executionId);
+    store!.transaction((db) => persistExecutionMutationPlan(db, {
+      executionId, requestId, toolCallId, tool: 'write', relativePath: 'notes.txt',
+      targetIdentityDigest: 'b'.repeat(64), beforeContentDigest: 'c'.repeat(64), beforeMetadataDigest: 'e'.repeat(64),
+      afterContentDigest: createHash('sha256').update(content).digest('hex'), afterMetadataDigest: 'e'.repeat(64),
+      protocolVersion: 1, now: now + 8,
+    }));
+
+    const closure = { executionId, resourceGroupKey, workerIdentity: 'worker-fixture', authorizationInvalidated: true,
+      noPendingLaunchActions: true, resourcesClosed: true, systemdUnitInactive: true, processStopped: true };
+    const evidence = [
+      signEvidence('write-unknown-prepared', 'resource_prepared', now + 2, prepared),
+      signEvidence('write-unknown-started', 'process_started', now + 6, started),
+      signEvidence('write-unknown-launch-closed', 'launch_gate_closed', now + 9, closure),
+      signEvidence('write-unknown-group-closed', 'resource_group_closed', now + 10, closure),
+      signEvidence('write-unknown-process-stopped', 'process_stopped', now + 11,
+        { executionId, resourceGroupKey, workerIdentity: 'worker-fixture', processStopped: true, stoppedAt: now + 11, toolLaunchAttempted: true }),
+    ];
+    expect(await importExecutionRecoveryHandoff(store!, {
+      version: 1, workerIdentity: 'worker-fixture', createdAt: now + 12,
+      handoff: { executionId, evidence },
+    }, now + 13)).toMatchObject({ executionOutcome: 'unknown', receiptImported: false });
+
+    const gate = new RecoveryGate(store!, () => now + 14);
+    expect(await gate.beginRecovery(runId)).toBe(true);
+    expect(await gate.reconcile(runId)).toEqual({ kind: 'manual_review', runId, reason: 'execution_outcome_unresolved' });
+    expect(store!.read((db) => db.prepare('SELECT status FROM runs WHERE id=?').get(runId)?.status)).toBe('manual_review');
+    expect(store!.read((db) => db.prepare('SELECT status,current_execution_id AS currentExecutionId FROM tool_calls WHERE id=?')
+      .get(toolCallId))).toEqual({ status: 'executing', currentExecutionId: executionId });
+    expect(store!.read((db) => db.prepare('SELECT status,execution_id AS executionId FROM recovery_reviews WHERE run_id=?')
+      .get(runId))).toEqual({ status: 'open', executionId });
+  });
+
 });
