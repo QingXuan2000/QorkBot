@@ -96,6 +96,13 @@ fn compare_gnu_bash() {
         r#"IFS=:; read first rest <<< 'one:two:three'; printf '<%s>|<%s>\n' "$first" "$rest""#,
         r#"while read -r line; do printf '<%s>\n' "$line"; done <<< $'one\ntwo\n'"#,
         r#"printf '%s\n' one two | while read line; do echo "$line"; done"#,
+        r#"printf '%04d %.3s %-4s %x %X %#x\n' 7 abcdef hi 255 255 255"#,
+        r#"printf '%+05d|%#06x\n' -12 31"#,
+        r#"printf '%d:%s\n' 1 one 2 two"#,
+        r#"printf '%u:%o\n' 12 12"#,
+        r#"printf '%ld:%i\\n' 123 -2"#,
+        r#"printf '%#o:%#.0o:%#.4o\\n' 8 0 8"#,
+        r#"printf '%3c:%c\n' a b"#,
         r#"printf '%s' tail | { read value; echo "$?:$value"; }"#,
         r#"x=outer; f(){ local x=inner; echo "$x"; }; f; echo "$x""#,
         r#"x=outer; outer(){ local x=inner; inner(){ local x=nested; echo "$x"; }; inner; echo "$x"; }; outer; echo "$x""#,
@@ -169,6 +176,8 @@ fn closed_and_bounded() {
         ("continue", "bash_unsupported_syntax"),
         ("for i in 1; do break 2; done", "bash_unsupported_syntax"),
         ("f(){ break; }; for i in 1; do f; done", "bash_unsupported_syntax"),
+        ("printf '%65537s' x", "bash_resource_limit"),
+        ("printf '%.65537s' x", "bash_resource_limit"),
         ("read -x value", "bash_unsupported_syntax"),
     ] {
         assert_eq!(execute(script, &NoIo), Err(err), "{script}");

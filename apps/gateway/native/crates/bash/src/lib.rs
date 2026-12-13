@@ -1144,36 +1144,182 @@ impl Run<'_> {
                 let Some((fmt, values)) = a.split_first() else {
                     return Err(UNSUPPORTED);
                 };
-                let mut i = 0;
+                let bytes = fmt.as_bytes();
+                let mut arg_index = 0;
+                let mut rendered = String::new();
                 loop {
-                    let before = i;
-                    let mut chars = fmt.chars();
-                    while let Some(c) = chars.next() {
-                        match c {
-                            '%' => match chars.next() {
-                                Some('s') => {
-                                    push(out, values.get(i).unwrap_or(&""))?;
-                                    i += 1
-                                }
-                                Some('%') => push(out, "%")?,
+                    let pass_start = arg_index;
+                    let mut i = 0;
+                    while i < bytes.len() {
+                        if bytes[i] == b'\\' {
+                            i += 1;
+                            match bytes.get(i) {
+                                Some(b'n') => rendered.push('\n'),
+                                Some(b't') => rendered.push('\t'),
+                                Some(b'\\') => rendered.push('\\'),
                                 _ => return Err(UNSUPPORTED),
-                            },
-                            '\\' => push(
-                                out,
-                                match chars.next() {
-                                    Some('n') => "\n",
-                                    Some('t') => "\t",
-                                    Some('\\') => "\\",
-                                    _ => return Err(UNSUPPORTED),
-                                },
-                            )?,
-                            _ => push(out, c.encode_utf8(&mut [0; 4]))?,
+                            }
+                            i += 1;
+                            continue;
+                        }
+                        if bytes[i] != b'%' {
+                            let character = fmt[i..].chars().next().ok_or(UNSUPPORTED)?;
+                            rendered.push(character);
+                            i += character.len_utf8();
+                            if rendered.len() > LIMIT {
+                                return Err(RESOURCE);
+                            }
+                            continue;
+                        }
+                        i += 1;
+                        if bytes.get(i) == Some(&b'%') {
+                            rendered.push('%');
+                            i += 1;
+                            if rendered.len() > LIMIT {
+                                return Err(RESOURCE);
+                            }
+                            continue;
+                        }
+                        let mut left = false;
+                        let mut plus = false;
+                        let mut space = false;
+                        let mut alternate = false;
+                        let mut zero = false;
+                        while let Some(flag) = bytes.get(i) {
+                            match flag {
+                                b'-' => left = true,
+                                b'+' => plus = true,
+                                b' ' => space = true,
+                                b'#' => alternate = true,
+                                b'0' => zero = true,
+                                _ => break,
+                            }
+                            i += 1;
+                        }
+                        let width_start = i;
+                        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                            i += 1;
+                        }
+                        let width = if width_start == i {
+                            0
+                        } else {
+                            fmt[width_start..i].parse::<usize>().map_err(|_| RESOURCE)?
+                        };
+                        if width > LIMIT {
+                            return Err(RESOURCE);
+                        }
+                        let precision = if bytes.get(i) == Some(&b'.') {
+                            i += 1;
+                            let start = i;
+                            while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                                i += 1;
+                            }
+                            if start == i {
+                                Some(0)
+                            } else {
+                                let value = fmt[start..i].parse::<usize>().map_err(|_| RESOURCE)?;
+                                if value > LIMIT {
+                                    return Err(RESOURCE);
+                                }
+                                Some(value)
+                            }
+                        } else {
+                            None
+                        };
+                        while bytes.get(i).is_some_and(|modifier| b"hjlLtz".contains(modifier)) {
+                            i += 1;
+                        }
+                        let conversion = *bytes.get(i).ok_or(UNSUPPORTED)?;
+                        i += 1;
+                        let value = values.get(arg_index).copied().unwrap_or("");
+                        arg_index = arg_index.saturating_add(1);
+                        if conversion == b's' || conversion == b'c' {
+                            let body = if conversion == b'c' {
+                                value.chars().next().map_or_else(|| "\0".to_owned(), |ch| ch.to_string())
+                            } else {
+                                value.chars().take(precision.unwrap_or(usize::MAX)).collect()
+                            };
+                            let size = body.chars().count();
+                            let padding = " ".repeat(width.saturating_sub(size));
+                            if left {
+                                rendered.push_str(&body);
+                                rendered.push_str(&padding);
+                            } else {
+                                rendered.push_str(&padding);
+                                rendered.push_str(&body);
+                            }
+                            if rendered.len() > LIMIT {
+                                return Err(RESOURCE);
+                            }
+                            continue;
+                        }
+                        if !matches!(conversion, b'd' | b'i' | b'u' | b'o' | b'x' | b'X') {
+                            return Err(UNSUPPORTED);
+                        }
+                        let signed = matches!(conversion, b'd' | b'i');
+                        let parsed = value.parse::<i64>().map_err(|_| UNSUPPORTED)?;
+                        let negative = signed && parsed < 0;
+                        let number = if signed {
+                            parsed.unsigned_abs()
+                        } else {
+                            parsed as u64
+                        };
+                        let mut digits = match conversion {
+                            b'o' => format!("{number:o}"),
+                            b'x' => format!("{number:x}"),
+                            b'X' => format!("{number:X}"),
+                            _ => number.to_string(),
+                        };
+                        if precision == Some(0) && number == 0 {
+                            digits.clear();
+                        }
+                        if let Some(minimum) = precision {
+                            if digits.len() < minimum {
+                                digits.insert_str(0, &"0".repeat(minimum - digits.len()));
+                            }
+                        }
+                        let sign = if negative {
+                            "-"
+                        } else if signed && plus {
+                            "+"
+                        } else if signed && space {
+                            " "
+                        } else {
+                            ""
+                        };
+                        let prefix = match conversion {
+                            b'o' if alternate && !digits.starts_with('0') => "0",
+                            b'x' if alternate && number != 0 => "0x",
+                            b'X' if alternate && number != 0 => "0X",
+                            _ => "",
+                        };
+                        let base_len = sign.len() + prefix.len() + digits.len();
+                        let pad_len = width.saturating_sub(base_len);
+                        if left {
+                            rendered.push_str(sign);
+                            rendered.push_str(prefix);
+                            rendered.push_str(&digits);
+                            rendered.push_str(&" ".repeat(pad_len));
+                        } else if zero && precision.is_none() {
+                            rendered.push_str(sign);
+                            rendered.push_str(prefix);
+                            rendered.push_str(&"0".repeat(pad_len));
+                            rendered.push_str(&digits);
+                        } else {
+                            rendered.push_str(&" ".repeat(pad_len));
+                            rendered.push_str(sign);
+                            rendered.push_str(prefix);
+                            rendered.push_str(&digits);
+                        }
+                        if rendered.len() > LIMIT {
+                            return Err(RESOURCE);
                         }
                     }
-                    if i == before || i >= values.len() {
+                    if arg_index == pass_start || arg_index >= values.len() {
                         break;
                     }
                 }
+                push(out, &rendered)?;
                 0
             }
             "test" | "[" => {
