@@ -693,3 +693,8 @@ Grep 搜索改为每次执行只安全打开一次 workspace 根目录，并对�
 ### 2026-12-14 Bash set -- 位置参数替换
 
 参考 OMP crates/shell/src/bash/vm/builtins/vars.rs 的 set positional 处理，在现有 State.args 中实现 set -- [ARG...]。替换结果由 $#、$1.. 和 "$@"/"$*" 共享读取，for name in ... 未提供显式 in 列表时遍历这组参数；函数调用结束仍恢复调用者参数。只支持位置参数形式，set 的 shell 选项和变量/函数打印形式明确失败；参数个数受引擎数组上限约束。GNU Bash 差分覆盖含空格参数、清空参数列表、函数局部替换及隐式 for，兼容用例通过。真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption Bash E2E 覆盖函数内替换和返回后调用者参数恢复；Native crate 全测、根目录 pnpm check、Native toolchain 发布构建/Engine smoke 均通过。
+
+
+### 2026-12-14 Bash unset 索引数组元素
+
+参考 OMP crates/shell/src/bash/vm/builtins/vars.rs 对 unset 和 Shell 数组的职责拆分，在现有 Rust evaluator 中支持 unset name[index]、unset name[@] 与 unset name[*]。单元素删除将槽位置空以保留稀疏索引；全清空保留数组变量但移除元素；普通 unset name 仍删除变量。只接受有效变量名和非负十进制下标，拒绝超界资源消耗及未实现的下标形式。GNU Bash 差分覆盖稀疏删除、全清空和删除后追加；真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption 用例覆盖删除元素后的展开。GNU Bash 差分、Bash crate 57+4+2 测试、Native toolchain 发布构建/Engine smoke、根目录 pnpm check 和目标 Sandbox E2E（1 passed）均通过。

@@ -1210,9 +1210,46 @@ impl Run<'_> {
                 u8::from(!yes)
             }
             "unset" => {
-                for k in a {
-                    s.vars.remove(k);
-                    s.arrays.remove(k);
+                for target in a {
+                    if let Some((name, subscript)) = target.split_once('[') {
+                        let Some(subscript) = subscript.strip_suffix(']') else {
+                            return Err(UNSUPPORTED);
+                        };
+                        let bytes = name.as_bytes();
+                        let valid = !bytes.is_empty()
+                            && (bytes[0] == b'_' || bytes[0].is_ascii_alphabetic())
+                            && bytes[1..]
+                                .iter()
+                                .all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric());
+                        if !valid {
+                            return Err(UNSUPPORTED);
+                        }
+                        if subscript == "@" || subscript == "*" {
+                            if s.vars.contains_key(name) {
+                                return Err(UNSUPPORTED);
+                            }
+                            if let Some(array) = s.arrays.get_mut(name) {
+                                array.clear();
+                            }
+                            continue;
+                        }
+                        let index = subscript.parse::<usize>().map_err(|_| UNSUPPORTED)?;
+                        if index >= MAX_ARRAY_ELEMENTS {
+                            return Err(RESOURCE);
+                        }
+                        if let Some(array) = s.arrays.get_mut(name) {
+                            if let Some(value) = array.get_mut(index) {
+                                *value = None;
+                            }
+                        } else if index == 0 && s.vars.remove(name).is_some() {
+                            // Bash treats scalar[0] as the scalar itself.
+                        } else if s.vars.contains_key(name) {
+                            return Err(UNSUPPORTED);
+                        }
+                    } else {
+                        s.vars.remove(target);
+                        s.arrays.remove(target);
+                    }
                 }
                 0
             }
