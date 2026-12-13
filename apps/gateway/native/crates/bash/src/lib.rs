@@ -190,6 +190,72 @@ fn expand_printf_b(value: &str) -> Result<(String, bool)> {
     Ok((expanded, stop))
 }
 
+/// Reusable shell quoting adapted from OMP's `bash/vm/quote.rs`.
+/// The engine accepts UTF-8 text, so invalid-byte octal quoting is unnecessary.
+fn quote_for_printf(value: &str, force_single: bool) -> String {
+    let needs_ansi = value.chars().any(char::is_control);
+    if needs_ansi {
+        let mut quoted = String::from("$'");
+        for character in value.chars() {
+            match character {
+                '\u{1b}' => quoted.push_str("\\E"),
+                '\u{7}' => quoted.push_str("\\a"),
+                '\u{8}' => quoted.push_str("\\b"),
+                '\u{c}' => quoted.push_str("\\f"),
+                '\n' => quoted.push_str("\\n"),
+                '\r' => quoted.push_str("\\r"),
+                '\t' => quoted.push_str("\\t"),
+                '\u{b}' => quoted.push_str("\\v"),
+                '\\' => quoted.push_str("\\\\"),
+                '\'' => quoted.push_str("\\'"),
+                character if character.is_control() => {
+                    use std::fmt::Write as _;
+                    let mut encoded = [0; 4];
+                    for byte in character.encode_utf8(&mut encoded).bytes() {
+                        let _ = write!(quoted, "\\{:03o}", byte);
+                    }
+                }
+                character => quoted.push(character),
+            }
+        }
+        quoted.push('\'');
+        return quoted;
+    }
+
+    if value.is_empty() {
+        return "''".to_owned();
+    }
+    if force_single {
+        let mut quoted = String::with_capacity(value.len() + 8);
+        quoted.push('\'');
+        for character in value.chars() {
+            if character == '\'' {
+                quoted.push_str("'\\''");
+            } else {
+                quoted.push(character);
+            }
+        }
+        quoted.push('\'');
+        return quoted;
+    }
+    let mut quoted = String::with_capacity(value.len() + 8);
+    for character in value.chars() {
+        if character.is_ascii_alphanumeric()
+            || matches!(
+                character,
+                '_' | '@' | '%' | '+' | '=' | ':' | ',' | '.' | '/' | '-'
+            )
+            || !character.is_ascii()
+        {
+            quoted.push(character);
+        } else {
+            quoted.push('\\');
+            quoted.push(character);
+        }
+    }
+    quoted
+}
+
 fn read_chars(line: &str, raw: bool) -> Vec<(char, bool)> {
     let mut chars = line.chars().peekable();
     let mut result = Vec::new();
@@ -1336,16 +1402,18 @@ impl Run<'_> {
                         i += 1;
                         let value = values.get(arg_index).copied().unwrap_or("");
                         arg_index = arg_index.saturating_add(1);
-                        if conversion == b's' || conversion == b'c' || conversion == b'b' {
+                        if matches!(conversion, b's' | b'c' | b'b' | b'q') {
                             let (mut body, stop_after) = if conversion == b'b' {
                                 expand_printf_b(value)?
+                            } else if conversion == b'q' {
+                                (quote_for_printf(value, alternate), false)
                             } else if conversion == b'c' {
                                 (value.chars().next().map_or_else(|| "\0".to_owned(), |ch| ch.to_string()), false)
                             } else {
                                 (value.to_owned(), false)
                             };
                             if let Some(limit) = precision {
-                                if conversion == b'b' {
+                                if conversion == b'b' || conversion == b'q' {
                                     let mut end = 0;
                                     for character in body.chars() {
                                         if end + character.len_utf8() > limit {
@@ -1358,7 +1426,11 @@ impl Run<'_> {
                                     body = body.chars().take(limit).collect();
                                 }
                             }
-                            let size = if conversion == b'b' { body.len() } else { body.chars().count() };
+                            let size = if conversion == b'b' || conversion == b'q' {
+                                body.len()
+                            } else {
+                                body.chars().count()
+                            };
                             let padding = " ".repeat(width.saturating_sub(size));
                             if left {
                                 rendered.push_str(&body);

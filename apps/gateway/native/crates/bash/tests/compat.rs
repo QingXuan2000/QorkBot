@@ -106,6 +106,11 @@ fn compare_gnu_bash() {
         r#"printf '%b\n' 'one\ttwo\nthree'"#,
         r#"printf '%b\n' '\101\x42\u0043\U00000044'"#,
         r#"printf '<%b>tail\n' 'one\cignored'"#,
+        r#"printf '%q|%#q\n' 'hello world' 'hello world'"#,
+        r#"printf '%q\n' 'a'\''b'"#,
+        r#"printf '%q\n' $'line\nbreak'"#,
+        r#"printf '%q\n' $'\u0085'"#,
+        r#"printf '%q\n' '中文 hello'"#,
         r#"printf '\e[%sm%s\e[0m\n' 31 red"#,
         r#"printf '%s' tail | { read value; echo "$?:$value"; }"#,
         r#"x=outer; f(){ local x=inner; echo "$x"; }; f; echo "$x""#,
@@ -147,6 +152,7 @@ fn compare_gnu_bash() {
         let oracle = std::process::Command::new("/bin/bash")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
+            .env("LANG", "C.UTF-8")
             .args(["--noprofile", "--norc", "-c", script])
             .output()
             .unwrap();
