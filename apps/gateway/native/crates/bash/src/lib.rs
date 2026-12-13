@@ -1231,6 +1231,17 @@ impl Run<'_> {
                     0
                 }
             }
+            "set" => {
+                let Some((option, values)) = a.split_first() else {
+                    return Err(UNSUPPORTED);
+                };
+                if *option != "--" {
+                    return Err(UNSUPPORTED);
+                }
+                if values.len() > MAX_ARRAY_ELEMENTS { return Err(RESOURCE); }
+                s.args = values.iter().map(|value| (*value).to_owned()).collect();
+                0
+            }
             "local" => {
                 if s.locals.is_empty() || a.is_empty() {
                     return Err(UNSUPPORTED);

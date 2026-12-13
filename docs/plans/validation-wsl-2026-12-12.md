@@ -688,3 +688,8 @@ Grep 搜索改为每次执行只安全打开一次 workspace 根目录，并对�
 ### 2026-12-14 Bash read 分隔符与定长读取
 
 沿用 OMP io.rs LineState 的分隔符优先级、反斜杠保护和字符计数语义，扩展 read -d DELIM、read -n COUNT 与 read -N COUNT。-d 使用分隔符首字符，空分隔符表示 NUL；-n 在分隔符或字符数先到时结束，-N 忽略换行分隔符并读取指定字符数、关闭 IFS 拆分；-n 0 不消费输入并成功。默认非 raw 模式下反斜杠转义 delimiter/普通字符、反斜杠换行和反斜杠 NUL 按转义规则处理；EOF 未满足分隔符/字符数时返回状态 1，已读内容仍赋值。GNU Bash 差分覆盖自定义和转义分隔符、普通/精确/零字符数，通过。Bash crate 全部测试通过；根目录 pnpm check、Native toolchain 发布构建、产物验证和 Engine smoke 以及 Gateway Native Sandbox E2E 通过，集成用例验证 -d ':' 和 -N 3 的结果。-t timeout、-u FD、readline/提示仍依赖当前不具备的异步输入或终端 FD 子系统，继续显式拒绝。
+
+
+### 2026-12-14 Bash set -- 位置参数替换
+
+参考 OMP crates/shell/src/bash/vm/builtins/vars.rs 的 set positional 处理，在现有 State.args 中实现 set -- [ARG...]。替换结果由 $#、$1.. 和 "$@"/"$*" 共享读取，for name in ... 未提供显式 in 列表时遍历这组参数；函数调用结束仍恢复调用者参数。只支持位置参数形式，set 的 shell 选项和变量/函数打印形式明确失败；参数个数受引擎数组上限约束。GNU Bash 差分覆盖含空格参数、清空参数列表、函数局部替换及隐式 for，兼容用例通过。真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption Bash E2E 覆盖函数内替换和返回后调用者参数恢复；Native crate 全测、根目录 pnpm check、Native toolchain 发布构建/Engine smoke 均通过。
