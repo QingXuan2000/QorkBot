@@ -651,3 +651,7 @@ Grep 搜索改为每次执行只安全打开一次 workspace 根目录，并对�
 ### 2026-12-14 Bash 参数模式替换
 
 自研解释器新增 ${var/pattern/replacement}、${var//pattern/replacement}、${var/#pattern/replacement}、${var/%pattern/replacement}，分别支持首个、全局、前缀和后缀匹配；未引用替换串 & 展开为当前匹配文本，引用或转义的 & 保持字面值。复用 glob 模式匹配并设计算预算；空模式及非 ASCII 通配符目标明确拒绝，避免产生未验证结果。GNU Bash 差分兼容测试 4/4 通过，完整 Native Rust toolchain 测试、发布构建、artifact 校验及 Engine smoke 通过。新增的数组、前缀移除、全局替换 Sandbox 场景由真实 Gateway→Worker→Supervisor→Native Engine→Receipt adoption 集成用例通过 1/1。使用项目锁定的 Linux Node.js 26.13.0 和 pnpm 12.25.1 后，根目录 `pnpm check` 在本轮解析器改动后通过。此前 2026-12-14 的 583 项 Gateway 回归是在此最后一轮解析器改动前完成；本条不把该完整回归套用于本轮新增替换语法。
+
+### 2026-12-14 Gateway 全量回归与子进程预算夹具修复
+
+初次完整回归为 Gateway 50/51 个文件、582/583 项通过；唯一失败的 SIGKILL/ManualReview 用例在子 Gateway 配置远端 fixture Provider，却没有显式设置必需的模型预算，导致它依赖开发者本机环境。修复 apps/gateway/tests/gateway.test.ts，为该子进程传入与 .env.example 一致的测试值 MODEL_MAX_RESERVATION_MICROS=1000000。定点重跑该用例 1/1 通过。随后根目录 pnpm check 通过，QORKBOT_NATIVE_INTEGRATION=1 pnpm test 完整通过：Gateway 51/51 个文件、583/583 项，SDK 9/9 项。此次全量回归包括数组和参数模式替换的真实 Bash Sandbox E2E，以及 AgentLoop、Worker、Supervisor、Engine、Receipt adoption、取消/资源关闭和恢复测试。
