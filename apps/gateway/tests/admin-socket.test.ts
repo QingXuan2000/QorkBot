@@ -116,6 +116,52 @@ describe('A6 local Admin Unix Socket', () => {
     } finally { store.close(); }
   });
 
+  it('lists, quarantines, and audits disposal of malformed final Receipts by digest', async () => {
+    const receiptDirectory = join(dataDir, 'execution', 'receipts');
+    await mkdir(receiptDirectory, { recursive: true, mode: 0o700 });
+    const content = '{malformed-final-receipt';
+    const digest = createHash('sha256').update(content).digest('hex');
+    const source = join(receiptDirectory, 'damaged.receipt');
+    await writeFile(source, content, { mode: 0o600 });
+    const config: GatewayConfig = {
+      server: { host: '127.0.0.1', port: await availablePort() }, dataDir, logLevel: 'silent',
+      default_provider: 'mock', providers: { mock: { api_mode: 'mock', models: { default: {} }, default_model: 'default', models_discovered: false, priority: 100 } },
+      tools: { mode: 'mock' },
+    };
+    gateway = await startGateway({ config, logger: pino({ level: 'silent' }) });
+    const socketPath = gateway.adminSocketPath;
+    expect(await adminRequest(socketPath, { method: 'GET', path: '/api/ops/receipt-spool/unresolved-final' }))
+      .toMatchObject({ ok: true, result: [{ sha256: digest, bytes: Buffer.byteLength(content), reason: 'invalid_receipt' }] });
+    expect(await adminRequest(socketPath, {
+      method: 'POST', path: '/api/ops/receipt-spool/unresolved-final/quarantine',
+      body: { sha256: digest, reason: 'Preserve the malformed final Receipt for administrator review.' },
+    })).toMatchObject({ ok: true, result: { sha256: digest, bytes: Buffer.byteLength(content) } });
+    await expect(stat(source)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(join(receiptDirectory, 'quarantine', `${digest}.receipt-final`), 'utf8')).toBe(content);
+    expect(await adminRequest(socketPath, { method: 'GET', path: '/api/ops/receipt-spool/quarantined-final' }))
+      .toMatchObject({ ok: true, result: [{ sha256: digest, bytes: Buffer.byteLength(content) }] });
+    expect(await adminRequest(socketPath, {
+      method: 'POST', path: '/api/ops/receipt-spool/quarantined-final/discard',
+      body: { sha256: digest, reason: 'Reviewed and archived the malformed final Receipt evidence.' },
+    })).toMatchObject({ ok: true, result: { sha256: digest, bytes: Buffer.byteLength(content) } });
+    expect(await adminRequest(socketPath, { method: 'GET', path: '/api/ops/receipt-spool/quarantined-final' }))
+      .toMatchObject({ ok: true, result: [] });
+    await gateway.stop();
+    gateway = undefined;
+    const store = await GatewayStore.open(dataDir);
+    try {
+      for (const [action, reason] of [
+        ['receipt_spool.final.quarantine', 'Preserve the malformed final Receipt for administrator review.'],
+        ['receipt_spool.final.discard', 'Reviewed and archived the malformed final Receipt evidence.'],
+      ]) {
+        const audit = store.read((database) => database.prepare('SELECT decision,payload FROM audit_log WHERE action=? ORDER BY id')
+          .all(action) as Array<{ decision: string; payload: string }>);
+        expect(audit.map((entry) => entry.decision)).toEqual(['requested', 'allow']);
+        expect(JSON.parse(audit[1]!.payload)).toMatchObject({ sha256: digest, bytes: Buffer.byteLength(content), reason });
+      }
+    } finally { store.close(); }
+  });
+
   it('requires verified launch and resource closure for audited Recovery Review abandonment', async () => {
     const port = await availablePort();
     const config: GatewayConfig = {
