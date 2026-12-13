@@ -663,3 +663,8 @@ Grep 搜索改为每次执行只安全打开一次 workspace 根目录，并对�
 ### 2026-12-14 Bash 函数局部变量
 
 参考 OMP 的函数局部作用域栈与 local shadowing 语义，将必要行为映射到 QorkBot 的现有变量/数组状态：函数执行时建立局部帧，local 声明时保存同名外层标量或数组并创建局部绑定，嵌套函数按动态可见性读取，返回时恢复遮蔽前绑定。先前已支持函数内标量 `local name[=value]`；本轮加入 `local -a name[=value]`，可创建空局部索引数组或由单一初值构成的局部数组；函数结束后恢复被遮蔽的外层标量/数组。GNU Bash 差分新增声明与初始化场景，4/4 通过；真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox / Receipt adoption 用例覆盖数组字段边界及返回后的外层变量恢复。Native Rust workspace 测试、toolchain 发布构建、artifact 校验与 Engine smoke、根目录 `pnpm check` 通过；完整 Gateway 集成 51/51 文件、583/583 项通过，SDK 9/9 项通过。该实现只覆盖所述 local 形式，不表示支持 `local` 的完整 Bash 属性/选项语义。
+
+
+### 2026-12-14 Bash shift 位置参数移动
+
+参考 OMP crates/shell/src/bash/vm/builtins/vars.rs 的 shift 行为，QorkBot 复用相同的位置参数移除与越界判断语义，并操作现有函数调用参数向量；支持默认移动 1 项、shift n、shift -- n 与 shift 0。计数超过当前参数数时返回状态 1；非数字/多个计数明确报 unsupported，不伪装成完整 Bash 诊断。GNU Bash 差分新增默认移动、显式计数、--、零计数及越界状态场景并通过；Native Bash crate 57 个单测、4 个兼容/边界测试、2 个 doctest 通过，Native toolchain 测试/发布构建、artifact 校验及 Engine smoke 通过，根目录 pnpm check 通过。真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption 集成用例通过 1/1，验证 shift 后带空格的参数仍以独立字段展开。

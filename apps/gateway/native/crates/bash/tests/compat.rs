@@ -64,6 +64,10 @@ fn compare_gnu_bash() {
         r#"echo "$(printf '%s\n' abc)" "#,
         r#"false && echo no || echo $?; ! true"#,
         r##"f(){ printf '%s:%s\n' "$1" "$#"; }; f 'a b' c"##,
+        r#"f(){ shift; printf '%s:%s:%s\n' "$#" "$1" "$2"; }; f first 'two words' last"#,
+        r#"f(){ shift -- 2; printf '<%s>\n' "$@"; }; f one two three four"#,
+        r#"f(){ shift 0; printf '%s:%s\n' "$#" "$1"; }; f one two"#,
+        r#"f(){ shift 3; echo status:$?; }; f one two"#,
         r#"x=outer; f(){ local x=inner; echo "$x"; }; f; echo "$x""#,
         r#"x=outer; outer(){ local x=inner; inner(){ local x=nested; echo "$x"; }; inner; echo "$x"; }; outer; echo "$x""#,
         r#"f(){ local x; echo "<$x>"; x=changed; }; f"#,
@@ -126,6 +130,7 @@ fn closed_and_bounded() {
         ("echo hi &", "bash_unsupported_syntax"),
         ("cat < file", "read_denied"),
         ("echo $((1/0))", "bash_arithmetic_error"),
+        ("f(){ shift nope; }; f", "bash_unsupported_syntax"),
     ] {
         assert_eq!(execute(script, &NoIo), Err(err), "{script}");
     }

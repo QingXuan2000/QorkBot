@@ -967,6 +967,21 @@ impl Run<'_> {
                 }
                 0
             }
+            "shift" => {
+                // OMP's vars::shift uses the same positional-parameter drain and bounds rule.
+                let count = if a.first() == Some(&"--") { &a[1..] } else { &a[..] };
+                let count = match count {
+                    [] => 1,
+                    [n] => n.parse::<usize>().map_err(|_| UNSUPPORTED)?,
+                    _ => return Err(UNSUPPORTED),
+                };
+                if count > s.args.len() {
+                    1
+                } else {
+                    s.args.drain(..count);
+                    0
+                }
+            }
             "local" => {
                 if s.locals.is_empty() || a.is_empty() {
                     return Err(UNSUPPORTED);
