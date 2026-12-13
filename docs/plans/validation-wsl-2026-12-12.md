@@ -62,6 +62,10 @@ OpenAI Chat now requires a provider `finish_reason` before treating `[DONE]` as 
 
 WSL Ubuntu 26.04 登录 shell correctly resolves the pinned Linux Node.js 26.13.0 and pnpm 12.25.1 toolchain. Root `pnpm check` passed. The complete `pnpm test` passed 49 files, skipped 1 environment-gated file, and reported 478 passed / 18 skipped in 311.85 seconds. Gateway real-process recovery, backup and Restore SIGKILL matrices, and Mutation Journal tests passed within this run. The suite does not enable native integration flags, so production Native Mutation remains unverified. The current sample Bot workspace is on `/` (ext4 mounted `rw,relatime,discard,errors=remount-ro,data=ordered`, without project-quota mount options); the repository is on `/mnt/c` (DrvFs/9p). This host therefore does not provide evidence of an enforced per-Workspace hard quota, one of the write-capability gates.
 
+## Project-quota probe — 2026-12-14
+
+The active WSL2 kernel (`6.18.58.1-microsoft-standard-WSL2`) successfully formatted and loop-mounted a disposable 64 MiB ext4 image with `project,quota`; `findmnt` reported `prjquota`. The disposable image and mount were removed after each probe. This establishes that the kernel accepts the feature and mount option, but does not establish enforcement: a direct `Q_SETQUOTA` call returned success, while an oversized write was not rejected. The project-quota limit setup and enforcement path therefore remains unverified. The actual Bot workspace filesystem `/dev/sdd` still lacks the feature and was not modified.
+
 ## Still required
 
 - Every Gateway restart crash point and Manual Review re-entry remain open. Targeted real-entry tests now cover the five owned statuses (`running`, `awaiting_approval`, `cancelling`, `recovering`, `manual_review`); remaining Launch Coordination, revocation-race, and resource-closure failure cases are listed below.
