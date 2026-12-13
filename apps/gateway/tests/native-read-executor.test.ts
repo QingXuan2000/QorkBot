@@ -181,6 +181,23 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(workerPool.activeCount).toBe(0);
   }, 30_000);
 
+  integration('runs OMP-derived floating printf conversions through the Native sandbox', async () => {
+    dataDirectory = mkdtempSync(join(tmpdir(), 'qorkbot-native-bash-printf-float-data-'));
+    workspace = mkdtempSync(join(tmpdir(), 'qorkbot-native-bash-printf-float-workspace-'));
+    store = await GatewayStore.open(dataDirectory);
+    const { runId, toolCallId } = seedReadScenario('bash', `printf '%f|%.2e|%g|%#g|%05.1f|%a|%.2a|%10.1A\\n' 1.5 12345.678 0.0000123 1.0 2.345 1.0 3.3 255.0`);
+    workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000,
+      receiptSpoolDirectory: join(dataDirectory, 'execution', 'receipts') });
+
+    const result = await new NativeReadExecutor(store, dataDirectory, workerPool).execute({ toolCallId });
+
+    expect(result).toMatchObject({ stdout: '1.500000|1.23e+04|1.23e-05|1.00000|002.3|0x8p-3|0xd.33p-2|  0XF.FP+4\n', stderr: '', exitCode: 0 });
+    expect(store.read((db) => db.prepare('SELECT status FROM tool_calls WHERE id=?').get(toolCallId)))
+      .toMatchObject({ status: 'succeeded' });
+    expect(() => store!.read((db) => assertRunExecutionSettlementSafe(db, runId))).not.toThrow();
+    expect(workerPool.activeCount).toBe(0);
+  }, 30_000);
+
   it.skipIf(process.env.QORKBOT_NATIVE_INTEGRATION !== '1' || !existsSync(engineBinary) || !existsSync(workerEntry))(
     'runs read-only Bash through the sandbox and adopts a nonzero shell status', async () => {
       dataDirectory = mkdtempSync(join(tmpdir(), 'qorkbot-native-bash-data-'));

@@ -6,6 +6,7 @@ pub mod bash {
 }
 
 mod glob;
+mod printf_float;
 use bash::syntax::*;
 use std::collections::BTreeMap;
 
@@ -1474,6 +1475,42 @@ impl Run<'_> {
                             if stop_after {
                                 stop = true;
                                 break;
+                            }
+                            continue;
+                        }
+                        if matches!(conversion, b'e' | b'E' | b'f' | b'F' | b'g' | b'G' | b'a' | b'A') {
+                            let (number, consumed, range_error) = printf_float::strtod(value.as_bytes());
+                            if consumed != value.len() || range_error {
+                                return Err(UNSUPPORTED);
+                            }
+                            let body = printf_float::format(number.abs(), conversion, alternate, precision);
+                            let sign = if number.is_sign_negative() {
+                                "-"
+                            } else if plus {
+                                "+"
+                            } else if space {
+                                " "
+                            } else {
+                                ""
+                            };
+                            let mut field = String::with_capacity(sign.len() + body.len());
+                            field.push_str(sign);
+                            field.push_str(&body);
+                            let padding = width.saturating_sub(field.len());
+                            if left {
+                                rendered.push_str(&field);
+                                rendered.push_str(&" ".repeat(padding));
+                            } else if zero && number.is_finite() {
+                                let prefix_len = sign.len() + usize::from(body.starts_with("0x") || body.starts_with("0X")) * 2;
+                                rendered.push_str(&field[..prefix_len]);
+                                rendered.push_str(&"0".repeat(padding));
+                                rendered.push_str(&field[prefix_len..]);
+                            } else {
+                                rendered.push_str(&" ".repeat(padding));
+                                rendered.push_str(&field);
+                            }
+                            if rendered.len() > LIMIT {
+                                return Err(RESOURCE);
                             }
                             continue;
                         }

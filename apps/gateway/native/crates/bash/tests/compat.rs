@@ -103,6 +103,8 @@ fn compare_gnu_bash() {
         r#"printf '中%n:%s\n' count value; printf 'bytes:%s\n' "$count""#,
         r#"printf 'xx%s%n\n' one first two second; printf 'counts:%s:%s\n' "$first" "$second""#,
         r#"printf '%+05d|%#06x\n' -12 31"#,
+        r#"printf '%f|%.2e|%g|%#g|%05.1f|%-8.3e|%.0e|%#.0f|%a|%A|%.2a|%10.1a\n' 1.5 12345.678 0.0000123 1.0 2.345 0.002 5.0 3.0 1.0 255.0 3.3 2.5"#,
+        r#"printf '%a|%A|%f\n' 0 255.0 -inf"#,
         r#"printf '%d:%s\n' 1 one 2 two"#,
         r#"printf '%u:%o\n' 12 12"#,
         r#"printf '%ld:%i\\n' 123 -2"#,
