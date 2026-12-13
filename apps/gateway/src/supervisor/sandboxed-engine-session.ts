@@ -1,4 +1,4 @@
-import { createHash, randomUUID, sign, type KeyObject } from 'node:crypto';
+import { createHash, sign, type KeyObject } from 'node:crypto';
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { appendFileSync, realpathSync, readFileSync, readlinkSync, statSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -9,6 +9,7 @@ import { mutationPlanDigest, parseNativeMessage, type NativeMessage } from '../w
 import { canonicalJson, supervisorEvidenceSigningBytes, type SignedSupervisorEvidence, type SupervisorEvidenceType } from './evidence.js';
 import { verifyMutationAppliedReceipt } from './mutation-receipt.js';
 import type { SignedExecutionReceipt } from '../modules/execution/receipts.js';
+import { mutationTempNamespace } from '../modules/execution/mutation-temp.js';
 
 const MAX_FRAME_BYTES = 1_048_576;
 const ENGINE_READY_TIMEOUT_MS = 5_000;
@@ -96,7 +97,7 @@ export class SandboxedEngineSession {
     if (workspacePath === '/' || !statSync(workspacePath).isDirectory()) throw new Error('workspace_path_invalid');
     const enginePath = realpathSync(this.engineBinaryPath);
     if (!statSync(enginePath).isFile()) throw new Error('engine_binary_unavailable');
-    const mutationNamespace = randomUUID().replaceAll('-', '');
+    const mutationNamespace = mutationTempNamespace(request.executionId);
     pathsValidatedAt = process.hrtime.bigint();
     const unit = `qorkbot-exec-${request.resourceGroupKey}.service`;
     const child = spawn('/usr/bin/systemd-run', this.#systemdRunArgs(unit, workspacePath, enginePath, request.profile, mutationNamespace), {

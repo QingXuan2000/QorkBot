@@ -1,6 +1,6 @@
 import { createHash, generateKeyPairSync, sign as signBytes } from 'node:crypto';
 import pino from 'pino';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -25,6 +25,7 @@ import { GatewayStore } from '../src/modules/store/sqlite-store.js';
 import { createReadOnlySandboxProfile } from '../src/modules/execution/sandbox-profile.js';
 import { EventRetentionService } from '../src/modules/ops/event-retention.js';
 import { persistExecutionMutationPlan } from '../src/modules/execution/mutation-journal.js';
+import { mutationTempNamespace } from '../src/modules/execution/mutation-temp.js';
 
 let dataDir: string;
 let store: GatewayStore | undefined;
@@ -609,6 +610,11 @@ describe('durable Execution Anchor and Launch Authorization', () => {
     const requestId = `request-${executionId}`;
     const resourceGroupKey = `resource-${executionId}`;
     const content = 'after\n';
+    const workspacePath = join(dataDir, 'mutation-workspace');
+    await mkdir(workspacePath);
+    store!.transaction((db) => db.prepare('UPDATE bots SET workspace_path=? WHERE id=?').run(workspacePath, botId));
+    const orphanMutationTemp = join(workspacePath, `.qorkbot-mutation-${mutationTempNamespace(executionId)}`);
+    await writeFile(orphanMutationTemp, 'partial mutation temp');
     const afterContentDigest = createHash('sha256').update(content).digest('hex');
     store!.transaction((db) => {
       db.prepare(`UPDATE tool_calls SET tool_name='write',arguments=?,idempotency_class='conditional_idempotent',
@@ -684,6 +690,7 @@ describe('durable Execution Anchor and Launch Authorization', () => {
       version: 1, workerIdentity: 'worker-fixture', createdAt: now + 14,
       handoff: { executionId, evidence: records, receipt: recoveryReceipt },
     }, now + 15)).toMatchObject({ executionOutcome: 'succeeded', receiptImported: true });
+    await expect(stat(orphanMutationTemp)).rejects.toMatchObject({ code: 'ENOENT' });
 
     const gate = new RecoveryGate(store!, () => now + 16);
     expect(await gate.beginRecovery(runId)).toBe(true);
@@ -702,6 +709,9 @@ describe('durable Execution Anchor and Launch Authorization', () => {
     const requestId = `request-${executionId}`;
     const resourceGroupKey = `resource-${executionId}`;
     const content = 'after\n';
+    const workspacePath = join(dataDir, 'unknown-mutation-workspace');
+    await mkdir(workspacePath);
+    store!.transaction((db) => db.prepare('UPDATE bots SET workspace_path=? WHERE id=?').run(workspacePath, botId));
     store!.transaction((db) => {
       db.prepare(`UPDATE tool_calls SET tool_name='write',arguments=?,idempotency_class='conditional_idempotent',
         provider_tool_call_id='provider-write-call' WHERE id=?`)
@@ -745,6 +755,8 @@ describe('durable Execution Anchor and Launch Authorization', () => {
       afterContentDigest: createHash('sha256').update(content).digest('hex'), afterMetadataDigest: 'e'.repeat(64),
       protocolVersion: 1, now: now + 8,
     }));
+    const orphanMutationTemp = join(workspacePath, `.qorkbot-mutation-${mutationTempNamespace(executionId)}`);
+    await writeFile(orphanMutationTemp, 'partial mutation temp');
 
     const closure = { executionId, resourceGroupKey, workerIdentity: 'worker-fixture', authorizationInvalidated: true,
       noPendingLaunchActions: true, resourcesClosed: true, systemdUnitInactive: true, processStopped: true };
@@ -760,6 +772,7 @@ describe('durable Execution Anchor and Launch Authorization', () => {
       version: 1, workerIdentity: 'worker-fixture', createdAt: now + 12,
       handoff: { executionId, evidence },
     }, now + 13)).toMatchObject({ executionOutcome: 'unknown', receiptImported: false });
+    await expect(stat(orphanMutationTemp)).rejects.toMatchObject({ code: 'ENOENT' });
 
     const gate = new RecoveryGate(store!, () => now + 14);
     expect(await gate.beginRecovery(runId)).toBe(true);

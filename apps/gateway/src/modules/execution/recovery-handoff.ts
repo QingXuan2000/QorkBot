@@ -1,7 +1,9 @@
+import { realpathSync, statSync } from 'node:fs';
 import type { GatewayStore } from '../store/sqlite-store.js';
 import type { StorageWriteCommandQueue } from '../store/storage-write-command-queue.js';
 import type { DurableExecutionRecoveryHandoff } from './receipt-spool.js';
 import { createExecutionWriteQueue } from './storage-commands.js';
+import { mutationTempNamespace } from './mutation-temp.js';
 
 export interface RecoveryHandoffImportResult {
   evidenceCount: number;
@@ -27,11 +29,14 @@ export async function importExecutionRecoveryHandoff(
 
   const execution = store.read((db) => db.prepare(`SELECT e.anchor_identity AS anchorIdentity,e.launch_status AS launchStatus,
       e.lifecycle_status AS lifecycleStatus,e.start_status AS startStatus,e.outcome,e.effect_status AS effectStatus,
-      t.tool_name AS toolName,t.idempotency_class AS idempotencyClass
-    FROM execution_instances e JOIN tool_calls t ON t.id=e.tool_call_id AND t.bot_id=e.bot_id WHERE e.id=?`)
+      t.tool_name AS toolName,t.idempotency_class AS idempotencyClass,b.workspace_path AS workspacePath,
+      (SELECT relative_path FROM execution_mutation_plans WHERE execution_id=e.id) AS mutationPath
+    FROM execution_instances e JOIN tool_calls t ON t.id=e.tool_call_id AND t.bot_id=e.bot_id
+    JOIN bots b ON b.id=e.bot_id WHERE e.id=?`)
     .get(handoff.executionId) as {
       anchorIdentity: string; launchStatus: string; lifecycleStatus: string; startStatus: string;
       outcome: string; effectStatus: string; toolName: string; idempotencyClass: string;
+      workspacePath: string; mutationPath: string | null;
     } | undefined);
   if (!execution) throw new Error('recovery_execution_not_found');
   const readOnly = ['read','stat','list','glob','grep','bash'].includes(execution.toolName)
@@ -111,6 +116,21 @@ export async function importExecutionRecoveryHandoff(
         effectStatus,
         now,
       } });
+    }
+  }
+
+  if (mutation && execution.mutationPath) {
+    let workspaceRoot: string | undefined;
+    try {
+      workspaceRoot = realpathSync(execution.workspacePath);
+      if (!statSync(workspaceRoot).isDirectory()) throw new Error('recovery_workspace_invalid');
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+    }
+    if (workspaceRoot) {
+      const nativeBinding = await import('@qorkbot/native-binding');
+      nativeBinding.cleanupMutationTemp(workspaceRoot, execution.mutationPath, mutationTempNamespace(handoff.executionId));
     }
   }
 
