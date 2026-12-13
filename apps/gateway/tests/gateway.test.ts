@@ -167,7 +167,7 @@ describe('Gateway A1 acceptance', () => {
 
   it.skipIf(process.env.QORKBOT_NATIVE_INTEGRATION !== '1' || !existsSync(fileURLToPath(new URL('../native/bin/qorkbot-engine', import.meta.url)))
     || !existsSync(fileURLToPath(new URL('../dist/worker/index.js', import.meta.url))))(
-    'keeps a native tool Run in ManualReview after Gateway, Worker, and Supervisor are SIGKILLed together', async () => {
+    'adopts a real Supervisor Receipt after Gateway, Worker, and Supervisor are SIGKILLed together', async () => {
       const clientKey = 'simultaneous-crash-client-key-material-123';
       const workspacePath = join(dataDir, 'simultaneous-crash-workspace');
       await mkdir(workspacePath, { recursive: true });
@@ -183,7 +183,11 @@ describe('Gateway A1 acceptance', () => {
       const provider = createHttpServer((_request, response) => {
         providerRequests++;
         if (providerRequests > 1) {
-          response.writeHead(500).end();
+          response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+          const frame = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
+          response.write(frame({ choices: [{ index: 0, delta: { role: 'assistant', content: '搜索完成。' } }] }));
+          response.write(frame({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 6, completion_tokens: 3 } }));
+          response.end('data: [DONE]\n\n');
           return;
         }
         response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
@@ -221,6 +225,7 @@ describe('Gateway A1 acceptance', () => {
 
       const port = await findAvailablePort();
       const testConfigPath = join(dataDir, 'simultaneous-crash-config.yaml');
+      const durableReceiptMarker = join(dataDir, 'supervisor-receipt-durable.json');
       await writeFile(testConfigPath, [
         'default_provider: fixture',
         'providers:',
@@ -241,7 +246,8 @@ describe('Gateway A1 acceptance', () => {
         env: {
           ...process.env, QORKBOT_CONFIG: testConfigPath, QORKBOT_HOST: '127.0.0.1', QORKBOT_PORT: String(port),
           QORKBOT_DATA_DIR: dataDir, QORKBOT_LOG_LEVEL: 'silent', QORKBOT_CRASH_FIXTURE_KEY: 'test-only-secret',
-          MODEL_MAX_RESERVATION_MICROS: '1000000',
+          MODEL_MAX_RESERVATION_MICROS: '1000000', NODE_ENV: 'test',
+          QORKBOT_TEST_RECEIPT_DURABLE_MARKER: durableReceiptMarker,
         },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -274,24 +280,18 @@ describe('Gateway A1 acceptance', () => {
         });
         expect(admission.status).toBe(202);
         const { runId } = await admission.json() as { runId: string };
-        const deadline = Date.now() + 10_000;
-        let execution: Record<string, unknown> | undefined;
-        while (Date.now() < deadline) {
-          execution = observer.read((db) => db.prepare(`SELECT t.status AS toolStatus,t.current_execution_id AS executionId,
-            e.anchor_key AS resourceGroupKey,e.launch_status AS launchStatus,e.lifecycle_status AS lifecycleStatus,
-            e.start_status AS startStatus,e.outcome FROM tool_calls t LEFT JOIN execution_instances e
-            ON e.id=t.current_execution_id WHERE t.run_id=? ORDER BY t.ordinal DESC LIMIT 1`).get(runId)) as Record<string, unknown> | undefined;
-          if (execution?.executionId && execution.launchStatus === 'consumed'
-            && execution.outcome === 'pending') break;
+        const receiptDeadline = Date.now() + 30_000;
+        while (!existsSync(durableReceiptMarker) && Date.now() < receiptDeadline && gatewayChild.exitCode === null) {
           if (providerRequests > 1) break;
-          await new Promise((resolve) => setTimeout(resolve, 2));
+          await new Promise((resolve) => setTimeout(resolve, 5));
         }
-        expect(execution, `Native Execution was not prepared before timeout; providerRequests=${providerRequests}`).toMatchObject({
-          toolStatus: 'intent_committed', launchStatus: 'consumed', outcome: 'pending',
-        });
-        if (!execution?.executionId) throw new Error('Native Execution did not persist its identity.');
-        const executionId = String(execution.executionId);
-        expect(execution?.startStatus).toMatch(/^(not_started|unknown|started)$/);
+        expect(existsSync(durableReceiptMarker), `Supervisor Receipt was not durably published; providerRequests=${providerRequests}`).toBe(true);
+        const marker = JSON.parse(await readFile(durableReceiptMarker, 'utf8')) as { executionId: string };
+        const executionId = marker.executionId;
+        const execution = observer.read((db) => db.prepare(`SELECT t.status AS toolStatus,e.anchor_key AS resourceGroupKey,
+          e.launch_status AS launchStatus,e.lifecycle_status AS lifecycleStatus,e.start_status AS startStatus,e.outcome
+          FROM tool_calls t JOIN execution_instances e ON e.id=t.current_execution_id WHERE e.id=?`).get(executionId)) as Record<string, unknown> | undefined;
+        expect(execution).toMatchObject({ launchStatus: 'closed', lifecycleStatus: 'stopped', outcome: 'succeeded' });
         executionUnit = `qorkbot-exec-${String(execution?.resourceGroupKey)}.service`;
         const gatewayPid = gatewayChild.pid;
         if (!gatewayPid) throw new Error('Gateway child did not expose a process ID.');
@@ -321,16 +321,23 @@ describe('Gateway A1 acceptance', () => {
         gatewayChild = startGatewayChild();
         await waitReady(gatewayChild);
         observer = await GatewayStore.open(dataDir);
-        expect(observer.read((db) => db.prepare('SELECT status FROM runs WHERE bot_id=?').get('simultaneous-crash-bot')?.status))
-          .toBe('manual_review');
-        expect(observer.read((db) => db.prepare('SELECT active_run_id FROM bots WHERE id=?').get('simultaneous-crash-bot')?.active_run_id))
-          .toBe(runId);
-        expect(observer.read((db) => db.prepare('SELECT status,reason_code,execution_id FROM recovery_reviews WHERE run_id=?').get(runId)))
-          .toMatchObject({ status: 'open', reason_code: 'execution_outcome_unresolved', execution_id: executionId });
-        expect(observer.read((db) => db.prepare('SELECT count(*) AS count FROM model_invocations WHERE run_id=?').get(runId)?.count)).toBe(1);
-        expect(observer.read((db) => db.prepare('SELECT current_execution_id FROM tool_calls WHERE run_id=?').get(runId)?.current_execution_id))
-          .toBe(executionId);
-        expect(providerRequests).toBe(1);
+        const recoveryDeadline = Date.now() + 30_000;
+        let recoveredRunStatus: string | undefined;
+        while (Date.now() < recoveryDeadline) {
+          recoveredRunStatus = observer.read((db) => db.prepare('SELECT status FROM runs WHERE id=?').get(runId)?.status) as string | undefined;
+          if (recoveredRunStatus === 'completed' || recoveredRunStatus === 'failed') break;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        expect(recoveredRunStatus).toBe('completed');
+        expect(observer.read((db) => db.prepare('SELECT outcome,effect_status FROM execution_instances WHERE id=?').get(executionId)))
+          .toMatchObject({ outcome: 'succeeded', effect_status: 'none' });
+        expect(observer.read((db) => db.prepare('SELECT adopted_at,spool_deleted_at FROM execution_receipts WHERE execution_id=?').get(executionId)))
+          .toMatchObject({ adopted_at: expect.any(Number), spool_deleted_at: expect.any(Number) });
+        expect(existsSync(join(dataDir, 'execution', 'receipts', `${createHash('sha256').update(executionId).digest('hex')}.receipt`))).toBe(false);
+        expect(observer.read((db) => db.prepare(`SELECT COUNT(*) AS count FROM execution_instances e JOIN tool_calls t
+          ON t.id=e.tool_call_id WHERE t.run_id=?`).get(runId)?.count)).toBe(1);
+        expect(observer.read((db) => db.prepare('SELECT COUNT(*) AS count FROM model_invocations WHERE run_id=?').get(runId)?.count)).toBe(2);
+        expect(providerRequests).toBe(2);
         gatewayChild.kill('SIGTERM');
         await new Promise<void>((resolve, reject) => {
           const timeout = setTimeout(() => reject(new Error('Recovered Gateway child did not stop.')), 5_000);
