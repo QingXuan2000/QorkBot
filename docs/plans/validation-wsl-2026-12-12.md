@@ -682,4 +682,9 @@ Grep 搜索改为每次执行只安全打开一次 workspace 根目录，并对�
 
 ### 2026-12-14 Bash read 与可消费 stdin
 
-参考 OMP crates/shell/src/bash/vm/builtins/io.rs 的 read 分词与行读取语义，未搬入其依赖 VM/终端/FD 子系统的实现；在 QorkBot 现有字符串 stdin、Sandbox 文件读取和 Native 执行链上实现轻量子集。支持 read [--|-r] NAME...、read -a ARRAY、当前 IFS 拆分、默认反斜杠转义与反斜杠续行、REPLY、EOF/末尾无换行时的状态及消费式 stdin 偏移；重定向循环和管道阶段按各自输入流推进游标，Read/Write Sandbox 边界未改变。GNU Bash 差分覆盖单/多变量、read -r、read -a、自定义 IFS、转义续行、while/read 重定向、printf 管道读取，通过；Bash crate 全部 57 个单测、兼容/边界测试及 doctest 通过，根目录 pnpm check 通过。Native toolchain 发布构建、产物校验及 Engine smoke 通过；Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption Bash E2E 1/1 通过，验证多行读取与数组字段展开。read 的 FD、timeout、定长/自定义记录分隔符和交互提示参数仍不支持，非实现选项明确失败。
+参考 OMP crates/shell/src/bash/vm/builtins/io.rs 的 read 分词与行读取语义，未搬入其依赖 VM/终端/FD 子系统的实现；在 QorkBot 现有字符串 stdin、Sandbox 文件读取和 Native 执行链上实现轻量子集。支持 read [--|-r] NAME...、read -a ARRAY、当前 IFS 拆分、默认反斜杠转义与反斜杠续行、REPLY、EOF/末尾无换行时的状态及消费式 stdin 偏移；重定向循环和管道阶段按各自输入流推进游标，Read/Write Sandbox 边界未改变。GNU Bash 差分覆盖单/多变量、read -r、read -a、自定义 IFS、转义续行、while/read 重定向、printf 管道读取，通过；Bash crate 全部 57 个单测、兼容/边界测试及 doctest 通过，根目录 pnpm check 通过。Native toolchain 发布构建、产物校验及 Engine smoke 通过；Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption Bash E2E 1/1 通过，验证多行读取与数组字段展开。read 的 FD、timeout 和交互提示参数仍不支持，非实现选项明确失败。
+
+
+### 2026-12-14 Bash read 分隔符与定长读取
+
+沿用 OMP io.rs LineState 的分隔符优先级、反斜杠保护和字符计数语义，扩展 read -d DELIM、read -n COUNT 与 read -N COUNT。-d 使用分隔符首字符，空分隔符表示 NUL；-n 在分隔符或字符数先到时结束，-N 忽略换行分隔符并读取指定字符数、关闭 IFS 拆分；-n 0 不消费输入并成功。默认非 raw 模式下反斜杠转义 delimiter/普通字符、反斜杠换行和反斜杠 NUL 按转义规则处理；EOF 未满足分隔符/字符数时返回状态 1，已读内容仍赋值。GNU Bash 差分覆盖自定义和转义分隔符、普通/精确/零字符数，通过。Bash crate 全部测试通过；根目录 pnpm check、Native toolchain 发布构建、产物验证和 Engine smoke 以及 Gateway Native Sandbox E2E 通过，集成用例验证 -d ':' 和 -N 3 的结果。-t timeout、-u FD、readline/提示仍依赖当前不具备的异步输入或终端 FD 子系统，继续显式拒绝。

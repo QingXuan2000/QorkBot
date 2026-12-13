@@ -101,6 +101,54 @@ fn read_chars(line: &str, raw: bool) -> Vec<(char, bool)> {
     result
 }
 
+fn consume_read_input(
+    input: &str,
+    offset: &mut usize,
+    raw: bool,
+    delimiter: Option<char>,
+    char_limit: Option<usize>,
+) -> (String, bool) {
+    let mut line = String::new();
+    let mut count = 0;
+    if char_limit == Some(0) {
+        return (line, true);
+    }
+    while *offset < input.len() {
+        let rest = &input[*offset..];
+        let c = rest.chars().next().expect("offset is within input");
+        let c_len = c.len_utf8();
+        if !raw && c == '\\' {
+            if let Some(next) = rest[c_len..].chars().next() {
+                let next_len = next.len_utf8();
+                *offset += c_len + next_len;
+                if next == '\n' || next == '\0' {
+                    continue;
+                }
+                line.push(c);
+                line.push(next);
+                count += 1;
+            } else {
+                line.push(c);
+                *offset += c_len;
+                count += 1;
+            }
+        } else {
+            *offset += c_len;
+            if delimiter == Some(c) {
+                return (line, true);
+            }
+            if c != '\0' {
+                line.push(c);
+                count += 1;
+            }
+        }
+        if char_limit.is_some_and(|limit| count >= limit) {
+            return (line, true);
+        }
+    }
+    (line, false)
+}
+
 fn read_fields(line: &str, count: usize, ifs: &str, raw: bool) -> Vec<String> {
     let chars = read_chars(line, raw);
     if count == 0 {
@@ -1229,10 +1277,26 @@ impl Run<'_> {
             "read" => {
                 let mut raw = false;
                 let mut array_name = None;
+                let mut delimiter = Some('\n');
+                let mut char_limit = None;
+                let mut exact = false;
                 let mut names_index = 0;
                 while let Some(option) = a.get(names_index) {
                     match *option {
                         "-r" => raw = true,
+                        "-d" | "-n" | "-N" => {
+                            let flag = *option;
+                            names_index += 1;
+                            let value = *a.get(names_index).ok_or(UNSUPPORTED)?;
+                            if flag == "-d" {
+                                delimiter = Some(value.chars().next().unwrap_or('\0'));
+                            } else {
+                                let count = value.parse::<usize>().map_err(|_| UNSUPPORTED)?;
+                                if count > LIMIT { return Err(RESOURCE); }
+                                char_limit = Some(count);
+                                exact |= flag == "-N";
+                            }
+                        }
                         "-a" => {
                             names_index += 1;
                             array_name = Some(*a.get(names_index).ok_or(UNSUPPORTED)?);
@@ -1262,21 +1326,15 @@ impl Run<'_> {
                 }
                 let start = s.stdin_offset.min(stdin.len());
                 s.stdin_offset = start;
-                let mut line = String::new();
-                let terminated = loop {
-                    let rest = &stdin[s.stdin_offset..];
-                    let (end, ended_line) = rest.find('\n').map_or((rest.len(), false), |end| (end, true));
-                    let segment = &rest[..end];
-                    let trailing_backslashes = segment.chars().rev().take_while(|c| *c == '\\').count();
-                    let continued = !raw && ended_line && trailing_backslashes % 2 == 1;
-                    let segment = if continued { &segment[..segment.len() - 1] } else { segment };
-                    line.push_str(segment);
-                    s.stdin_offset += end + usize::from(ended_line);
-                    if continued { continue; }
-                    break ended_line;
-                };
+                let (line, terminated) = consume_read_input(
+                    stdin,
+                    &mut s.stdin_offset,
+                    raw,
+                    if exact { None } else { delimiter },
+                    char_limit,
+                );
                 self.charge(line.len())?;
-                let ifs = s.vars.get("IFS").map_or(" \t\n", String::as_str);
+                let ifs = if exact { "" } else { s.vars.get("IFS").map_or(" \t\n", String::as_str) };
                 if let Some(name) = array_name {
                     let bytes = name.as_bytes();
                     let valid = !bytes.is_empty()
