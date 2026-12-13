@@ -659,3 +659,7 @@ Grep 搜索改为每次执行只安全打开一次 workspace 根目录，并对�
 ### 2026-12-14 Bash 位置参数与双引号字段边界
 
 自研 Bash 解释器现在支持位置参数的 `"$@"`（每个参数独立保留，包括空字符串）、`"$*"`（以默认 IFS 空格拼接为一个参数），并支持它们与同一双引号词中的前缀/后缀拼接；数组 `[@]` 和 `[*]` 也按多参数/单字段语义展开。GNU Bash 差分覆盖有空参数、空参数列表、含空格的参数、前后缀拼接及数组星号展开，4/4 通过。完整 Native toolchain 测试/发布构建、artifact 校验、Engine smoke、根目录 `pnpm check` 通过；真实 Gateway→Native Sandbox→Receipt 测试验证 `"$@"` 保留边界；Gateway 全量 51/51 文件、583/583 项通过，SDK 9/9 项通过。
+
+### 2026-12-14 Bash 函数局部变量
+
+参考 OMP 的函数局部作用域栈与 local shadowing 语义，将必要行为映射到 QorkBot 的现有变量/数组状态：函数执行时建立局部帧，local 声明时保存同名外层标量或数组并创建局部绑定，嵌套函数按动态可见性读取，返回时恢复遮蔽前绑定。当前支持函数内标量 local name[=value]；不支持 local 选项、属性与复合数组初始化。GNU Bash 差分覆盖普通局部赋值、嵌套函数遮蔽和空局部变量，4/4 通过。Native Rust toolchain 测试、发布构建、artifact 校验与 Engine smoke 通过；真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox / Receipt adoption Bash 集成通过；根目录 pnpm check 通过；Gateway 全量 51/51 文件、583/583 项，SDK 9/9 项通过。

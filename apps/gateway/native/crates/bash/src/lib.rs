@@ -42,11 +42,18 @@ pub enum FileTest {
 }
 
 #[derive(Clone, Default)]
+struct SavedBinding {
+    scalar: Option<String>,
+    array: Option<Vec<Option<String>>>,
+}
+
+#[derive(Clone, Default)]
 struct State<'a> {
     vars: BTreeMap<String, String>,
     arrays: BTreeMap<String, Vec<Option<String>>>,
     funcs: BTreeMap<String, Command<'a>>,
     args: Vec<String>,
+    locals: Vec<BTreeMap<String, SavedBinding>>,
     status: u8,
     exit: bool,
 }
@@ -843,9 +850,22 @@ impl Run<'_> {
             return Ok(());
         };
         if let Some(&body) = s.funcs.get(name) {
-            let old = std::mem::replace(&mut s.args, args.to_vec());
-            self.cmd(s, body, stdin, out)?;
-            s.args = old;
+            let old_args = std::mem::replace(&mut s.args, args.to_vec());
+            s.locals.push(BTreeMap::new());
+            let result = self.cmd(s, body, stdin, out);
+            let locals = s.locals.pop().expect("function local scope");
+            for (name, saved) in locals {
+                s.vars.remove(&name);
+                s.arrays.remove(&name);
+                if let Some(value) = saved.scalar {
+                    s.vars.insert(name.clone(), value);
+                }
+                if let Some(value) = saved.array {
+                    s.arrays.insert(name, value);
+                }
+            }
+            s.args = old_args;
+            result?;
             return Ok(());
         }
         let a: Vec<_> = args.iter().map(String::as_str).collect();
@@ -944,6 +964,38 @@ impl Run<'_> {
                 for k in a {
                     s.vars.remove(k);
                     s.arrays.remove(k);
+                }
+                0
+            }
+            "local" => {
+                if s.locals.is_empty() || a.is_empty() {
+                    return Err(UNSUPPORTED);
+                }
+                for declaration in a {
+                    if declaration.starts_with('-') {
+                        return Err(UNSUPPORTED);
+                    }
+                    let (name, value) = declaration.split_once('=').map_or((declaration, None), |(name, value)| (name, Some(value)));
+                    let bytes = name.as_bytes();
+                    let valid = !bytes.is_empty()
+                        && (bytes[0] == b'_' || bytes[0].is_ascii_alphabetic())
+                        && bytes[1..].iter().all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric());
+                    if !valid {
+                        return Err(UNSUPPORTED);
+                    }
+                    if !s.locals.last().unwrap().contains_key(name) {
+                        let saved = SavedBinding {
+                            scalar: s.vars.remove(name),
+                            array: s.arrays.remove(name),
+                        };
+                        s.locals.last_mut().unwrap().insert(name.to_owned(), saved);
+                    } else {
+                        s.vars.remove(name);
+                        s.arrays.remove(name);
+                    }
+                    if let Some(value) = value {
+                        s.vars.insert(name.to_owned(), value.to_owned());
+                    }
                 }
                 0
             }
