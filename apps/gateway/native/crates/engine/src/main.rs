@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_READ_BYTES: u64 = 65_536;
@@ -25,6 +26,7 @@ const MAX_GREP_LINE_BYTES: usize = 8192;
 const MAX_REQUEST_IDS: usize = 4096;
 const MAX_MUTATION_BYTES: usize = 65_536;
 const WORKSPACE_ROOT: &str = "/workspace/bot";
+#[cfg(test)]
 static MUTATION_TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
@@ -577,11 +579,11 @@ fn dispatch_mutation_ack(
         .and_then(|parent| parent.metadata())
         .map_err(|_| ("target_parent_unavailable", ack.clone()))?;
     mutation_test_crash("after_ack_before_temp_create");
-    let temp_name = format!(
-        ".qorkbot-mutation-{}-{}",
-        std::process::id(),
-        MUTATION_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-    );
+    let temp_namespace = std::env::var("QORKBOT_MUTATION_NAMESPACE")
+        .ok()
+        .filter(|value| value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .unwrap_or_else(|| format!("{:032x}", std::process::id()));
+    let temp_name = format!(".qorkbot-mutation-{temp_namespace}");
     let temp_c = std::ffi::CString::new(temp_name.as_str()).expect("generated temp name");
     let temp_raw = unsafe {
         libc::openat(
@@ -614,6 +616,7 @@ fn dispatch_mutation_ack(
         temp.set_permissions(std::fs::Permissions::from_mode(current.mode))
             .map_err(|_| "mutation_metadata_apply_failed")?;
         temp.sync_all().map_err(|_| "mutation_file_sync_failed")?;
+        mutation_test_crash("after_temp_sync_before_replace");
         let latest = snapshot_child(&parent_fd, &name)?;
         if latest.target_identity_digest != current.target_identity_digest
             || latest.before_content_digest != current.before_content_digest
@@ -1464,7 +1467,8 @@ fn run_with_io<R: Read, W: Write>(input: R, output: W, workspace_root: &str) -> 
                 if response.message_type == MessageType::ExecutionMutationApplied {
                     mutation_test_crash("before_applied_response_write");
                 }
-                let is_mutation_plan = response.message_type == MessageType::ExecutionMutationPlanned;
+                let is_mutation_plan =
+                    response.message_type == MessageType::ExecutionMutationPlanned;
                 write_json_line(
                     &mut writer,
                     &serde_json::to_value(response).map_err(io::Error::other)?,
@@ -1877,6 +1881,7 @@ mod tests {
         let stages = [
             "after_plan_response_before_ack",
             "after_ack_before_temp_create",
+            "after_temp_sync_before_replace",
             "after_replace_before_directory_sync",
             "after_directory_sync_before_applied",
             "before_applied_response_write",
@@ -1913,13 +1918,22 @@ mod tests {
                 .env("QORKBOT_TEST_MUTATION_CRASH", stage)
                 .env("QORKBOT_TEST_MUTATION_ROOT", &root)
                 .env("QORKBOT_TEST_MUTATION_OUTPUT", &output_path)
+                .env(
+                    "QORKBOT_MUTATION_NAMESPACE",
+                    "0123456789abcdef0123456789abcdef",
+                )
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .status()
                 .unwrap();
             use std::os::unix::process::ExitStatusExt;
             assert_eq!(status.signal(), Some(libc::SIGKILL), "stage {stage}");
-            let expected = if matches!(stage, "after_plan_response_before_ack" | "after_ack_before_temp_create") {
+            let expected = if matches!(
+                stage,
+                "after_plan_response_before_ack"
+                    | "after_ack_before_temp_create"
+                    | "after_temp_sync_before_replace"
+            ) {
                 b"before\n".as_slice()
             } else {
                 b"after\n".as_slice()
@@ -1940,15 +1954,17 @@ mod tests {
                 !output.contains("execution.mutation_applied"),
                 "stage {stage}: {output}"
             );
-            assert!(
-                !std::fs::read_dir(&root).unwrap().any(|entry| {
-                    entry
-                        .unwrap()
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with(".qorkbot-mutation-")
-                }),
-                "stage {stage}: mutation temp file remains"
+            let has_temp = std::fs::read_dir(&root).unwrap().any(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".qorkbot-mutation-")
+            });
+            assert_eq!(
+                has_temp,
+                stage == "after_temp_sync_before_replace",
+                "stage {stage}: mutation temp cleanup"
             );
             let _ = std::fs::remove_file(output_path);
             std::fs::remove_dir_all(root).unwrap();

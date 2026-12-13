@@ -1,4 +1,4 @@
-import { createHash, sign, type KeyObject } from 'node:crypto';
+import { createHash, randomUUID, sign, type KeyObject } from 'node:crypto';
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { appendFileSync, realpathSync, readFileSync, readlinkSync, statSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -49,10 +49,12 @@ interface ConsumedAuthorization {
 
 interface ActiveSandboxExecution {
   request: SandboxExecutionPrepare;
+  workspaceRoot: string;
   unit: string;
   cgroup: string;
   enginePid: number;
   engineStartTime: string;
+  mutationNamespace: string;
   child: ChildProcess;
   exitPromise: Promise<number | null>;
   nextLine(): Promise<string>;
@@ -94,9 +96,10 @@ export class SandboxedEngineSession {
     if (workspacePath === '/' || !statSync(workspacePath).isDirectory()) throw new Error('workspace_path_invalid');
     const enginePath = realpathSync(this.engineBinaryPath);
     if (!statSync(enginePath).isFile()) throw new Error('engine_binary_unavailable');
+    const mutationNamespace = randomUUID().replaceAll('-', '');
     pathsValidatedAt = process.hrtime.bigint();
     const unit = `qorkbot-exec-${request.resourceGroupKey}.service`;
-    const child = spawn('/usr/bin/systemd-run', this.#systemdRunArgs(unit, workspacePath, enginePath, request.profile), {
+    const child = spawn('/usr/bin/systemd-run', this.#systemdRunArgs(unit, workspacePath, enginePath, request.profile, mutationNamespace), {
       stdio: ['pipe', 'pipe', 'pipe'], env: this.#systemdEnvironment(),
     });
     processSpawnedAt = process.hrtime.bigint();
@@ -109,8 +112,8 @@ export class SandboxedEngineSession {
       engineReadyAt = process.hrtime.bigint();
       const observed = this.#verifyBoundary(unit, enginePath, request.profile);
       active = {
-        request, unit, cgroup: observed.cgroup, enginePid: observed.pid,
-        engineStartTime: observed.startTime, child, exitPromise, nextLine: lines.nextLine, sendLine: lines.sendLine,
+        request, workspaceRoot: workspacePath, unit, cgroup: observed.cgroup, enginePid: observed.pid,
+        engineStartTime: observed.startTime, mutationNamespace, child, exitPromise, nextLine: lines.nextLine, sendLine: lines.sendLine,
         closeLineReader: lines.close, launched: false, gateClosed: false,
       };
       this.#active = active;
@@ -317,7 +320,7 @@ export class SandboxedEngineSession {
     }
   }
 
-  #systemdRunArgs(unit: string, workspace: string, engine: string, profile: SandboxExecutionProfile): string[] {
+  #systemdRunArgs(unit: string, workspace: string, engine: string, profile: SandboxExecutionProfile, mutationNamespace: string): string[] {
     const r = profile.resources;
     const processMode = profile.process.allowProcessExecution;
     const mutationMode = !processMode && profile.filesystem.writableRoots.length === 1;
@@ -341,7 +344,8 @@ export class SandboxedEngineSession {
       '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
       ...(processMode ? [] : ['--proc', '/proc']), '--dev', '/dev', '--size', String(profile.filesystem.maxTemporaryDirectoryBytes),
       '--tmpfs', '/tmp', '--ro-bind', engine, '/qorkbot-engine',
-      '--clearenv', '--setenv', 'PATH', '/usr/bin:/bin', '--', '/qorkbot-engine', ...(processMode ? ['--bash-overlay'] : []),
+      '--clearenv', '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'QORKBOT_MUTATION_NAMESPACE', mutationNamespace,
+      '--', '/qorkbot-engine', ...(processMode ? ['--bash-overlay'] : []),
     ];
   }
 
@@ -434,6 +438,16 @@ export class SandboxedEngineSession {
     }
     if (exit === null) throw new Error('execution_close_timeout');
     const empty = this.#waitForCgroupEmpty(active.cgroup, 3_000);
+    if (empty) {
+      const mutationPath = active.pendingMutationPlan?.payload.relativePath;
+      if (typeof mutationPath === 'string') {
+        const nativeBinding = await import('@qorkbot/native-binding');
+        if (nativeBinding.cleanupMutationTemp(active.workspaceRoot, mutationPath, active.mutationNamespace)) {
+          active.pendingMutationPlan = undefined;
+          active.pendingMutationPlanDigest = undefined;
+        }
+      }
+    }
     // systemd-run uses --wait and --collect: its exit means the transient unit
     // has deactivated. The empty cgroup check independently proves no process
     // remains, so a second systemctl subprocess adds latency without new evidence.
