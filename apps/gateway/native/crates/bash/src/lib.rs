@@ -1827,6 +1827,10 @@ impl Run<'_> {
                             names_index += 1;
                             array_name = Some(*a.get(names_index).ok_or(UNSUPPORTED)?);
                         }
+                        "-p" => {
+                            names_index += 1;
+                            let _ = a.get(names_index).ok_or(UNSUPPORTED)?;
+                        }
                         "--" => {
                             names_index += 1;
                             break;

@@ -96,6 +96,8 @@ fn compare_gnu_bash() {
         r#"read value <<< 'one two'; printf '<%s>\n' "$value""#,
         r#"read -r <<< 'one two'; printf '<%s>\n' "$REPLY""#,
         r#"read -- <<< 'one two'; printf '<%s>\n' "$REPLY""#,
+        r#"read -p 'Name: ' value <<< 'Ada'; printf '<%s>\n' "$value""#,
+        r#"read -p 'Items: ' -a values <<< 'one two'; printf '<%s>\n' "${values[@]}""#,
         r#"read first rest <<< 'one two three'; printf '<%s>|<%s>\n' "$first" "$rest""#,
         r#"read -a values <<< 'one two three'; printf '<%s>\n' "${values[@]}""#,
         r#"IFS=:; read -a values <<< 'one:two::four:'; printf '<%s>\n' "${values[@]}""#,
