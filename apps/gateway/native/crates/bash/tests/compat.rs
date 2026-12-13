@@ -77,6 +77,19 @@ fn compare_gnu_bash() {
         r#"for i in 1 2; do for j in a b; do echo "$i$j"; break 2; done; echo wrong; done; echo done"#,
         r#"for i in 1 2; do for j in a b; do echo "$i$j"; continue 2; echo wrong; done; echo wrong; done; echo done"#,
         r#"for ((i=1; i<=3; i++)); do if ((i==2)); then continue; fi; echo $i; done"#,
+        r#"read value <<< 'one two'; printf '<%s>\n' "$value""#,
+        r#"read -r <<< 'one two'; printf '<%s>\n' "$REPLY""#,
+        r#"read -- <<< 'one two'; printf '<%s>\n' "$REPLY""#,
+        r#"read first rest <<< 'one two three'; printf '<%s>|<%s>\n' "$first" "$rest""#,
+        r#"read -a values <<< 'one two three'; printf '<%s>\n' "${values[@]}""#,
+        r#"IFS=:; read -a values <<< 'one:two::four:'; printf '<%s>\n' "${values[@]}""#,
+        r#"read -r value <<< 'a\ b'; printf '<%s>\n' "$value""#,
+        r#"read value <<< 'a\ b'; printf '<%s>\n' "$value""#,
+        r#"read value <<< $'hello\\\nworld'; printf '<%s>\n' "$value""#,
+        r#"IFS=:; read first rest <<< 'one:two:three'; printf '<%s>|<%s>\n' "$first" "$rest""#,
+        r#"while read -r line; do printf '<%s>\n' "$line"; done <<< $'one\ntwo\n'"#,
+        r#"printf '%s\n' one two | while read line; do echo "$line"; done"#,
+        r#"printf '%s' tail | { read value; echo "$?:$value"; }"#,
         r#"x=outer; f(){ local x=inner; echo "$x"; }; f; echo "$x""#,
         r#"x=outer; outer(){ local x=inner; inner(){ local x=nested; echo "$x"; }; inner; echo "$x"; }; outer; echo "$x""#,
         r#"f(){ local x; echo "<$x>"; x=changed; }; f"#,
@@ -145,6 +158,7 @@ fn closed_and_bounded() {
         ("continue", "bash_unsupported_syntax"),
         ("for i in 1; do break 2; done", "bash_unsupported_syntax"),
         ("f(){ break; }; for i in 1; do f; done", "bash_unsupported_syntax"),
+        ("read -x value", "bash_unsupported_syntax"),
     ] {
         assert_eq!(execute(script, &NoIo), Err(err), "{script}");
     }

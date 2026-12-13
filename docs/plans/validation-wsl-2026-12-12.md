@@ -678,3 +678,8 @@ Grep 搜索改为每次执行只安全打开一次 workspace 根目录，并对�
 ### 2026-12-14 Bash break 与 continue 循环控制
 
 参考 OMP crates/shell/src/bash/vm/builtins/flow.rs 的 break_ 语义，为自研解释器增加 break/continue 与正整数嵌套层数。循环节点消费本层控制或递减层数后向外传播；顺序命令、条件与 case 不再执行循环控制之后的语句。算术 for、for、while 均处理 break/continue；控制作用域按 GNU Bash 函数边界隔离，函数调用者循环不会被函数内部 break 越界修改。层数超出当前函数内循环嵌套、零/非数字/多参数及循环外使用明确失败。GNU Bash 差分覆盖基本 break/continue、break 2、continue 2、条件内 continue 与算术 for continue，通过；Bash crate 57 个单测、4 个兼容/边界测试、2 个 doctest 和根目录 pnpm check 通过。重建 Native toolchain 后发布构建、产物校验与 Engine smoke 通过；真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption 用例 1/1 通过，验证 for 循环 continue、嵌套循环 break 2 与控制流后的脚本继续执行。
+
+
+### 2026-12-14 Bash read 与可消费 stdin
+
+参考 OMP crates/shell/src/bash/vm/builtins/io.rs 的 read 分词与行读取语义，未搬入其依赖 VM/终端/FD 子系统的实现；在 QorkBot 现有字符串 stdin、Sandbox 文件读取和 Native 执行链上实现轻量子集。支持 read [--|-r] NAME...、read -a ARRAY、当前 IFS 拆分、默认反斜杠转义与反斜杠续行、REPLY、EOF/末尾无换行时的状态及消费式 stdin 偏移；重定向循环和管道阶段按各自输入流推进游标，Read/Write Sandbox 边界未改变。GNU Bash 差分覆盖单/多变量、read -r、read -a、自定义 IFS、转义续行、while/read 重定向、printf 管道读取，通过；Bash crate 全部 57 个单测、兼容/边界测试及 doctest 通过，根目录 pnpm check 通过。Native toolchain 发布构建、产物校验及 Engine smoke 通过；Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption Bash E2E 1/1 通过，验证多行读取与数组字段展开。read 的 FD、timeout、定长/自定义记录分隔符和交互提示参数仍不支持，非实现选项明确失败。

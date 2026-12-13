@@ -72,6 +72,7 @@ struct State<'a> {
     returning: bool,
     loop_depth: usize,
     loop_control: Option<LoopControl>,
+    stdin_offset: usize,
 }
 struct Run<'h> {
     host: &'h dyn Host,
@@ -83,6 +84,102 @@ struct Run<'h> {
 
 fn text(b: &[u8]) -> Result<&str> {
     std::str::from_utf8(b).map_err(|_| "bash_invalid_utf8")
+}
+
+fn read_chars(line: &str, raw: bool) -> Vec<(char, bool)> {
+    let mut chars = line.chars().peekable();
+    let mut result = Vec::new();
+    while let Some(c) = chars.next() {
+        if !raw && c == '\\' {
+            if let Some(next) = chars.next() {
+                result.push((next, true));
+                continue;
+            }
+        }
+        result.push((c, false));
+    }
+    result
+}
+
+fn read_fields(line: &str, count: usize, ifs: &str, raw: bool) -> Vec<String> {
+    let chars = read_chars(line, raw);
+    if count == 0 {
+        return Vec::new();
+    }
+    let is_ifs = |(c, escaped): &(char, bool)| !escaped && ifs.contains(*c);
+    let is_ifs_whitespace = |(c, escaped): &(char, bool)| {
+        !escaped && (*c == ' ' || *c == '\t' || *c == '\n') && ifs.contains(*c)
+    };
+    let mut start = 0;
+    while chars.get(start).is_some_and(is_ifs_whitespace) {
+        start += 1;
+    }
+    let mut result = Vec::with_capacity(count);
+    for index in 0..count {
+        let mut end = start;
+        if index + 1 < count {
+            while end < chars.len() && !is_ifs(&chars[end]) {
+                end += 1;
+            }
+            result.push(chars[start..end].iter().map(|(c, _)| c).collect());
+            if end < chars.len() {
+                end += 1;
+                while chars.get(end).is_some_and(is_ifs_whitespace) {
+                    end += 1;
+                }
+            }
+            start = end;
+        } else {
+            while start < chars.len() && is_ifs_whitespace(&chars[start]) {
+                start += 1;
+            }
+            let mut tail = chars[start..].to_vec();
+            while tail.last().is_some_and(is_ifs_whitespace) {
+                tail.pop();
+            }
+            result.push(tail.iter().map(|(c, _)| c).collect());
+        }
+    }
+    result
+}
+
+fn read_all_fields(line: &str, ifs: &str, raw: bool) -> Vec<String> {
+    let chars = read_chars(line, raw);
+    let is_ifs_whitespace = |(c, escaped): &(char, bool)| {
+        !escaped && (*c == ' ' || *c == '\t' || *c == '\n') && ifs.contains(*c)
+    };
+    let mut fields = Vec::new();
+    let mut field = String::new();
+    let mut index = 0;
+    while chars.get(index).is_some_and(|c| is_ifs_whitespace(c)) {
+        index += 1;
+    }
+    while let Some(&(c, escaped)) = chars.get(index) {
+        if !escaped && ifs.contains(c) {
+            if is_ifs_whitespace(&(c, escaped)) {
+                if !field.is_empty() {
+                    fields.push(std::mem::take(&mut field));
+                }
+                index += 1;
+                while chars.get(index).is_some_and(|c| is_ifs_whitespace(c)) {
+                    index += 1;
+                }
+            } else {
+                fields.push(std::mem::take(&mut field));
+                index += 1;
+                while chars.get(index).is_some_and(|c| is_ifs_whitespace(c)) {
+                    index += 1;
+                }
+            }
+        } else {
+            field.push(c);
+            index += 1;
+        }
+    }
+    if !field.is_empty() {
+        fields.push(field);
+    }
+    fields
 }
 fn push(out: &mut String, s: &str) -> Result<()> {
     if out.len() + s.len() > LIMIT {
@@ -241,6 +338,7 @@ impl Run<'_> {
             let mut next = String::new();
             if multi {
                 let mut child = s.clone();
+                child.stdin_offset = 0;
                 self.cmd(&mut child, c, &buf, &mut next)?;
                 code = child.status;
             } else {
@@ -269,6 +367,7 @@ impl Run<'_> {
         }
         let data;
         let mut stdin = input;
+        let mut restore_stdin_offset = None;
         let mut redirect = None;
         let output_start = out.len();
         if let Some(r) = c.redirs().first() {
@@ -297,6 +396,8 @@ impl Run<'_> {
                     _ => return Err("bash_write_redirect_denied"),
                 };
                 self.charge(data.len())?;
+                restore_stdin_offset = Some(s.stdin_offset);
+                s.stdin_offset = 0;
                 stdin = &data;
             }
         }
@@ -442,6 +543,9 @@ impl Run<'_> {
             file.write_all(&out.as_bytes()[output_start..])
                 .map_err(|_| "bash_write_failed")?;
             out.truncate(output_start);
+        }
+        if let Some(offset) = restore_stdin_offset {
+            s.stdin_offset = offset;
         }
         self.depth -= 1;
         Ok(())
@@ -1122,9 +1226,89 @@ impl Run<'_> {
                 }
                 0
             }
+            "read" => {
+                let mut raw = false;
+                let mut array_name = None;
+                let mut names_index = 0;
+                while let Some(option) = a.get(names_index) {
+                    match *option {
+                        "-r" => raw = true,
+                        "-a" => {
+                            names_index += 1;
+                            array_name = Some(*a.get(names_index).ok_or(UNSUPPORTED)?);
+                        }
+                        "--" => {
+                            names_index += 1;
+                            break;
+                        }
+                        option if option.starts_with('-') => return Err(UNSUPPORTED),
+                        _ => break,
+                    }
+                    names_index += 1;
+                }
+                let names = &a[names_index..];
+                if array_name.is_some() && !names.is_empty() {
+                    return Err(UNSUPPORTED);
+                }
+                let default_names = ["REPLY"];
+                let has_names = !names.is_empty();
+                let names = if has_names { names } else { &default_names[..] };
+                for name in names {
+                    let bytes = name.as_bytes();
+                    let valid = !bytes.is_empty()
+                        && (bytes[0] == b'_' || bytes[0].is_ascii_alphabetic())
+                        && bytes[1..].iter().all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric());
+                    if !valid { return Err(UNSUPPORTED); }
+                }
+                let start = s.stdin_offset.min(stdin.len());
+                s.stdin_offset = start;
+                let mut line = String::new();
+                let terminated = loop {
+                    let rest = &stdin[s.stdin_offset..];
+                    let (end, ended_line) = rest.find('\n').map_or((rest.len(), false), |end| (end, true));
+                    let segment = &rest[..end];
+                    let trailing_backslashes = segment.chars().rev().take_while(|c| *c == '\\').count();
+                    let continued = !raw && ended_line && trailing_backslashes % 2 == 1;
+                    let segment = if continued { &segment[..segment.len() - 1] } else { segment };
+                    line.push_str(segment);
+                    s.stdin_offset += end + usize::from(ended_line);
+                    if continued { continue; }
+                    break ended_line;
+                };
+                self.charge(line.len())?;
+                let ifs = s.vars.get("IFS").map_or(" \t\n", String::as_str);
+                if let Some(name) = array_name {
+                    let bytes = name.as_bytes();
+                    let valid = !bytes.is_empty()
+                        && (bytes[0] == b'_' || bytes[0].is_ascii_alphabetic())
+                        && bytes[1..].iter().all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric());
+                    if !valid { return Err(UNSUPPORTED); }
+                    let values = read_all_fields(&line, ifs, raw)
+                        .into_iter()
+                        .map(Some)
+                        .collect();
+                    s.vars.remove(name);
+                    s.arrays.insert(name.to_owned(), values);
+                } else if !has_names {
+                    let value: String = read_chars(&line, raw).into_iter().map(|(c, _)| c).collect();
+                    s.arrays.remove("REPLY");
+                    s.vars.insert("REPLY".into(), value);
+                } else {
+                    let values = read_fields(&line, names.len(), ifs, raw);
+                    for (name, value) in names.iter().zip(values) {
+                        s.arrays.remove(*name);
+                        s.vars.insert((*name).to_owned(), value);
+                    }
+                }
+                u8::from(!terminated)
+            }
             "cat" => {
                 if a.is_empty() {
-                    push(out, stdin)?
+                    let start = s.stdin_offset.min(stdin.len());
+                    let remaining = &stdin[start..];
+                    self.charge(remaining.len())?;
+                    push(out, remaining)?;
+                    s.stdin_offset = stdin.len();
                 }
                 for path in a {
                     if path.starts_with('-') {
@@ -1138,17 +1322,22 @@ impl Run<'_> {
                 0
             }
             "wc" => {
+                let start = s.stdin_offset.min(stdin.len());
+                let remaining = &stdin[start..];
                 let n = match a.as_slice() {
-                    ["-l"] => stdin.matches('\n').count(),
-                    ["-c"] => stdin.len(),
-                    ["-w"] => stdin.split_ascii_whitespace().count(),
+                    ["-l"] => remaining.matches('\n').count(),
+                    ["-c"] => remaining.len(),
+                    ["-w"] => remaining.split_ascii_whitespace().count(),
                     _ => return Err(UNSUPPORTED),
                 };
+                s.stdin_offset = stdin.len();
                 push(out, &format!("{n}\n"))?;
                 0
             }
             _ => {
-                let (data, status) = self.host.external(&argv, stdin)?;
+                let start = s.stdin_offset.min(stdin.len());
+                let (data, status) = self.host.external(&argv, &stdin[start..])?;
+                s.stdin_offset = stdin.len();
                 push(out, &data)?;
                 status
             }
