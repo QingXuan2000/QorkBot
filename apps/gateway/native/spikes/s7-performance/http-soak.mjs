@@ -1,0 +1,77 @@
+import { open, mkdir, statfs, stat } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
+import { assertOwnershipInvariant } from '../../../src/modules/store/sqlite-store.ts';
+
+export async function runSoak({ seconds, outputPath, concurrency, contextResetEvery = 0, dataDir, store, sample, summarize }) {
+  if (!Number.isSafeInteger(seconds) || seconds <= 0) throw new Error('Invalid soak duration');
+  await mkdir(dirname(outputPath), { recursive: true });
+  const file = await open(outputPath, 'wx', 0o600);
+  const start = performance.now();
+  const elapsed = () => Math.floor(performance.now() - start);
+  const delay = monitorEventLoopDelay({ resolution: 1 });
+  const record = async data => {
+    await file.writeFile(JSON.stringify({ at: new Date().toISOString(), elapsedMs: elapsed(), ...data }) + '\n');
+    await file.sync();
+  };
+  let waves = 0, checked = 0, contextResets = 0, last = 0;
+  const tools = ['read', 'glob', 'grep'];
+  const rows = [];
+  try {
+    await record({ type: 'start', elapsedMs: 0, seconds, concurrency, contextResetEvery,
+      mockProvider: true, node: process.version });
+    delay.enable();
+    do {
+      const tool = tools[waves % tools.length];
+      const results = await Promise.all(Array.from({ length: concurrency }, (_, lane) => sample(lane, tool, waves)));
+      store.read(db => {
+        const query = db.prepare(`SELECT e.id, e.anchor_key, e.lifecycle_status, e.launch_status, e.outcome,
+          r.adopted_at, r.spool_deleted_at FROM execution_instances e
+          LEFT JOIN execution_receipts r ON r.execution_id=e.id WHERE e.tool_call_id=?`);
+        for (const result of results) {
+          const executions = query.all(result.toolCallId);
+          const e = executions[0];
+          if (executions.length !== 1 || !e.anchor_key || e.lifecycle_status !== 'stopped'
+            || e.launch_status !== 'closed' || e.outcome !== 'succeeded'
+            || e.adopted_at == null || e.spool_deleted_at == null) throw new Error('Invalid execution for ' + result.toolCallId);
+        }
+      });
+      checked += results.length;
+      contextResets += results.filter((result) => result.contextReset === true).length;
+      rows.push(...results.map(row => ({ ...row, tool })));
+      waves++;
+      if (waves % tools.length !== 0) continue;
+      if (elapsed() - last >= 60000 || elapsed() >= seconds * 1000) {
+        store.read(assertOwnershipInvariant);
+        const byTool = Object.fromEntries(tools.map(name => {
+          const subset = rows.filter(row => row.tool === name);
+          return [name, { executor: summarize(subset.map(row => row.nativeToolExecutionMs)),
+            http: summarize(subset.map(row => row.endToEndMs)) }];
+        }));
+        const fs = await statfs(dataDir);
+        const db = dataDir + '/gateway.db';
+        const wal = await stat(db + '-wal').catch(error => {
+          if (error.code !== 'ENOENT') throw error;
+          return { size: 0 };
+        });
+        const storage = { databaseBytes: (await stat(db)).size, walBytes: wal.size,
+          availableBytes: fs.bavail * fs.bsize, freeInodes: fs.ffree };
+        last = elapsed();
+        await record({ type: 'window', elapsedMs: last, storage, waves, checked, contextResets, byTool, rss: process.memoryUsage().rss,
+          eventLoopP95Ms: delay.percentile(95) / 1e6, eventLoopMaxMs: delay.max / 1e6 });
+        rows.length = 0;
+        delay.reset();
+        if (last >= seconds * 1000) break;
+      }
+    } while (true);
+    const totals = store.read(db => db.prepare('SELECT COUNT(*) AS n, COUNT(DISTINCT anchor_key) AS groups FROM execution_instances').get());
+    if (totals.n !== checked || totals.groups !== checked) throw new Error('Execution count or resource group mismatch');
+    await record({ type: 'completed', waves, checked, contextResets, duration72h: seconds >= 259200 && last >= 259200000 });
+  } catch (error) {
+    await record({ type: 'failed', waves, checked, error: error.name });
+    throw error;
+  } finally {
+    delay.disable();
+    await file.close();
+  }
+}
