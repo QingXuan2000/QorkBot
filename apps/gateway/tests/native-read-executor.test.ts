@@ -280,11 +280,13 @@ describe('Native read execution through Registry and Receipt adoption', () => {
 
   integration('expands simple assignment tilde prefixes through the Sandbox home', async () => {
     const { executor, toolCallId } = await bashFixture(
-      "FILE=~/hello.txt; PATH=~/bin:~/sbin; printf 'file:<%s>\\n' \"$FILE\"; cat \"$FILE\"; printf 'path:<%s>\\n' \"$PATH\"; USER=tester; MIXED=~\"$USER\"; printf 'mixed:<%s>\\n' \"$MIXED\"",
+      "FILE=~/hello.txt; PATH=~/bin:~/sbin; printf 'file:<%s>\\n' \"$FILE\"; cat \"$FILE\"; printf 'path:<%s>\\n' \"$PATH\"; USER=tester; MIXED=~\"$USER\"; printf 'mixed:<%s>\\n' \"$MIXED\"; cd nested; printf 'dirs:<%s>:<%s>\\n' ~+ ~-; cat ~+/hello.txt; cat ~-/hello.txt",
       'process');
+    mkdirSync(join(workspace!, 'nested'));
+    writeFileSync(join(workspace!, 'nested', 'hello.txt'), 'Nested isolated read\n', { mode: 0o400 });
     const result = await executor.execute({ toolCallId });
     expect(result).toMatchObject({
-      stdout: 'file:</workspace/bot/hello.txt>\nRegistry-backed isolated read\npath:</workspace/bot/bin:/workspace/bot/sbin>\nmixed:<~tester>\n',
+      stdout: 'file:</workspace/bot/hello.txt>\nRegistry-backed isolated read\npath:</workspace/bot/bin:/workspace/bot/sbin>\nmixed:<~tester>\ndirs:</workspace/bot/nested>:</workspace/bot>\nNested isolated read\nRegistry-backed isolated read\n',
       stderr: '',
       exitCode: 0,
     });

@@ -937,7 +937,7 @@ fn compare_gnu_assignment_tilde_expansion() {
     let unique = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
     let workspace = std::env::temp_dir().join(format!("qorkbot-assignment-tilde-{unique}"));
     fs::create_dir(&workspace).unwrap();
-    let script = "FILE=~/file.txt; PATH=~/bin:~/sbin; printf 'file:<%s>\\n' \"$FILE\"; printf 'path:<%s>\\n' \"$PATH\"; USER=tester; MIXED=~\"$USER\"; printf 'mixed:<%s>\\n' \"$MIXED\"";
+    let script = "FILE=~/file.txt; PATH=~/bin:~/sbin; printf 'file:<%s>\\n' \"$FILE\"; printf 'path:<%s>\\n' \"$PATH\"; USER=tester; MIXED=~\"$USER\"; printf 'mixed:<%s>\\n' \"$MIXED\"; PWD=$HOME/current; OLDPWD=$HOME/previous; printf 'dirs:<%s>:<%s>\\n' ~+ ~-; DIRS=~+/bin:~-/bin; printf 'dirs-assignment:<%s>\\n' \"$DIRS\"";
     let oracle = Command::new("/bin/bash")
         .env_clear()
         .env("PATH", "/usr/bin:/bin")

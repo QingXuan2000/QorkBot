@@ -1091,6 +1091,18 @@ impl Run<'_> {
         Ok(v)
     }
 
+    fn tilde_directory(&self, s: &State, prefix: &str) -> Result<Option<String>> {
+        let variable = match prefix {
+            "" => "HOME",
+            "+" => "PWD",
+            "-" => "OLDPWD",
+            _ => return Err(UNSUPPORTED),
+        };
+        let Some(path) = s.vars.get(variable) else { return Ok(None) };
+        self.workspace_path(s, path)?;
+        Ok(Some(path.clone()))
+    }
+
     fn assignment_scalar<'a>(&mut self, s: &mut State, w: Word<'a>) -> Result<String> {
         let parts: Vec<_> = w.parts().iter().map(|part| part.get()).collect();
         let mut value = String::new();
@@ -1109,20 +1121,15 @@ impl Run<'_> {
                             .map(|offset| index + 1 + offset)
                             .or_else(|| (part_index + 1 == parts.len()).then_some(bytes.len()));
                         if let Some(end) = end {
-                            if end != index + 1 {
-                                return Err(UNSUPPORTED);
+                            let prefix = text(&bytes[index + 1..end])?;
+                            if let Some(directory) = self.tilde_directory(s, prefix)? {
+                                push(&mut value, text(&bytes[cursor..index])?)?;
+                                push(&mut value, &directory)?;
+                                cursor = end;
+                                index = end;
+                                tilde_candidate = false;
+                                continue;
                             }
-                            let home = s.vars.get("HOME").ok_or(UNSUPPORTED)?;
-                            if home.is_empty() {
-                                return Err(UNSUPPORTED);
-                            }
-                            self.workspace_path(s, home)?;
-                            push(&mut value, text(&bytes[cursor..index])?)?;
-                            push(&mut value, home)?;
-                            cursor = end;
-                            index = end;
-                            tilde_candidate = false;
-                            continue;
                         }
                     }
                     tilde_candidate = bytes[index] == b':';
@@ -1679,16 +1686,17 @@ impl Run<'_> {
             let split = matches!(p, Part::Param(_) | Part::Comsub(_));
             let quoted = !split && !matches!(p, Part::Lit(_));
             if !quoted && part_index == 0 && matches!(p, Part::Lit(_)) && v.starts_with('~') {
-                let whole_prefix = v == "~" && parts.len() == 1;
-                if whole_prefix || v.starts_with("~/") {
-                    let home = s.vars.get("HOME").ok_or(UNSUPPORTED)?;
-                    if home.is_empty() {
-                        return Err(UNSUPPORTED);
+                let suffix_start = v.find('/').unwrap_or(v.len());
+                let prefix = &v[1..suffix_start];
+                if matches!(prefix, "" | "+" | "-")
+                    && (suffix_start < v.len() || parts.len() == 1)
+                {
+                    if let Some(directory) = self.tilde_directory(s, prefix)? {
+                        let expanded = format!("{directory}{}", &v[suffix_start..]);
+                        self.workspace_path(s, &expanded)?;
+                        v = expanded;
                     }
-                    let expanded = format!("{home}{}", &v[1..]);
-                    self.workspace_path(s, &expanded)?;
-                    v = expanded;
-                } else if !(v == "~" && parts.len() > 1) {
+                } else if !(suffix_start == v.len() && parts.len() > 1) {
                     return Err(UNSUPPORTED);
                 }
             }
