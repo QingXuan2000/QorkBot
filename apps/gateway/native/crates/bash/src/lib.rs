@@ -121,6 +121,7 @@ struct State {
     exit: bool,
     returning: bool,
     source_depth: usize,
+    eval_depth: usize,
     loop_depth: usize,
     loop_control: Option<LoopControl>,
     stdin_offset: usize,
@@ -217,7 +218,7 @@ fn printf_escape(input: &str, for_b: bool) -> Result<(String, usize, bool)> {
 fn is_shell_builtin(name: &str) -> bool {
     matches!(name, ":" | "true" | "false" | "exit" | "return" | "break" | "continue"
         | "echo" | "printf" | "read" | "cat" | "wc" | "pwd" | "test" | "[" | "unset" | "shift"
-        | "set" | "export" | "shopt" | "local" | "getopts" | "mapfile" | "readarray" | "command" | "type" | "cd" | "source" | ".")
+        | "set" | "export" | "shopt" | "local" | "getopts" | "mapfile" | "readarray" | "command" | "type" | "cd" | "source" | "." | "eval")
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {
@@ -1704,6 +1705,45 @@ impl Run<'_> {
                 }
                 result?;
                 s.status
+            }
+            "eval" => {
+                let eval_args = if a.first() == Some(&"--") { &a[1..] } else { a.as_slice() };
+                if eval_args.first().is_some_and(|arg| arg.starts_with('-')) {
+                    self.host.diagnostic("eval: invalid option\n")?;
+                    s.status = 2;
+                    return Ok(());
+                }
+                if eval_args.is_empty() {
+                    0
+                } else {
+                    if s.eval_depth >= 24 { return Err(RESOURCE); }
+                    let script = eval_args.join(" ");
+                    if script.len() > 64 * 1024 || script.contains('\0') {
+                        self.host.diagnostic("eval: invalid or oversized command text\n")?;
+                        s.status = 2;
+                        return Ok(());
+                    }
+                    self.charge(script.len())?;
+                    let program = match parse_all(script.as_bytes(), Features::EXTGLOB) {
+                        Ok(program) => program,
+                        Err(_) => {
+                            self.host.diagnostic("eval: syntax error\n")?;
+                            s.status = 2;
+                            return Ok(());
+                        }
+                    };
+                    s.eval_depth += 1;
+                    let result = (|| {
+                        for unit in &program.commands {
+                            self.list(s, unit.list(), stdin, out)?;
+                            if s.exit || s.returning || s.loop_control.is_some() { break; }
+                        }
+                        Ok(())
+                    })();
+                    s.eval_depth -= 1;
+                    result?;
+                    s.status
+                }
             }
             "pwd" => {
                 let mut options = true;

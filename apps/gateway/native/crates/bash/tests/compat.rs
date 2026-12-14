@@ -70,6 +70,19 @@ fn source_runs_in_current_shell_and_keeps_functions() {
     );
 }
 
+#[test]
+fn eval_runs_expanded_text_in_the_current_shell() {
+    assert_eq!(
+        execute("eval 'VALUE=loaded; helper() { echo $VALUE:$1; }'; helper arg", &NoIo).unwrap(),
+        ("loaded:arg\n".into(), 0),
+    );
+    assert_eq!(
+        execute("eval -- 'echo first' 'echo second'", &NoIo).unwrap(),
+        ("first echo second\n".into(), 0),
+    );
+    assert_eq!(execute("eval", &NoIo).unwrap(), (String::new(), 0));
+}
+
 struct WorkingDirectory(String);
 impl Host for WorkingDirectory {
     fn read(&self, _: &str) -> Result<String, &'static str> {
