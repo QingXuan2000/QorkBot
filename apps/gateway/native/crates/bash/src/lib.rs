@@ -1243,7 +1243,9 @@ impl Run<'_> {
                         }
                     },
                     ParamOp::Transform(transform) => {
-                        if x.index().is_some() { return Err(UNSUPPORTED); }
+                        if matches!(x.index(), Some(Subscript::At | Subscript::Star)) {
+                            return Err(UNSUPPORTED);
+                        }
                         let value = val.unwrap_or_default();
                         match transform {
                             b'Q' => Ok(quote_for_printf(&value, true)),
@@ -1258,7 +1260,9 @@ impl Run<'_> {
                         }
                     }
                     ParamOp::Case { mode, all, pat } => {
-                        if x.index().is_some() { return Err(UNSUPPORTED); }
+                        if matches!(x.index(), Some(Subscript::At | Subscript::Star)) {
+                            return Err(UNSUPPORTED);
+                        }
                         let value = val.unwrap_or_default();
                         let pattern = pat.map(|pattern| self.pattern_scalar(s, pattern)).transpose()?;
                         let characters: Vec<char> = value.chars().collect();

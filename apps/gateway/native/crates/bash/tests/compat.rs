@@ -362,6 +362,7 @@ fn compare_gnu_bash() {
         r#"value=heLLo; echo ${value^}:${value^^}:${value,}:${value,,}:${value~}:${value~~}"#,
         r#"value=abz; echo ${value^^[ab]}:${value,,[bz]}:${value~[a]}:${value~~[a-z]}"#,
         r#"caseform=heLLo; echo ${caseform^^[hL]}:${caseform,,[L]}"#,
+        r#"items=(heLLo world); echo ${items[0]^^[hL]}:${items[1]^}"#,
     ] {
         let oracle = std::process::Command::new("/bin/bash")
             .env_clear()
