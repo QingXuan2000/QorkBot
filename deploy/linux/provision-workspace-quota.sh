@@ -6,18 +6,20 @@ fail() {
   exit 1
 }
 
-if (( $# != 4 )); then
-  fail "usage: provision-workspace-quota.sh WORKSPACE PROJECT_ID HARD_BYTES HARD_INODES"
+if (( $# != 5 )); then
+  fail "usage: provision-workspace-quota.sh BOT_ID WORKSPACE PROJECT_ID HARD_BYTES HARD_INODES"
 fi
 if (( EUID != 0 )); then
   fail "must run as root"
 fi
 
-workspace_input=$1
-project_id=$2
-hard_bytes=$3
-hard_inodes=$4
+bot_id=$1
+workspace_input=$2
+project_id=$3
+hard_bytes=$4
+hard_inodes=$5
 
+[[ $bot_id =~ ^[a-z][a-z0-9._-]{0,63}$ ]] || fail "bot id is invalid"
 [[ $workspace_input == /* && ! -L $workspace_input ]] || fail "workspace must be an absolute, non-symlink directory path"
 [[ $project_id =~ ^[1-9][0-9]{0,9}$ ]] || fail "project id must be an integer from 1 through 4294967295"
 (( 10#$project_id <= 4294967295 )) || fail "project id is out of range"
@@ -27,11 +29,12 @@ hard_inodes=$4
 (( 10#$hard_inodes <= 1000000000000 )) || fail "hard inode limit is out of range"
 
 workspace=$(realpath -e -- "$workspace_input") || fail "workspace does not exist"
+workspace_digest=$(printf '%s' "$workspace" | sha256sum | awk '{ print $1 }')
 [[ $workspace == "$workspace_input" && $workspace != / && -d $workspace ]] || fail "workspace must be canonical and must not be filesystem root"
 [[ $workspace != *$'\n'* && $workspace != *$'\t'* ]] || fail "workspace path may not contain tabs or newlines"
 [[ -z $(find "$workspace" -mindepth 1 -maxdepth 1 -print -quit) ]] || fail "workspace must be empty before quota provisioning"
 
-for command_name in findmnt tune2fs chattr lsattr setquota repquota stat find flock awk grep realpath mktemp; do
+for command_name in findmnt tune2fs chattr lsattr setquota repquota stat find flock awk grep realpath mktemp sha256sum head; do
   command -v "$command_name" >/dev/null 2>&1 || fail "required command is missing: $command_name"
 done
 
@@ -55,11 +58,15 @@ lock=$registry_dir/.provision.lock
 [[ $registry_dir == /* && $registry_dir != / && ! -L $registry_dir ]] || fail "quota registry directory must be an absolute non-symlink path"
 mkdir -p "$registry_dir"
 [[ ! -L $registry && ! -L $lock ]] || fail "quota registry or lock path may not be a symlink"
-chmod 0700 "$registry_dir"
+chmod 0755 "$registry_dir"
 exec 9>"$lock"
+chmod 0600 "$lock"
 flock -x 9
-if [[ -f $registry ]] && awk -F '\t' -v id="$project_id" -v path="$workspace" '$1 == id || $2 == path { found=1 } END { exit !found }' "$registry"; then
-  fail "project id or workspace is already registered"
+if [[ -f $registry ]]; then
+  [[ $(head -n 1 "$registry") == $'bot_id\tproject_id\tworkspace_sha256\thard_bytes\thard_inodes' ]] || fail "quota registry schema is invalid"
+  if awk -F '\t' -v bot="$bot_id" -v id="$project_id" -v digest="$workspace_digest" '$1 == bot || $2 == id || $3 == digest { found=1 } END { exit !found }' "$registry"; then
+    fail "bot id, project id or workspace is already registered"
+  fi
 fi
 quota_report=$(repquota -P -n -v "$source_device") || fail "cannot inspect existing project quota ids"
 if awk -v id="$project_id" '$1 == id { found=1 } END { exit !found }' <<<"$quota_report"; then
@@ -84,11 +91,13 @@ registry_tmp=$(mktemp "$registry.XXXXXX")
 trap 'rm -f -- "$registry_tmp"' EXIT
 if [[ -f $registry ]]; then
   cat "$registry" >"$registry_tmp"
+else
+  printf 'bot_id\tproject_id\tworkspace_sha256\thard_bytes\thard_inodes\n' >"$registry_tmp"
 fi
-printf '%s\t%s\t%s\t%s\n' "$project_id" "$workspace" "$hard_bytes" "$hard_inodes" >>"$registry_tmp"
-chmod 0600 "$registry_tmp"
+printf '%s\t%s\t%s\t%s\t%s\n' "$bot_id" "$project_id" "$workspace_digest" "$hard_bytes" "$hard_inodes" >>"$registry_tmp"
+chmod 0644 "$registry_tmp"
 mv -f -- "$registry_tmp" "$registry"
 trap - EXIT
 
-printf 'workspace=%s\nprojectId=%s\nhardLimitBytes=%s\nhardLimitInodes=%s\nfilesystem=%s\n' \
-  "$workspace" "$project_id" "$hard_bytes" "$hard_inodes" "$filesystem"
+printf 'botId=%s\nworkspace=%s\nprojectId=%s\nhardLimitBytes=%s\nhardLimitInodes=%s\nfilesystem=%s\n' \
+  "$bot_id" "$workspace" "$project_id" "$hard_bytes" "$hard_inodes" "$filesystem"
