@@ -199,7 +199,7 @@ fn printf_escape(input: &str, for_b: bool) -> Result<(String, usize, bool)> {
 fn is_shell_builtin(name: &str) -> bool {
     matches!(name, ":" | "true" | "false" | "exit" | "return" | "break" | "continue"
         | "echo" | "printf" | "read" | "cat" | "wc" | "pwd" | "test" | "[" | "unset" | "shift"
-        | "set" | "export" | "shopt" | "local" | "getopts" | "mapfile" | "readarray" | "command")
+        | "set" | "export" | "shopt" | "local" | "getopts" | "mapfile" | "readarray" | "command" | "type")
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {
@@ -1531,6 +1531,46 @@ impl Run<'_> {
                 push(out, cwd)?;
                 push(out, "\n")?;
                 0
+            }
+            "type" => {
+                let mode = match a.as_slice() {
+                    ["-t", ..] => "terse",
+                    ["-p", ..] => "path",
+                    ["-P", ..] => "path-only",
+                    _ => return Err(UNSUPPORTED),
+                };
+                let names = &a[1..];
+                let path = s.vars.get("PATH").map_or("/opt/node/bin:/usr/bin:/bin", String::as_str);
+                let mut status = 0;
+                for name in names {
+                    let kind = if mode != "path-only" && s.funcs.contains_key(*name) {
+                        Some(("function", None))
+                    } else if mode != "path-only" && is_shell_builtin(name) {
+                        Some(("builtin", None))
+                    } else if mode != "path-only" && matches!(*name,
+                        "if" | "then" | "else" | "elif" | "fi" | "case" | "esac"
+                            | "for" | "while" | "until" | "do" | "done" | "in" | "function"
+                            | "select" | "time" | "[[" | "!" | "{" | "}") {
+                        Some(("keyword", None))
+                    } else {
+                        self.host.resolve_external(name, path)?.map(|resolved| ("file", Some(resolved)))
+                    };
+                    if let Some((kind, file)) = kind {
+                        if mode == "terse" {
+                            push(out, kind)?;
+                            push(out, "\n")?;
+                        } else if mode == "path" {
+                            if let Some(file) = file { push(out, &file)?; push(out, "\n")?; }
+                        } else if let Some(file) = file {
+                            push(out, &file)?;
+                            push(out, "\n")?;
+                        }
+                    } else {
+                        status = 1;
+                        if mode != "terse" { self.host.diagnostic(&format!("type: {name}: not found\n"))?; }
+                    }
+                }
+                status
             }
             "command" => {
                 let mut path_only = false;

@@ -349,6 +349,33 @@ fn compare_gnu_command_v_lookup() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn compare_gnu_type_lookup_modes() {
+    let host = LookupHost;
+    for script in [
+        "type -t echo",
+        "f(){ :; }; type -t f",
+        "type -t if",
+        "type -p echo; echo status:$?",
+        "type -P grep",
+        "type -t missing",
+    ] {
+        let oracle = std::process::Command::new("/bin/bash")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("LANG", "C.UTF-8")
+            .args(["--noprofile", "--norc", "-c", script])
+            .output()
+            .unwrap();
+        assert_eq!(
+            execute(script, &host),
+            Ok((String::from_utf8(oracle.stdout).unwrap(), oracle.status.code().unwrap() as u8)),
+            "{script}"
+        );
+    }
+}
+
 #[test]
 fn closed_and_bounded() {
     for (script, err) in [

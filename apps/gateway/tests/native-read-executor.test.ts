@@ -174,10 +174,10 @@ describe('Native read execution through Registry and Receipt adoption', () => {
 
   integration('resolves command -v and external commands from the shell PATH', async () => {
     const { executor, toolCallId } = await bashFixture(
-      'command -v node; command -v echo; command -v missing; echo command-status:$?; command -V missing; echo verbose-status:$?; PATH=/workspace/bot; node --version; echo restricted-status:$?; PATH=/opt/node/bin:/usr/bin:/bin; node --version', 'process');
+      'command -v node; command -v echo; command -v missing; echo command-status:$?; command -V missing; echo verbose-status:$?; type -t node; type -P node; PATH=/workspace/bot; node --version; echo restricted-status:$?; PATH=/opt/node/bin:/usr/bin:/bin; node --version', 'process');
     const result = await executor.execute({ toolCallId });
     if (result.toolName !== 'bash') throw new Error('Expected Bash execution result');
-    expect(result.stdout).toMatch(/^\/opt\/node\/bin\/node\necho\ncommand-status:1\nverbose-status:1\nrestricted-status:127\nv\d+\.\d+\.\d+\n$/);
+    expect(result.stdout).toMatch(/^\/opt\/node\/bin\/node\necho\ncommand-status:1\nverbose-status:1\nfile\n\/opt\/node\/bin\/node\nrestricted-status:127\nv\d+\.\d+\.\d+\n$/);
     expect(result.stderr).toContain('missing: not found\n');
     expect(result.exitCode).toBe(0);
   }, 30000);
