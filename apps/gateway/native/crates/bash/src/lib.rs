@@ -171,6 +171,7 @@ struct State {
     pipefail: bool,
     nounset: bool,
     errexit: bool,
+    inherit_errexit: bool,
     nocasematch: bool,
     getopts: getopts::Cursor,
     cwd: String,
@@ -1366,7 +1367,7 @@ impl Run<'_> {
                 let mut v = String::new();
                 let mut child = s.clone();
                 // Bash clears errexit in command substitutions unless inherit_errexit/POSIX mode is enabled.
-                child.errexit = false;
+                child.errexit = s.errexit && s.inherit_errexit;
                 self.list(&mut child, x.body(), "", &mut v)?;
                 self.substitution_status = Some(child.status);
                 Ok(v.trim_end_matches('\n').into())
@@ -3049,6 +3050,7 @@ impl Run<'_> {
                         "nocaseglob" => &mut s.nocaseglob,
                         "nocasematch" => &mut s.nocasematch,
                         "globstar" => &mut s.globstar,
+                        "inherit_errexit" => &mut s.inherit_errexit,
                         _ => return Err(UNSUPPORTED),
                     };
                     match mode {

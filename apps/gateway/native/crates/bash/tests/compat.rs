@@ -364,6 +364,8 @@ fn compare_gnu_bash() {
         r#"set -e; while false; do echo no; done; echo after-loop"#,
         r#"set -e; ! false; ! true || echo inverted-recovery; echo after-negation"#,
         r#"set -e; value=$(false; echo substitution-continued); echo "$value"; echo parent-continued"#,
+        r#"shopt -q inherit_errexit; echo default:$?; shopt -s inherit_errexit; shopt -q inherit_errexit; echo enabled:$?; shopt -u inherit_errexit; shopt -q inherit_errexit; echo disabled:$?"#,
+        r#"shopt -s inherit_errexit; set -e; value=$(false; echo substitution-never); echo parent-never"#,
         r#"set -e; value=$(set -e; false; echo never); echo parent-never"#,
         r#"set -euo pipefail; false || echo recovered; echo after; set +eu; set +o pipefail; set -- first second; echo "$2""#,
         r#"set -euo pipefail; false | true; echo unreachable"#,

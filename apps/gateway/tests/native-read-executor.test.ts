@@ -153,6 +153,14 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(result).toMatchObject({ stdout: 'substitution-continued\nparent-continued\n', stderr: '', exitCode: 1 });
   }, 30000);
 
+  integration('supports shopt inherit_errexit for command substitutions', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      'shopt -s inherit_errexit; set -e; value=$(false; echo substitution-never); echo parent-never', 'process');
+    const result = await executor.execute({ toolCallId });
+    if (result.toolName !== 'bash') throw new Error('Expected Bash execution result');
+    expect(result).toMatchObject({ stdout: '', stderr: '', exitCode: 1 });
+  }, 30000);
+
   integration('prints the fixed workspace directory through the Native Host', async () => {
     const { executor, toolCallId } = await bashFixture('pwd; pwd -P; pwd -LP; pwd --', 'process');
     const result = await executor.execute({ toolCallId });
