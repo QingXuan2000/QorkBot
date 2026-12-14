@@ -1025,7 +1025,34 @@ impl Run<'_> {
     fn array_values<'a>(&self, s: &State, name: &str) -> Vec<String> {
         s.arrays.get(name).map(|array| array.iter().flatten().cloned().collect()).unwrap_or_default()
     }
+    fn prefixed_variable_names(&self, s: &State, prefix: &str) -> Vec<String> {
+        let mut names = s.vars.keys().chain(s.arrays.keys())
+            .filter(|name| name.starts_with(prefix))
+            .cloned()
+            .collect::<Vec<_>>();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    fn ifs_first_character(s: &State) -> String {
+        match s.vars.get("IFS") {
+            Some(ifs) => ifs.chars().next().map_or_else(String::new, |character| character.to_string()),
+            None => " ".to_owned(),
+        }
+    }
+
     fn quoted_values<'a>(&self, s: &State, param: Param<'a>) -> Result<Option<Vec<String>>> {
+        if let ParamOp::PrefixNames { star } = param.op() {
+            if param.index().is_some() { return Err(UNSUPPORTED); }
+            let ParamName::Var(prefix) = param.name() else { return Err(UNSUPPORTED) };
+            let names = self.prefixed_variable_names(s, text(prefix)?);
+            return Ok(Some(if star {
+                vec![names.join(&Self::ifs_first_character(s))]
+            } else {
+                names
+            }));
+        }
         if param.indirect() || !matches!(param.op(), ParamOp::None) {
             return Ok(None);
         }
@@ -1178,6 +1205,14 @@ impl Run<'_> {
                     None if s.nounset => Err("bash_unbound_variable"),
                     None => Ok(String::new()),
                 }
+            }
+            Part::Param(x) if matches!(x.op(), ParamOp::PrefixNames { .. }) => {
+                if x.index().is_some() { return Err(UNSUPPORTED); }
+                let ParamName::Var(prefix) = x.name() else { return Err(UNSUPPORTED) };
+                let names = self.prefixed_variable_names(s, text(prefix)?);
+                let value = names.join(&Self::ifs_first_character(s));
+                self.charge(value.len())?;
+                Ok(value)
             }
             Part::Param(x) if !x.indirect() => {
                 let name = x.name();

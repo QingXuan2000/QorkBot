@@ -366,6 +366,7 @@ fn compare_gnu_bash() {
         r#"empty=; items=(first); set -- positional; test -v empty; scalar=$?; test -v 'items[0]'; array=$?; test -v 'items[1]'; hole=$?; test -v 0 && test -v 1; positional=$?; echo testv:$scalar:$array:$hole:$positional"#,
         r#"counter=1; let -- 'counter++' 'counter=counter+2'; let 'counter==4'; status=$?; echo let:$counter:$status; let 'counter==0'; echo false-status:$?"#,
         r#"set -eu; [[ $- == *e* && $- == *u* ]]; enabled=$?; set +e; [[ $- == *e* ]]; disabled=$?; echo flags:$enabled:$disabled"#,
+        r#"QORK_TEST_A=one; QORK_TEST_B=two; QORK_TEST_ARRAY=(x y); printf '<%s>\n' "${!QORK_TEST_@}"; printf 'star:<%s>\n' "${!QORK_TEST_*}"; IFS=,; printf 'comma:<%s>\n' "${!QORK_TEST_*}"; IFS=; printf 'empty:<%s>\n' "${!QORK_TEST_*}""#,
     ] {
         let oracle = std::process::Command::new("/bin/bash")
             .env_clear()

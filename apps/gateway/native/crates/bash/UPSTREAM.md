@@ -46,5 +46,6 @@ Use cargo test --offline with Rust 2024 support. The only supported shell entry 
 
 * `let expr…` adapts OMP `builtins/vars.rs::let_`: each expanded arithmetic argument runs in the invocation-local variable map, a leading `--` is accepted, and the final expression controls the builtin status. Arithmetic syntax is bounded by the existing evaluator and deliberately remains a documented subset of Bash arithmetic.
 * `test -v` / `[ -v ]` adapts OMP `builtins/test.rs` for set scalars, indexed-array elements and positional parameters; array subscript arithmetic reuses the bounded QorkBot evaluator, while unsupported reference forms fail closed.
-* Positional parameter $0 follows OMP ParamName::Positional(0) handling and resolves to the stable invocation name bash, matching bash -c when no explicit command name is supplied.
+* Positional parameter $0 follows OMP ParamName::Positional(0) handling and resolves to the stable invocation name bash, matching a bash -c invocation whose explicit command name is bash.
 * $- adapts OMP ParamRef::Flags by reporting the supported errexit (e) and nounset (u) bits from invocation-local Shell state; unsupported startup, interactive, job-control and other option flags are not claimed.
+* ${!prefix*} / ${!prefix@} adapt OMP `OpIr::PrefixNames`: match scalar and indexed-array variable names, use invocation-local IFS joining for star expansion, and preserve multiple quoted fields for at expansion. Variable names are sorted for deterministic output; associative arrays and OMP runtime variable tables are absent.
