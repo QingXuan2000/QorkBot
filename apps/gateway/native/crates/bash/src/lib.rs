@@ -1225,6 +1225,23 @@ impl Run<'_> {
                     ParamOp::Length => if variable.is_some() && matches!(x.index(), Some(Subscript::At | Subscript::Star)) {
                         Ok(array_values.len().to_string())
                     } else { Ok(val.unwrap_or_default().chars().count().to_string()) },
+                    ParamOp::Error { colon, word } => match val {
+                        Some(value) if !colon || !value.is_empty() => Ok(value),
+                        _ => {
+                            let message = match word {
+                                Some(word) => self.scalar(s, word)?,
+                                None if colon => "parameter null or not set".into(),
+                                None => "parameter not set".into(),
+                            };
+                            let parameter = match name {
+                                ParamName::Var(name) => text(name)?.to_owned(),
+                                ParamName::Positional(index) => index.to_string(),
+                                ParamName::Special(_) => "parameter".into(),
+                            };
+                            self.host.diagnostic(&format!("{parameter}: {message}\n"))?;
+                            Err("bash_parameter_error")
+                        }
+                    },
                     ParamOp::Default { colon, word } => match val {
                         Some(v) if !colon || !v.is_empty() => Ok(v),
                         _ => self.scalar(s, word),

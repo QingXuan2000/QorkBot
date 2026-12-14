@@ -99,6 +99,22 @@ fn indirect_parameter_expansion_reads_a_named_scalar() {
     );
 }
 
+#[test]
+fn parameter_error_operator_distinguishes_unset_from_empty() {
+    assert_eq!(
+        execute("VALUE=; echo ${VALUE?required}", &NoIo).unwrap(),
+        ("\n".into(), 0),
+    );
+    assert_eq!(
+        execute("VALUE=; echo ${VALUE:?must be set}", &NoIo),
+        Err("bash_parameter_error"),
+    );
+    assert_eq!(
+        execute("VALUE=ready; echo ${VALUE:?must be set}", &NoIo).unwrap(),
+        ("ready\n".into(), 0),
+    );
+}
+
 struct WorkingDirectory(String);
 impl Host for WorkingDirectory {
     fn read(&self, _: &str) -> Result<String, &'static str> {
@@ -341,6 +357,7 @@ fn compare_gnu_bash() {
         r#"x=abcabc; printf '%s:%s\n' "${x/bc/}" "${x/bc/Z}""#,
         r#"x=abc; echo "${x/b/&X}""#,
         r#"VALUE=loaded; reference=VALUE; echo "${!reference}""#,
+        r#"VALUE=ready; echo "${VALUE?required}" "${VALUE:?required}""#,
     ] {
         let oracle = std::process::Command::new("/bin/bash")
             .env_clear()
