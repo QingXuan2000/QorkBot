@@ -1,4 +1,4 @@
-# Bash full-toolchain performance"ιέyψ§yΤ 2026-12-14
+# Bash Full-Toolchain Performance β€” 2026-12-14
 
 ## Result
 
@@ -22,7 +22,7 @@ With 20 warmup samples and 1,000 measured samples:
 | Warm Bash P95 | 134.91 ms |
 | Warm Bash P99 | 142.50 ms |
 | Maximum | 158.58 ms |
-| Target | P95 < 350 ms"ιέyψ§yΤ passed |
+| Target | P95 < 350 ms; passed |
 
 All 1,021 executions (one cold Read used to establish the Worker, 20 Bash warmups, and 1,000 measured Bash calls) closed successfully and had their Receipts adopted and spool files cleaned. Resource groups were unique; no Engine process was reused across executions. The Worker retired after its idle timeout.
 
