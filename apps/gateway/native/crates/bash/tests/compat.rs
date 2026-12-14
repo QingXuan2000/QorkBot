@@ -368,6 +368,7 @@ fn compare_gnu_bash() {
         r#"set -eu; [[ $- == *e* && $- == *u* ]]; enabled=$?; set +e; [[ $- == *e* ]]; disabled=$?; echo flags:$enabled:$disabled"#,
         r#"QORK_TEST_A=one; QORK_TEST_B=two; QORK_TEST_ARRAY=(x y); printf '<%s>\n' "${!QORK_TEST_@}"; printf 'star:<%s>\n' "${!QORK_TEST_*}"; IFS=,; printf 'comma:<%s>\n' "${!QORK_TEST_*}"; IFS=; printf 'empty:<%s>\n' "${!QORK_TEST_*}""#,
         r#"IFS=,; csv=alpha,,omega,; set -- $csv; printf 'csv:<%s>\n' "$@"; IFS=' ,'; csv='alpha, beta ,,gamma'; set -- $csv; printf 'mixed:<%s>\n' "$@"; IFS=; csv=x,y; set -- $csv; printf 'empty:<%s>\n' "$@""#,
+        r#"printf 'brace:<%s>\n' pre{a,b}{1..2}; printf 'seq:<%s>\n' {03..01} {a..e..2}; value=ready; printf 'opaque:<%s>\n' "$value" '{x,y}'; set +B; printf 'disabled:<%s>\n' {x,y}; set -B; printf 'enabled:<%s>\n' {x,y}"#,
     ] {
         let oracle = std::process::Command::new("/bin/bash")
             .env_clear()

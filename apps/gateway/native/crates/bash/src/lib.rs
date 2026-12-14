@@ -1,5 +1,6 @@
 extern crate alloc;
 mod arithmetic;
+mod brace;
 #[allow(dead_code, unused_imports)]
 pub mod bash {
     pub mod syntax;
@@ -126,6 +127,7 @@ struct State {
     loop_control: Option<LoopControl>,
     stdin_offset: usize,
     extglob: bool,
+    braceexpand: bool,
     pipefail: bool,
     nounset: bool,
     errexit: bool,
@@ -557,7 +559,7 @@ pub fn execute(source: &str, host: &dyn Host) -> Result<(String, u8)> {
         substitution_status: None,
         errexit_suppression: 0,
     };
-    let mut state = State::default();
+    let mut state = State { braceexpand: true, ..State::default() };
     let mut environment_bytes = 0usize;
     for (name, value) in environment {
         let bytes = name.as_bytes();
@@ -1512,119 +1514,135 @@ impl Run<'_> {
         }
     }
     fn words<'a>(&mut self, s: &mut State, words: Seq<'a, Word<'a>>) -> Result<Vec<String>> {
-        let mut args = vec![];
-        for w in words.iter() {
-            let parts: Vec<_> = w.parts().iter().map(|part| part.get()).collect();
-            let quoted_values = if let [Part::DQuote(inner)] = parts.as_slice() {
-                let nested: Vec<_> = inner.iter().map(|part| part.get()).collect();
-                match nested.as_slice() {
-                    [Part::Param(param)] => self.quoted_values(s, *param)?,
-                    _ => None,
+        let mut args = Vec::new();
+        for word in words.iter() {
+            if s.braceexpand {
+                match brace::expand(word) {
+                    Ok(Some((tree, alternatives))) => {
+                        for alternative in alternatives {
+                            args.extend(self.word(s, Word::at(&tree, alternative))?);
+                            if args.len() > MAX_ARRAY_ELEMENTS { return Err(RESOURCE); }
+                        }
+                    }
+                    Ok(None) => args.extend(self.word(s, word)?),
+                    Err(_) => return Err(RESOURCE),
                 }
-            } else { None };
-            if let Some(values) = quoted_values {
-                args.extend(values);
-                if args.len() > MAX_ARRAY_ELEMENTS { return Err(RESOURCE); }
+            } else {
+                args.extend(self.word(s, word)?);
+            }
+            if args.len() > MAX_ARRAY_ELEMENTS { return Err(RESOURCE); }
+        }
+        Ok(args)
+    }
+
+    fn word<'a>(&mut self, s: &mut State, w: Word<'a>) -> Result<Vec<String>> {
+        let mut args = Vec::new();
+        let parts: Vec<_> = w.parts().iter().map(|part| part.get()).collect();
+        let quoted_values = if let [Part::DQuote(inner)] = parts.as_slice() {
+            let nested: Vec<_> = inner.iter().map(|part| part.get()).collect();
+            match nested.as_slice() {
+                [Part::Param(param)] => self.quoted_values(s, *param)?,
+                _ => None,
+            }
+        } else { None };
+        if let Some(values) = quoted_values {
+            args.extend(values);
+            if args.len() > MAX_ARRAY_ELEMENTS { return Err(RESOURCE); }
+            return Ok(args);
+        }
+        let mut fields = vec![String::new()];
+        let mut keep = false;
+        let mut glob = false;
+        let mut protected = false;
+        for part in w.parts().iter() {
+            let p = part.get();
+            if let Part::DQuote(quoted) | Part::Locale(quoted) = p {
+                let mut saw_part = false;
+                for nested in quoted.iter() {
+                    saw_part = true;
+                    let nested = nested.get();
+                    if let Part::Param(param) = nested {
+                        if let Some(values) = self.quoted_values(s, param)? {
+                            for (index, value) in values.into_iter().enumerate() {
+                                self.charge(value.len())?;
+                                protected |= glob::has_meta(value.as_bytes(), s.extglob);
+                                if index == 0 {
+                                    push(fields.last_mut().unwrap(), &value)?;
+                                } else {
+                                    fields.push(value);
+                                }
+                                keep = true;
+                            }
+                            continue;
+                        }
+                    }
+                    let value = self.part(s, nested)?;
+                    self.charge(value.len())?;
+                    protected |= glob::has_meta(value.as_bytes(), s.extglob);
+                    push(fields.last_mut().unwrap(), &value)?;
+                    keep = true;
+                }
+                if !saw_part {
+                    keep = true;
+                }
                 continue;
             }
-            let mut fields = vec![String::new()];
-            let mut keep = false;
-            let mut glob = false;
-            let mut protected = false;
-            for part in w.parts().iter() {
-                let p = part.get();
-                if let Part::DQuote(quoted) | Part::Locale(quoted) = p {
-                    let mut saw_part = false;
-                    for nested in quoted.iter() {
-                        saw_part = true;
-                        let nested = nested.get();
-                        if let Part::Param(param) = nested {
-                            if let Some(values) = self.quoted_values(s, param)? {
-                                for (index, value) in values.into_iter().enumerate() {
-                                    self.charge(value.len())?;
-                                    protected |= glob::has_meta(value.as_bytes(), s.extglob);
-                                    if index == 0 {
-                                        push(fields.last_mut().unwrap(), &value)?;
-                                    } else {
-                                        fields.push(value);
-                                    }
-                                    keep = true;
-                                }
-                                continue;
-                            }
-                        }
-                        let value = self.part(s, nested)?;
-                        self.charge(value.len())?;
-                        protected |= glob::has_meta(value.as_bytes(), s.extglob);
-                        push(fields.last_mut().unwrap(), &value)?;
-                        keep = true;
+            let v = self.part(s, p)?;
+            self.charge(v.len())?;
+            let split = matches!(p, Part::Param(_) | Part::Comsub(_));
+            let quoted = !split && !matches!(p, Part::Lit(_));
+            if !quoted && (v.contains("**") || v.starts_with('~')) {
+                return Err(UNSUPPORTED);
+            }
+            if glob::has_meta(v.as_bytes(), s.extglob) {
+                protected |= quoted;
+                glob |= !quoted;
+            }
+            if split {
+                let ifs = s.vars.get("IFS").map_or(" \t\n", String::as_str);
+                for (index, field) in split_shell_fields(&v, ifs).into_iter().enumerate() {
+                    self.charge(field.len())?;
+                    if index == 0 {
+                        push(fields.last_mut().unwrap(), &field)?;
+                    } else {
+                        fields.push(field);
                     }
-                    if !saw_part {
-                        keep = true;
+                    keep = true;
+                    if fields.len() > MAX_ARRAY_ELEMENTS { return Err(RESOURCE); }
+                }
+            } else {
+                push(fields.last_mut().unwrap(), &v)?;
+                keep = true
+            }
+        }
+        if !keep {
+            fields.pop();
+        }
+        if glob && protected {
+            return Err(UNSUPPORTED);
+        }
+        for field in fields {
+            if glob && glob::has_meta(field.as_bytes(), s.extglob) {
+                self.tick()?;
+                let pattern = self.workspace_path(s, &field)?;
+                let hits = if s.extglob && glob::has_extglob(field.as_bytes()) {
+                    self.host.glob_extglob(&pattern)?
+                } else {
+                    self.host.glob(&pattern)?
+                };
+                if !hits.is_empty() {
+                    self.charge(hits.iter().map(String::len).sum())?;
+                    let prefix = if s.cwd.is_empty() { String::new() } else { format!("{}/", s.cwd) };
+                    for hit in hits {
+                        args.push(hit.strip_prefix(&prefix).unwrap_or(&hit).to_owned());
                     }
                     continue;
                 }
-                let v = self.part(s, p)?;
-                self.charge(v.len())?;
-                let split = matches!(p, Part::Param(_) | Part::Comsub(_));
-                let quoted = !split && !matches!(p, Part::Lit(_));
-                if !quoted
-                    && (v.contains("**")
-                        || v.contains(['{', '}']) && v.contains([',', '.'])
-                        || v.starts_with('~'))
-                {
-                    return Err(UNSUPPORTED);
-                }
-                if glob::has_meta(v.as_bytes(), s.extglob) {
-                    protected |= quoted;
-                    glob |= !quoted;
-                }
-                if split {
-                    let ifs = s.vars.get("IFS").map_or(" \t\n", String::as_str);
-                    for (index, field) in split_shell_fields(&v, ifs).into_iter().enumerate() {
-                        self.charge(field.len())?;
-                        if index == 0 {
-                            push(fields.last_mut().unwrap(), &field)?;
-                        } else {
-                            fields.push(field);
-                        }
-                        keep = true;
-                        if fields.len() > MAX_ARRAY_ELEMENTS { return Err(RESOURCE); }
-                    }
-                } else {
-                    push(fields.last_mut().unwrap(), &v)?;
-                    keep = true
-                }
             }
-            if !keep {
-                fields.pop();
-            }
-            if glob && protected {
-                return Err(UNSUPPORTED);
-            }
-            for field in fields {
-                if glob && glob::has_meta(field.as_bytes(), s.extglob) {
-                    self.tick()?;
-                    let pattern = self.workspace_path(s, &field)?;
-                    let hits = if s.extglob && glob::has_extglob(field.as_bytes()) {
-                        self.host.glob_extglob(&pattern)?
-                    } else {
-                        self.host.glob(&pattern)?
-                    };
-                    if !hits.is_empty() {
-                        self.charge(hits.iter().map(String::len).sum())?;
-                        let prefix = if s.cwd.is_empty() { String::new() } else { format!("{}/", s.cwd) };
-                        for hit in hits {
-                            args.push(hit.strip_prefix(&prefix).unwrap_or(&hit).to_owned());
-                        }
-                        continue;
-                    }
-                }
-                args.push(field);
-            }
-            if args.len() > 1024 {
-                return Err(RESOURCE);
-            }
+            args.push(field);
+        }
+        if args.len() > 1024 {
+            return Err(RESOURCE);
         }
         Ok(args)
     }
@@ -2669,6 +2687,7 @@ impl Run<'_> {
                             let name = match flag {
                                 'e' => "errexit",
                                 'u' => "nounset",
+                                'B' => "braceexpand",
                                 _ => return Err(UNSUPPORTED),
                             };
                             changes.push((name, enabled));
@@ -2680,6 +2699,7 @@ impl Run<'_> {
                     match name {
                         "errexit" => s.errexit = enabled,
                         "nounset" => s.nounset = enabled,
+                        "braceexpand" => s.braceexpand = enabled,
                         "pipefail" => s.pipefail = enabled,
                         _ => return Err(UNSUPPORTED),
                     }
