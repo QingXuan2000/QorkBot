@@ -7,6 +7,7 @@ pub mod bash {
 
 mod glob;
 mod getopts;
+mod mapfile;
 mod omp_pattern;
 mod printf_float;
 use bash::syntax::*;
@@ -1981,6 +1982,20 @@ impl Run<'_> {
                         s.arrays.insert(name.to_owned(), Vec::new());
                     }
                 }
+                0
+            }
+            "mapfile" | "readarray" => {
+                let options = mapfile::parse(&a)?;
+                let lines = mapfile::read(stdin, &mut s.stdin_offset, &options)?;
+                self.charge(lines.iter().map(|(_, line)| line.len()).sum())?;
+                let mut array = if options.clear { Vec::new() }
+                    else { s.arrays.remove(&options.name).unwrap_or_default() };
+                for (index, value) in lines {
+                    array.resize(array.len().max(index + 1), None);
+                    array[index] = Some(value);
+                }
+                s.vars.remove(&options.name);
+                s.arrays.insert(options.name, array);
                 0
             }
             "read" => {

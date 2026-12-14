@@ -105,6 +105,13 @@ fn compare_gnu_bash() {
         r#"set -- -z -a; while getopts ":a:" option; do printf "<%s:%s:%s>\n" "$option" "$OPTARG" "$OPTIND"; done; printf "end:%s:%s:%s\n" "$?" "$OPTIND" "${OPTARG-unset}""#,
         r#"set -- one -x value tail; while getopts ":x:" option -x value tail; do printf "<%s:%s:%s>\n" "$option" "$OPTARG" "$OPTIND"; done"#,
         r#"set -- -a -b; getopts ab option; getopts ab option; OPTIND=1; getopts ab option; printf "%s:%s\n" "$option" "$OPTIND""#,
+        r#"mapfile -t rows <<< $'one\ntwo'; printf '<%s>\n' "${rows[@]}""#,
+        r#"mapfile rows <<< $'one\ntwo'; printf '<%s>' "${rows[@]}""#,
+        r#"rows=(zero tail); mapfile -n 1 -t -O 1 rows <<< $'one\ntwo'; printf '<%s>\n' "${rows[@]}""#,
+        r#"mapfile -s 1 -t rows <<< $'skip\nfirst\nsecond'; printf '<%s>\n' "${rows[@]}""#,
+        r#"mapfile -d : -t rows <<< 'one:two'; printf '<%s>\n' "${rows[@]}""#,
+        r#"readarray -t <<< $'one\ntwo'; printf '<%s>\n' "${MAPFILE[@]}""#,
+        r#"mapfile -n 1 -t rows <<< $'one\ntwo'; read -r next; printf '%s:%s:%s\n' "${rows[0]}" "$next" "$?""#,
         r#"read value <<< 'one two'; printf '<%s>\n' "$value""#,
         r#"read -r <<< 'one two'; printf '<%s>\n' "$REPLY""#,
         r#"read -- <<< 'one two'; printf '<%s>\n' "$REPLY""#,
@@ -228,6 +235,8 @@ fn closed_and_bounded() {
         ("printf '%65537s' x", "bash_resource_limit"),
         ("printf '%.65537s' x", "bash_resource_limit"),
         ("read -x value", "bash_unsupported_syntax"),
+        ("mapfile -C callback rows", "bash_unsupported_syntax"),
+        ("readarray -t bad-name", "bash_unsupported_syntax"),
     ] {
         assert_eq!(execute(script, &NoIo), Err(err), "{script}");
     }
