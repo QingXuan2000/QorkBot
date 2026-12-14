@@ -1257,6 +1257,31 @@ impl Run<'_> {
                             _ => Err(UNSUPPORTED),
                         }
                     }
+                    ParamOp::Case { mode, all, pat } => {
+                        if x.index().is_some() || pat.is_some() { return Err(UNSUPPORTED); }
+                        let value = val.unwrap_or_default();
+                        let mut chars = value.chars();
+                        let Some(first) = chars.next() else { return Ok(value) };
+                        let convert = |character: char| -> String {
+                            match mode {
+                                CaseMode::Upper => character.to_uppercase().collect(),
+                                CaseMode::Lower => character.to_lowercase().collect(),
+                                CaseMode::Toggle => {
+                                    let original = character.to_string();
+                                    let upper: String = character.to_uppercase().collect();
+                                    let lower: String = character.to_lowercase().collect();
+                                    if upper == lower { original }
+                                    else if upper == original { lower }
+                                    else { upper }
+                                }
+                            }
+                        };
+                        if all {
+                            Ok(std::iter::once(convert(first)).chain(chars.map(convert)).collect())
+                        } else {
+                            Ok(convert(first) + chars.as_str())
+                        }
+                    }
                     ParamOp::Default { colon, word } => match val {
                         Some(v) if !colon || !v.is_empty() => Ok(v),
                         _ => self.scalar(s, word),
