@@ -136,6 +136,7 @@ struct State {
     nullglob: bool,
     failglob: bool,
     dotglob: bool,
+    globstar: bool,
     noglob: bool,
     braceexpand: bool,
     pipefail: bool,
@@ -1602,7 +1603,7 @@ impl Run<'_> {
             self.charge(v.len())?;
             let split = matches!(p, Part::Param(_) | Part::Comsub(_));
             let quoted = !split && !matches!(p, Part::Lit(_));
-            if !quoted && (v.contains("**") || v.starts_with('~')) {
+            if !quoted && v.starts_with('~') {
                 return Err(UNSUPPORTED);
             }
             if glob::has_meta(v.as_bytes(), s.extglob) {
@@ -1635,7 +1636,14 @@ impl Run<'_> {
         for field in fields {
             if glob && !s.noglob && glob::has_meta(field.as_bytes(), s.extglob) {
                 self.tick()?;
-                let pattern = self.workspace_path(s, &field)?;
+                let mut pattern = self.workspace_path(s, &field)?;
+                if !s.globstar {
+                    pattern = pattern
+                        .split('/')
+                        .map(|segment| if segment == "**" { "*" } else { segment })
+                        .collect::<Vec<_>>()
+                        .join("/");
+                }
                 let hits = match (s.extglob && glob::has_extglob(field.as_bytes()), s.dotglob) {
                     (true, true) => self.host.glob_extglob_dotglob(&pattern)?,
                     (true, false) => self.host.glob_extglob(&pattern)?,
@@ -2792,6 +2800,7 @@ impl Run<'_> {
                         "nullglob" => &mut s.nullglob,
                         "failglob" => &mut s.failglob,
                         "dotglob" => &mut s.dotglob,
+                        "globstar" => &mut s.globstar,
                         _ => return Err(UNSUPPORTED),
                     };
                     match mode {

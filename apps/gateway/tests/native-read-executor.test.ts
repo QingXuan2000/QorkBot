@@ -221,6 +221,22 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(workerPool!.activeCount).toBe(0);
   }, 30000);
 
+  integration('applies shopt globstar through the Native Sandbox glob host', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      "printf 'default:<%s>\\n' **/*.txt; shopt -s globstar; printf 'recursive:<%s>\\n' **/*.txt; shopt -u globstar; printf 'reset:<%s>\\n' **/*.txt",
+      'process');
+    mkdirSync(join(workspace!, 'nested', 'deep'), { recursive: true });
+    writeFileSync(join(workspace!, 'nested', 'one.txt'), 'one', { mode: 0o400 });
+    writeFileSync(join(workspace!, 'nested', 'deep', 'two.txt'), 'two', { mode: 0o400 });
+    const result = await executor.execute({ toolCallId });
+    expect(result).toMatchObject({
+      stdout: 'default:<nested/one.txt>\nrecursive:<hello.txt>\nrecursive:<nested/deep/two.txt>\nrecursive:<nested/one.txt>\nreset:<nested/one.txt>\n',
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
   integration('unsets functions separately from variables in the Native Bash engine', async () => {
     const { executor, toolCallId } = await bashFixture(
       'f(){ echo function; }; f=shadow; unset -v f; f; echo variable:${f-unset}; unset -f f; f; echo status:$?', 'process');
