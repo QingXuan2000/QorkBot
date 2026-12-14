@@ -40,7 +40,11 @@ impl Host for Files {
 struct SourceFile(&'static str);
 impl Host for SourceFile {
     fn read(&self, path: &str) -> Result<String, &'static str> {
-        (path == "init.sh").then(|| self.0.to_owned()).ok_or("read_denied")
+        match path {
+            "init.sh" => Ok(self.0.to_owned()),
+            "scripts/path-init.sh" => Ok("PATH_SOURCE=loaded\n".to_owned()),
+            _ => Err("read_denied"),
+        }
     }
     fn glob(&self, _: &str) -> Result<Vec<String>, &'static str> {
         Err("glob_denied")
@@ -49,6 +53,7 @@ impl Host for SourceFile {
         std::collections::BTreeMap::from([
             ("PWD".into(), "/workspace/bot".into()),
             ("HOME".into(), "/workspace/bot".into()),
+            ("PATH".into(), "/workspace/bot/scripts:/usr/bin:/bin".into()),
         ])
     }
 }
@@ -67,6 +72,18 @@ fn source_runs_in_current_shell_and_keeps_functions() {
         )
         .unwrap(),
         ("source:sourced\n7:caller\n".into(), 0),
+    );
+}
+
+#[test]
+fn source_searches_workspace_path_when_sourcepath_is_enabled() {
+    let host = SourceFile("");
+    assert_eq!(
+        execute(
+            "shopt -q sourcepath; echo default:$?; source path-init.sh; echo value:$PATH_SOURCE; shopt -u sourcepath; source path-init.sh; echo disabled:$?; shopt -s sourcepath; source path-init.sh; echo enabled:$?:$PATH_SOURCE",
+            &host,
+        ).unwrap(),
+        ("default:0\nvalue:loaded\ndisabled:1\nenabled:0:loaded\n".into(), 0),
     );
 }
 

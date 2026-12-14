@@ -149,6 +149,7 @@ struct State {
     loop_depth: usize,
     loop_control: Option<LoopControl>,
     stdin_offset: usize,
+    sourcepath: bool,
     extglob: bool,
     nullglob: bool,
     failglob: bool,
@@ -589,7 +590,7 @@ pub fn execute(source: &str, host: &dyn Host) -> Result<(String, u8)> {
         substitution_status: None,
         errexit_suppression: 0,
     };
-    let mut state = State { braceexpand: true, ..State::default() };
+    let mut state = State { braceexpand: true, sourcepath: true, ..State::default() };
     let mut environment_bytes = 0usize;
     for (name, value) in environment {
         let bytes = name.as_bytes();
@@ -1983,7 +1984,27 @@ impl Run<'_> {
                 if s.source_depth >= 24 {
                     return Err(RESOURCE);
                 }
-                let resolved = match self.workspace_path(s, path) {
+                let mut seen = BTreeSet::new();
+                let mut sourced = None;
+                if !path.contains('/') && s.sourcepath {
+                    for directory in s.vars.get("PATH").map_or("", String::as_str).split(':') {
+                        self.tick()?;
+                        let candidate = if directory.is_empty() || directory == "." {
+                            path.to_owned()
+                        } else {
+                            format!("{directory}/{path}")
+                        };
+                        if let Ok(candidate) = self.workspace_path(s, &candidate) {
+                            if seen.insert(candidate.clone()) {
+                                if let Ok(script) = self.host.read(&candidate) {
+                                    sourced = Some((candidate, script));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                let current = match self.workspace_path(s, path) {
                     Ok(path) => path,
                     Err(_) => {
                         self.host.diagnostic(&format!("{name}: {path}: path denied\n"))?;
@@ -1991,14 +2012,16 @@ impl Run<'_> {
                         return Ok(());
                     }
                 };
-                self.tick()?;
-                let script = match self.host.read(&resolved) {
-                    Ok(script) => script,
-                    Err(_) => {
-                        self.host.diagnostic(&format!("{name}: {path}: cannot open\n"))?;
-                        s.status = 1;
-                        return Ok(());
+                if seen.insert(current.clone()) {
+                    self.tick()?;
+                    if let Ok(script) = self.host.read(&current) {
+                        sourced = Some((current, script));
                     }
+                }
+                let Some((_resolved, script)) = sourced else {
+                    self.host.diagnostic(&format!("{name}: {path}: cannot open\n"))?;
+                    s.status = 1;
+                    return Ok(());
                 };
                 if script.len() > 64 * 1024 || script.contains('\0') {
                     self.host.diagnostic(&format!("{name}: {path}: invalid or oversized script\n"))?;
@@ -2893,6 +2916,7 @@ impl Run<'_> {
                 for option in options {
                     let state = match *option {
                         "extglob" => &mut s.extglob,
+                        "sourcepath" => &mut s.sourcepath,
                         "nullglob" => &mut s.nullglob,
                         "failglob" => &mut s.failglob,
                         "dotglob" => &mut s.dotglob,
