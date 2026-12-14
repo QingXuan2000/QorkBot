@@ -1,5 +1,5 @@
 extern crate alloc;
-mod arithmetic;
+mod arithmetic_omp;
 mod brace;
 #[allow(dead_code, unused_imports)]
 pub mod bash {
@@ -814,9 +814,9 @@ impl Run<'_> {
             if matches!(subscript, "@" | "*") {
                 return Ok(array.iter().any(Option::is_some));
             }
-            let index = arithmetic::evaluate_with_options(subscript, &mut state.vars, state.nounset)?;
+            let index = arithmetic_omp::evaluate_with_options(subscript, &mut state.vars, &mut state.arrays, state.nounset)?;
             let Ok(index) = usize::try_from(index) else { return Ok(false) };
-            return Ok(array.get(index).is_some_and(Option::is_some));
+            return Ok(state.arrays.get(name).and_then(|array| array.get(index)).is_some_and(Option::is_some));
         }
         if !Self::is_valid_variable_name(target) {
             return Err(UNSUPPORTED);
@@ -1079,17 +1079,17 @@ impl Run<'_> {
                 if !matched_any { s.status = 0; }
             }
             CommandKind::Arith(expression) => {
-                let value = arithmetic::evaluate_with_options(text(expression.src())?, &mut s.vars, s.nounset)?;
+                let value = arithmetic_omp::evaluate_with_options(text(expression.src())?, &mut s.vars, &mut s.arrays, s.nounset)?;
                 s.status = u8::from(value == 0);
             }
             CommandKind::ArithFor(expression) => {
                 let init = text(expression.init().src())?;
-                if !init.trim().is_empty() { arithmetic::evaluate_with_options(init, &mut s.vars, s.nounset)?; }
+                if !init.trim().is_empty() { arithmetic_omp::evaluate_with_options(init, &mut s.vars, &mut s.arrays, s.nounset)?; }
                 s.loop_depth += 1;
                 loop {
                     self.tick()?;
                     let condition = text(expression.cond().src())?;
-                    if !condition.trim().is_empty() && arithmetic::evaluate_with_options(condition, &mut s.vars, s.nounset)? == 0 {
+                    if !condition.trim().is_empty() && arithmetic_omp::evaluate_with_options(condition, &mut s.vars, &mut s.arrays, s.nounset)? == 0 {
                         s.status = 0;
                         break;
                     }
@@ -1100,7 +1100,7 @@ impl Run<'_> {
                         Some(LoopAction::Continue) | None => {}
                     }
                     let step = text(expression.step().src())?;
-                    if !step.trim().is_empty() { arithmetic::evaluate_with_options(step, &mut s.vars, s.nounset)?; }
+                    if !step.trim().is_empty() { arithmetic_omp::evaluate_with_options(step, &mut s.vars, &mut s.arrays, s.nounset)?; }
                 }
                 s.loop_depth -= 1;
             }
@@ -1280,7 +1280,7 @@ impl Run<'_> {
 
     fn array_index<'a>(&mut self, s: &mut State, w: Word<'a>) -> Result<usize> {
         let expression = self.scalar(s, w)?;
-        let index = arithmetic::evaluate_with_options(&expression, &mut s.vars, s.nounset)?;
+        let index = arithmetic_omp::evaluate_with_options(&expression, &mut s.vars, &mut s.arrays, s.nounset)?;
         let index = usize::try_from(index).map_err(|_| UNSUPPORTED)?;
         if index >= MAX_ARRAY_ELEMENTS { return Err(RESOURCE); }
         Ok(index)
@@ -1458,7 +1458,7 @@ impl Run<'_> {
         self.tick()?;
         match p {
             Part::AnsiC(raw) => Ok(text(&ansi_decode(raw))?.into()),
-            Part::Arith(expression) => Ok(arithmetic::evaluate_with_options(text(expression.src())?, &mut s.vars, s.nounset)?.to_string()),
+            Part::Arith(expression) => Ok(arithmetic_omp::evaluate_with_options(text(expression.src())?, &mut s.vars, &mut s.arrays, s.nounset)?.to_string()),
             Part::Lit(b) | Part::Escaped(b) | Part::SQuote(b) => Ok(text(b)?.into()),
             Part::DQuote(parts) => {
                 let mut v = String::new();
@@ -1689,13 +1689,13 @@ impl Run<'_> {
                     ParamOp::Substr { offset, len } => {
                         if x.index().is_some() { return Err(UNSUPPORTED); }
                         let subject = val.unwrap_or_default();
-                        let offset = arithmetic::evaluate_with_options(text(offset.src())?, &mut s.vars, s.nounset)?;
+                        let offset = arithmetic_omp::evaluate_with_options(text(offset.src())?, &mut s.vars, &mut s.arrays, s.nounset)?;
                         let characters: Vec<char> = subject.chars().collect();
                         let start = if offset < 0 {
                             characters.len().saturating_sub(usize::try_from(offset.unsigned_abs()).unwrap_or(usize::MAX))
                         } else { usize::try_from(offset).map_err(|_| RESOURCE)?.min(characters.len()) };
                         let end = if let Some(length) = len {
-                            let length = arithmetic::evaluate_with_options(text(length.src())?, &mut s.vars, s.nounset)?;
+                            let length = arithmetic_omp::evaluate_with_options(text(length.src())?, &mut s.vars, &mut s.arrays, s.nounset)?;
                             if length < 0 { return Err(UNSUPPORTED); }
                             start.saturating_add(usize::try_from(length).map_err(|_| RESOURCE)?).min(characters.len())
                         } else { characters.len() };
@@ -2088,7 +2088,7 @@ impl Run<'_> {
                     for expression in expressions {
                         self.tick()?;
                         self.charge(expression.len())?;
-                        match arithmetic::evaluate_with_options(expression, &mut s.vars, s.nounset) {
+                        match arithmetic_omp::evaluate_with_options(expression, &mut s.vars, &mut s.arrays, s.nounset) {
                             Ok(value) => last = value,
                             Err(error) => {
                                 self.host.diagnostic(&format!("let: {expression}: {error}\n"))?;

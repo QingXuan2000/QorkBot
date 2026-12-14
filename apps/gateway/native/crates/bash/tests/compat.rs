@@ -601,6 +601,25 @@ fn compare_gnu_bash() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn compare_gnu_arithmetic_operators_and_indexed_arrays() {
+    use std::process::Command;
+
+    let script = r#"x=2; y=$((x += 3, x ** 2)); printf 'power:%s:%s\n' "$x" "$y"; printf 'bits:%s logic:%s ternary:%s\n' "$((1 << 5 | 3))" "$((0 && 1/0 || 7))" "$((x > 3 ? x : -1))"; a=(4 7); ((a[1]++)); ((a[0] |= 8)); printf 'array:%s:%s\n' "${a[0]}" "${a[1]}""#;
+    let oracle = Command::new("/bin/bash")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args(["--noprofile", "--norc", "-c", script])
+        .output()
+        .unwrap();
+    assert!(oracle.stderr.is_empty(), "{}", String::from_utf8_lossy(&oracle.stderr));
+    assert_eq!(
+        execute(script, &NoIo),
+        Ok((String::from_utf8(oracle.stdout).unwrap(), oracle.status.code().unwrap() as u8)),
+    );
+}
+
 #[test]
 fn exposes_pipe_statuses_from_the_last_pipeline() {
     let script = r#"false | true; printf 'pipe:%s,%s scalar:%s len:%s\n' "${PIPESTATUS[@]}" "$PIPESTATUS" "${#PIPESTATUS[@]}"; set -o pipefail; false | true; printf 'pipefail:%s:%s,%s\n' "$?" "${PIPESTATUS[@]}"; true; printf 'single:%s:%s\n' "${PIPESTATUS[@]}" "$PIPESTATUS""#;
