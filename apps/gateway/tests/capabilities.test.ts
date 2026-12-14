@@ -1,7 +1,8 @@
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../src/config.js';
-import { applyReadOnlyCapabilityProbe, isConfiguredToolCapability, isReadOnlyCapabilityProbeVerified, resolveToolCapabilities } from '../src/modules/execution/capabilities.js';
+import { applyMutationCapabilityProbe, applyReadOnlyCapabilityProbe, isConfiguredToolCapability, isMutationCapabilityProbeVerified,
+  isReadOnlyCapabilityProbeVerified, resolveToolCapabilities } from '../src/modules/execution/capabilities.js';
 import { toolsPlugin } from '../src/plugins/tools.js';
 
 describe('Gateway tool capability resolver', () => {
@@ -21,6 +22,32 @@ describe('Gateway tool capability resolver', () => {
     expect(applyReadOnlyCapabilityProbe('sandboxed_read', false)).toBe('disabled');
     expect(applyReadOnlyCapabilityProbe('sandboxed_read', true)).toBe('sandboxed_read');
     expect(applyReadOnlyCapabilityProbe('mock', false)).toBe('mock');
+  });
+
+  it('requires a signed writable-workspace probe before publishing mutation tools', () => {
+    const checks = Object.fromEntries([
+      'systemdUserUnitActive', 'systemdControlGroupPopulated', 'bubblewrapPidNamespace',
+      'bubblewrapNetworkNamespace', 'bubblewrapUserNamespace', 'noNewPrivileges',
+      'memoryMaxApplied', 'tasksMaxApplied', 'openFileLimitApplied', 'runtimeMaxApplied',
+      'cpuQuotaApplied', 'temporaryFilesystemBounded', 'engineReadDispatch', 'engineSingleExecutionProcessExit',
+      'engineSystemdUnitClosed', 'systemdUnitAndCgroupClosed', 'probeCompletedWithinBound', 'mutationWorkspaceWritable',
+    ].map((name) => [name, true]));
+    expect(isMutationCapabilityProbeVerified({ checks })).toBe(true);
+    expect(isMutationCapabilityProbeVerified({ checks: { ...checks, mutationWorkspaceWritable: false } })).toBe(false);
+    const { mutationWorkspaceWritable: _missing, ...missingMutationProbe } = checks;
+    expect(isMutationCapabilityProbeVerified({ checks: missingMutationProbe })).toBe(false);
+    expect(applyMutationCapabilityProbe('sandboxed_mutation', false)).toBe('disabled');
+    expect(applyMutationCapabilityProbe('sandboxed_mutation', true)).toBe('sandboxed_mutation');
+
+    const configPath = fileURLToPath(new URL('../../../config.yaml', import.meta.url));
+    return loadConfig({ configPath }).then((config) => {
+      const mutation = resolveToolCapabilities({ ...config, tools: { mode: 'sandboxed_mutation' } });
+      expect(mutation.executionProfile).toBe('sandboxed_mutation');
+      expect(mutation.tools.map((tool) => tool.name)).toEqual(['read', 'stat', 'list', 'glob', 'grep', 'bash', 'write', 'edit']);
+      expect(isConfiguredToolCapability({ ...config, tools: { mode: 'sandboxed_mutation' } }, 'write')).toBe(true);
+      expect(isConfiguredToolCapability({ ...config, tools: { mode: 'sandboxed_mutation' } }, 'edit')).toBe(true);
+      expect(isConfiguredToolCapability({ ...config, tools: { mode: 'sandboxed_read' } }, 'write')).toBe(false);
+    });
   });
 
   it('keeps Mock mode closed to native tools and publishes the configured read-only tools', async () => {
