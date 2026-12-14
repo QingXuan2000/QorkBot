@@ -129,6 +129,14 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(result).toMatchObject({ stdout: 'fallback:\n\n', stderr: '', exitCode: 0 });
   }, 30000);
 
+  integration('enforces errexit while honoring conditional and pipeline exceptions', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      'set -e; false || echo recovered; if false; then echo no; fi; echo after-if; false | true; echo pipeline-safe; set -o pipefail; false | true; echo unreachable', 'process');
+    const result = await executor.execute({ toolCallId });
+    if (result.toolName !== 'bash') throw new Error('Expected Bash execution result');
+    expect(result).toMatchObject({ stdout: 'recovered\nafter-if\npipeline-safe\n', stderr: '', exitCode: 1 });
+  }, 30000);
+
   integration('limits overlay output without returning partial results', async () => {
     const {executor,toolCallId} = await bashFixture('yes long', 'process');
     await expect(executor.execute({toolCallId})).rejects.toThrow('bash_output_limit');

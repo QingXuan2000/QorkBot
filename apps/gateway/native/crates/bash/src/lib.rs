@@ -96,6 +96,7 @@ struct State<'a> {
     extglob: bool,
     pipefail: bool,
     nounset: bool,
+    errexit: bool,
     getopts: getopts::Cursor,
 }
 struct Run<'h> {
@@ -104,6 +105,7 @@ struct Run<'h> {
     bytes: usize,
     depth: usize,
     substitution_status: Option<u8>,
+    errexit_suppression: usize,
 }
 
 fn text(b: &[u8]) -> Result<&str> {
@@ -478,6 +480,7 @@ pub fn execute(source: &str, host: &dyn Host) -> Result<(String, u8)> {
         bytes: 2 * 1024 * 1024,
         depth: 0,
         substitution_status: None,
+        errexit_suppression: 0,
     };
     let mut state = State::default();
     let environment = host.environment();
@@ -653,13 +656,14 @@ impl Run<'_> {
                 return Err(UNSUPPORTED);
             }
             let chain = item.and_or();
-            self.pipe(s, chain.first(), input, out)?;
-            for (op, p) in chain.rest() {
+            let mut rest = chain.rest();
+            self.pipe(s, chain.first(), input, out, rest.len() > 0)?;
+            while let Some((op, p)) = rest.next() {
                 if s.exit || s.returning || s.loop_control.is_some() {
                     break;
                 }
                 if (op == AndOrOp::And) == (s.status == 0) {
-                    self.pipe(s, p, input, out)?
+                    self.pipe(s, p, input, out, rest.len() > 0)?
                 }
             }
             if s.exit || s.returning || s.loop_control.is_some() {
@@ -668,12 +672,27 @@ impl Run<'_> {
         }
         Ok(())
     }
+
+    fn list_suppressing_errexit<'a>(
+        &mut self,
+        s: &mut State<'a>,
+        list: List<'a>,
+        input: &str,
+        out: &mut String,
+    ) -> Result<()> {
+        self.errexit_suppression += 1;
+        let result = self.list(s, list, input, out);
+        self.errexit_suppression -= 1;
+        result
+    }
+
     fn pipe<'a>(
         &mut self,
         s: &mut State<'a>,
         p: Pipeline<'a>,
         input: &str,
         out: &mut String,
+        errexit_exempt: bool,
     ) -> Result<()> {
         if p.time().is_some() {
             return Err(UNSUPPORTED);
@@ -682,17 +701,22 @@ impl Run<'_> {
         let mut buf = input.to_owned();
         let mut code = 0;
         let mut stage_codes = Vec::new();
-        for c in p.stages().iter() {
+        for (index, c) in p.stages().iter().enumerate() {
             let mut next = String::new();
+            let suppress_stage_errexit = errexit_exempt || p.bang() || index + 1 < p.stages().len();
+            if suppress_stage_errexit { self.errexit_suppression += 1; }
+            let stage_result;
             if multi {
                 let mut child = s.clone();
                 child.stdin_offset = 0;
-                self.cmd(&mut child, c, &buf, &mut next)?;
+                stage_result = self.cmd(&mut child, c, &buf, &mut next);
                 code = child.status;
             } else {
-                self.cmd(s, c, &buf, &mut next)?;
+                stage_result = self.cmd(s, c, &buf, &mut next);
                 code = s.status;
             }
+            if suppress_stage_errexit { self.errexit_suppression -= 1; }
+            stage_result?;
             stage_codes.push(code);
             buf = next;
         }
@@ -700,6 +724,9 @@ impl Run<'_> {
             code = stage_codes.iter().rev().copied().find(|status| *status != 0).unwrap_or(code);
         }
         s.status = if p.bang() { u8::from(code == 0) } else { code };
+        if s.errexit && s.status != 0 && !errexit_exempt && !p.bang() && self.errexit_suppression == 0 {
+            s.exit = true;
+        }
         push(out, &buf)
     }
     fn cmd<'a>(
@@ -818,7 +845,7 @@ impl Run<'_> {
             CommandKind::If(x) => {
                 let mut body = x.else_body();
                 for arm in x.arms() {
-                    self.list(s, arm.cond, stdin, out)?;
+                    self.list_suppressing_errexit(s, arm.cond, stdin, out)?;
                     if s.exit || s.returning || s.loop_control.is_some() {
                         break;
                     }
@@ -864,7 +891,7 @@ impl Run<'_> {
                 s.loop_depth += 1;
                 loop {
                     self.tick()?;
-                    self.list(s, x.cond(), stdin, out)?;
+                    self.list_suppressing_errexit(s, x.cond(), stdin, out)?;
                     if s.exit || s.returning {
                         break;
                     }
@@ -1973,6 +2000,8 @@ impl Run<'_> {
                     ["+o", "pipefail"] => { s.pipefail = false; 0 }
                     ["-u"] | ["-o", "nounset"] => { s.nounset = true; 0 }
                     ["+u"] | ["+o", "nounset"] => { s.nounset = false; 0 }
+                    ["-e"] | ["-o", "errexit"] => { s.errexit = true; 0 }
+                    ["+e"] | ["+o", "errexit"] => { s.errexit = false; 0 }
                     _ => return Err(UNSUPPORTED),
                 }
             }
