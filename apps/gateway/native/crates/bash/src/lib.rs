@@ -839,6 +839,45 @@ impl Run<'_> {
         Ok(())
     }
 
+    fn eval_source(
+        &mut self,
+        s: &mut State,
+        source: &str,
+        input: &str,
+        out: &mut String,
+    ) -> Result<()> {
+        if s.eval_depth >= 24 || source.len() > 64 * 1024 || source.contains('\0') {
+            return Err(RESOURCE);
+        }
+        self.charge(source.len())?;
+        let program = parse_all(source.as_bytes(), Features::EXTGLOB)
+            .map_err(|_| "bash_parse_error")?;
+        s.eval_depth += 1;
+        let caller_line = s.current_line;
+        let previous_line_source = std::mem::take(&mut s.line_source);
+        let previous_line_base = s.line_base;
+        let previous_current_line = s.current_line;
+        let result = (|| {
+            for unit in &program.commands {
+                set_line_context(
+                    s,
+                    unit.span.slice(source.as_bytes()),
+                    caller_line.saturating_sub(1).saturating_add(unit.line),
+                );
+                self.list(s, unit.list(), input, out)?;
+                if s.exit || s.returning || s.loop_control.is_some() {
+                    break;
+                }
+            }
+            Ok(())
+        })();
+        s.eval_depth -= 1;
+        s.line_source = previous_line_source;
+        s.line_base = previous_line_base;
+        s.current_line = previous_current_line;
+        result
+    }
+
     fn list_suppressing_errexit<'a>(
         &mut self,
         s: &mut State,
@@ -3162,16 +3201,80 @@ impl Run<'_> {
             }
             "mapfile" | "readarray" => {
                 let options = mapfile::parse(&a)?;
-                let lines = mapfile::read(stdin, &mut s.stdin_offset, &options)?;
-                self.charge(lines.iter().map(|(_, line)| line.len()).sum())?;
-                let mut array = if options.clear { Vec::new() }
-                    else { s.arrays.remove(&options.name).unwrap_or_default() };
-                for (index, value) in lines {
-                    array.resize(array.len().max(index + 1), None);
-                    array[index] = Some(value);
+                let mut array = if options.clear {
+                    Vec::new()
+                } else {
+                    s.arrays.remove(&options.name).unwrap_or_default()
+                };
+                if options.callback.is_some() {
+                    s.vars.remove(&options.name);
+                    s.arrays.insert(options.name.clone(), array);
+                    mapfile::skip(stdin, &mut s.stdin_offset, &options)?;
+                    let max_lines = options
+                        .count
+                        .unwrap_or(MAX_ARRAY_ELEMENTS.saturating_sub(options.origin));
+                    let mut line_number = 0usize;
+                    while line_number < max_lines {
+                        let to_callback = options.quantum - line_number % options.quantum;
+                        let want = to_callback.min(max_lines - line_number);
+                        let (lines, eof) = mapfile::read_batch(
+                            stdin,
+                            &mut s.stdin_offset,
+                            &options,
+                            line_number,
+                            want,
+                        )?;
+                        self.charge(lines.iter().map(|(_, line)| line.len()).sum())?;
+                        if lines.is_empty() {
+                            break;
+                        }
+                        let read_count = lines.len();
+                        for (index, value) in lines {
+                            line_number += 1;
+                            if line_number % options.quantum == 0 {
+                                let script = format!(
+                                    "{} {} {}\n",
+                                    options.callback.as_deref().unwrap_or_default(),
+                                    index,
+                                    quote_for_printf(&value, true),
+                                );
+                                self.eval_source(s, &script, stdin, out)?;
+                                if s.exit {
+                                    break;
+                                }
+                            }
+                            array = s.arrays.remove(&options.name).unwrap_or_default();
+                            array.resize(array.len().max(index + 1), None);
+                            array[index] = Some(value);
+                            s.vars.remove(&options.name);
+                            s.arrays.insert(options.name.clone(), array);
+                        }
+                        if s.exit || eof || read_count < want {
+                            break;
+                        }
+                    }
+                    if options.count.is_none() && line_number == max_lines {
+                        let (extra, _) = mapfile::read_batch(
+                            stdin,
+                            &mut s.stdin_offset,
+                            &options,
+                            line_number,
+                            1,
+                        )?;
+                        if !extra.is_empty() {
+                            return Err(RESOURCE);
+                        }
+                    }
+                } else {
+                    let lines = mapfile::read(stdin, &mut s.stdin_offset, &options)?;
+                    self.charge(lines.iter().map(|(_, line)| line.len()).sum())?;
+                    for (index, value) in lines {
+                        array.resize(array.len().max(index + 1), None);
+                        array[index] = Some(value);
+                    }
+                    s.vars.remove(&options.name);
+                    s.arrays.insert(options.name, array);
                 }
-                s.vars.remove(&options.name);
-                s.arrays.insert(options.name, array);
                 0
             }
             "read" => {

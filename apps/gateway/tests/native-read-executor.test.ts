@@ -276,6 +276,19 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(workerPool!.activeCount).toBe(0);
   }, 30000);
 
+  integration('runs mapfile callbacks in the current Native Sandbox Bash invocation', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      "callback(){ if [ \"$1\" = 0 ]; then read -r next; fi; printf 'cb:%s:%s:%s\\n' \"$1\" \"$2\" \"$next\"; }; mapfile -C callback -c1 -t rows <<< $'one\\ntwo\\nthree'; printf 'rows:<%s>\\n' \"${rows[@]}\"",
+      'process');
+    const result = await executor.execute({ toolCallId });
+    expect(result).toMatchObject({
+      stdout: 'cb:0:one:two\ncb:1:three:two\nrows:<one>\nrows:<three>\n',
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
   integration('aborts Native Bash expansion when failglob finds no workspace match', async () => {
     const { executor, toolCallId } = await bashFixture(
       'shopt -s failglob; echo __qorkbot_missing_glob_7f64d9*; echo unreachable',

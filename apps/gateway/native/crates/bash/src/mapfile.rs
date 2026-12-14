@@ -1,5 +1,5 @@
 // Adapted from OMP crates/shell/src/bash/vm/builtins/mapfile.rs.
-// This module keeps the line selection and array-origin semantics, without OMP's VM/FD callbacks.
+// This module adapts OMP's line selection, array-origin, and callback cadence to invocation-local state.
 use crate::{MAX_ARRAY_ELEMENTS, RESOURCE, Result, UNSUPPORTED};
 
 #[derive(Debug)]
@@ -11,6 +11,8 @@ pub struct Options {
     pub skip: usize,
     pub clear: bool,
     pub chop: bool,
+    pub callback: Option<String>,
+    pub quantum: usize,
 }
 
 pub fn parse(args: &[&str]) -> Result<Options> {
@@ -20,6 +22,8 @@ pub fn parse(args: &[&str]) -> Result<Options> {
     let mut skip = 0usize;
     let mut clear = true;
     let mut chop = false;
+    let mut callback = None;
+    let mut quantum = 5000usize;
     let mut index = 0usize;
     while let Some(argument) = args.get(index) {
         if *argument == "--" {
@@ -35,10 +39,10 @@ pub fn parse(args: &[&str]) -> Result<Options> {
         }
         let mut chars = flags.char_indices().peekable();
         while let Some((at, flag)) = chars.next() {
-            let needs_value = matches!(flag, 'd' | 'n' | 'O' | 's');
+            let needs_value = matches!(flag, 'd' | 'n' | 'O' | 's' | 'C' | 'c');
             match flag {
                 't' => chop = true,
-                'd' | 'n' | 'O' | 's' => {
+                'd' | 'n' | 'O' | 's' | 'C' | 'c' => {
                     let inline = flags
                         .get(at + flag.len_utf8()..)
                         .filter(|value| !value.is_empty());
@@ -60,6 +64,13 @@ pub fn parse(args: &[&str]) -> Result<Options> {
                                 clear = false;
                             }
                             's' => skip = parse_count(value)?,
+                            'C' => {
+                                if value.is_empty() { return Err(UNSUPPORTED); }
+                                callback = Some(value.to_owned());
+                            }
+                            'c' => {
+                                quantum = parse_quantum(value)?;
+                            }
                             _ => unreachable!(),
                         }
                     }
@@ -67,7 +78,7 @@ pub fn parse(args: &[&str]) -> Result<Options> {
                         break;
                     }
                 }
-                'C' | 'c' | 'u' => return Err(UNSUPPORTED),
+                'u' => return Err(UNSUPPORTED),
                 _ => return Err(UNSUPPORTED),
             }
         }
@@ -91,6 +102,8 @@ pub fn parse(args: &[&str]) -> Result<Options> {
         skip,
         clear,
         chop,
+        callback,
+        quantum,
     })
 }
 
@@ -102,6 +115,14 @@ fn parse_count(value: &str) -> Result<usize> {
     Ok(parsed)
 }
 
+fn parse_quantum(value: &str) -> Result<usize> {
+    let parsed = value.parse::<u32>().map_err(|_| UNSUPPORTED)?;
+    if parsed == 0 {
+        return Err(UNSUPPORTED);
+    }
+    usize::try_from(parsed).map_err(|_| RESOURCE)
+}
+
 fn valid_identifier(value: &str) -> bool {
     let bytes = value.as_bytes();
     !bytes.is_empty()
@@ -111,7 +132,7 @@ fn valid_identifier(value: &str) -> bool {
             .all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric())
 }
 
-pub fn read(input: &str, offset: &mut usize, options: &Options) -> Result<Vec<(usize, String)>> {
+pub fn skip(input: &str, offset: &mut usize, options: &Options) -> Result<()> {
     if *offset > input.len() || !input.is_char_boundary(*offset) {
         return Err(UNSUPPORTED);
     }
@@ -127,8 +148,21 @@ pub fn read(input: &str, offset: &mut usize, options: &Options) -> Result<Vec<(u
             break;
         }
     }
+    Ok(())
+}
+
+pub fn read_batch(
+    input: &str,
+    offset: &mut usize,
+    options: &Options,
+    first_line: usize,
+    limit: usize,
+) -> Result<(Vec<(usize, String)>, bool)> {
+    if *offset > input.len() || !input.is_char_boundary(*offset) {
+        return Err(UNSUPPORTED);
+    }
     let mut lines = Vec::new();
-    while options.count.is_none_or(|limit| lines.len() < limit) {
+    while lines.len() < limit {
         let rest = &input[*offset..];
         if rest.is_empty() {
             break;
@@ -145,7 +179,11 @@ pub fn read(input: &str, offset: &mut usize, options: &Options) -> Result<Vec<(u
         if let Some(nul) = line.find('\0') {
             line = &line[..nul];
         }
-        let array_index = options.origin.checked_add(lines.len()).ok_or(RESOURCE)?;
+        let array_index = options
+            .origin
+            .checked_add(first_line)
+            .and_then(|index| index.checked_add(lines.len()))
+            .ok_or(RESOURCE)?;
         if array_index >= MAX_ARRAY_ELEMENTS {
             return Err(RESOURCE);
         }
@@ -154,6 +192,17 @@ pub fn read(input: &str, offset: &mut usize, options: &Options) -> Result<Vec<(u
         if !terminated {
             break;
         }
+    }
+    let eof = *offset >= input.len();
+    Ok((lines, eof))
+}
+
+pub fn read(input: &str, offset: &mut usize, options: &Options) -> Result<Vec<(usize, String)>> {
+    skip(input, offset, options)?;
+    let limit = options.count.unwrap_or(MAX_ARRAY_ELEMENTS);
+    let (lines, eof) = read_batch(input, offset, options, 0, limit)?;
+    if options.count.is_none() && !eof {
+        return Err(RESOURCE);
     }
     Ok(lines)
 }
