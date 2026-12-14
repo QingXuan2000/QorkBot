@@ -280,6 +280,7 @@ fn compare_gnu_bash() {
         r#"read -p 'Name: ' value <<< 'Ada'; printf '<%s>\n' "$value""#,
         r#"read -s silent <<< 'silent input'; read -e line <<< 'edit input'; read -E line2 <<< 'edit E input'; read -i initial line3 <<< 'actual input'; printf '<%s>|<%s>|<%s>|<%s>\n' "$silent" "$line" "$line2" "$line3""#,
         r#"read -rse raw <<< 'a\ b'; read -Ei seed edited <<< 'line'; read -iattached inline <<< 'attached text'; printf '<%s>|<%s>|<%s>\n' "$raw" "$edited" "$inline""#,
+        r#"read -t0 ready <<< 'available'; ready_status=$?; printf 'zero:<%s>:<%s>\n' "$ready_status" "${ready-unset}"; read -t 0.1 value <<< 'received'; printf 'positive:<%s>\n' "$value"; read -u0 descriptor <<< 'fd zero'; printf 'fd:<%s>\n' "$descriptor""#,
         r#"read -p 'Items: ' -a values <<< 'one two'; printf '<%s>\n' "${values[@]}""#,
         r#"read first rest <<< 'one two three'; printf '<%s>|<%s>\n' "$first" "$rest""#,
         r#"read -a values <<< 'one two three'; printf '<%s>\n' "${values[@]}""#,

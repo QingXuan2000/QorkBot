@@ -2974,6 +2974,7 @@ impl Run<'_> {
                 let mut delimiter = Some('\n');
                 let mut char_limit = None;
                 let mut exact = false;
+                let mut timeout_zero = false;
                 let mut names_index = 0;
                 while let Some(option) = a.get(names_index) {
                     if *option == "--" {
@@ -2987,7 +2988,7 @@ impl Run<'_> {
                     let mut option_index = 1;
                     while option_index < bytes.len() {
                         let flag = bytes[option_index];
-                        if matches!(flag, b'a' | b'd' | b'i' | b'n' | b'N' | b'p') {
+                        if matches!(flag, b'a' | b'd' | b'i' | b'n' | b'N' | b'p' | b't' | b'u') {
                             let value = if option_index + 1 < bytes.len() {
                                 std::str::from_utf8(&bytes[option_index + 1..]).map_err(|_| UNSUPPORTED)?
                             } else {
@@ -2999,6 +3000,16 @@ impl Run<'_> {
                                 b'a' => array_name = Some(value),
                                 b'd' => delimiter = Some(value.chars().next().unwrap_or('\0')),
                                 b'i' | b'p' => { let _ = value; }
+                                b't' => {
+                                    let seconds = value.parse::<f64>().map_err(|_| UNSUPPORTED)?;
+                                    if !seconds.is_finite() || seconds < 0.0 { return Err(UNSUPPORTED); }
+                                    timeout_zero = seconds == 0.0;
+                                }
+                                b'u' => {
+                                    if value.parse::<u32>().map_err(|_| UNSUPPORTED)? != 0 {
+                                        return Err(UNSUPPORTED);
+                                    }
+                                }
                                 b'n' | b'N' => {
                                     let count = value.parse::<usize>().map_err(|_| UNSUPPORTED)?;
                                     if count > LIMIT { return Err(RESOURCE); }
@@ -3017,6 +3028,12 @@ impl Run<'_> {
                         }
                         option_index += 1;
                     }
+                }
+                // All Bash Tool input is already available as a bounded byte
+                // slice; a zero timeout probes readiness without consuming it.
+                if timeout_zero {
+                    s.status = 0;
+                    return Ok(());
                 }
                 let names = &a[names_index..];
                 if array_name.is_some() && !names.is_empty() {

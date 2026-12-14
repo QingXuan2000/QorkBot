@@ -291,6 +291,19 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(workerPool!.activeCount).toBe(0);
   }, 30000);
 
+  integration('supports zero-timeout probes and stdin descriptor reads', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      `read -t0 ready <<< 'available'; ready_status=$?; printf 'zero:<%s>:<%s>\\n' "$ready_status" "\${ready-unset}"; read -t 0.1 value <<< 'received'; printf 'positive:<%s>\\n' "$value"; read -u0 descriptor <<< 'fd zero'; printf 'fd:<%s>\\n' "$descriptor"`,
+      'process');
+    const result = await executor.execute({ toolCallId });
+    expect(result).toMatchObject({
+      stdout: 'zero:<0>:<unset>\npositive:<received>\nfd:<fd zero>\n',
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
   integration('expands simple assignment tilde prefixes through the Sandbox home', async () => {
     const { executor, toolCallId } = await bashFixture(
       "FILE=~/hello.txt; PATH=~/bin:~/sbin; printf 'file:<%s>\\n' \"$FILE\"; cat \"$FILE\"; printf 'path:<%s>\\n' \"$PATH\"; USER=tester; MIXED=~\"$USER\"; printf 'mixed:<%s>\\n' \"$MIXED\"; cd nested; printf 'dirs:<%s>:<%s>\\n' ~+ ~-; cat ~+/hello.txt; cat ~-/hello.txt",
