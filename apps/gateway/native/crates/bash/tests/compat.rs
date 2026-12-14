@@ -697,6 +697,29 @@ fn compare_gnu_pwd() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn compare_gnu_umask_modes_and_subshell_scope() {
+    for script in [
+        "umask 022; umask; umask -S; umask 027; umask -p; umask -pS",
+        "umask 077; (umask 002; umask); umask",
+        "umask 002; umask -S 027; umask",
+    ] {
+        let oracle = std::process::Command::new("/bin/bash")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("LANG", "C.UTF-8")
+            .args(["--noprofile", "--norc", "-c", script])
+            .output()
+            .unwrap();
+        assert_eq!(
+            execute(script, &NoIo),
+            Ok((String::from_utf8(oracle.stdout).unwrap(), oracle.status.code().unwrap() as u8)),
+            "{script}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn compare_gnu_unset_function_options() {
     let host = MissingCommands;
     for script in [

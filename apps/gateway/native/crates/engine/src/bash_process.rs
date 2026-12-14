@@ -70,7 +70,7 @@ pub(super) fn run(
     search_path: &str,
     errors: &mut String,
 ) -> Result<(String, u8)> {
-    run_at(host, argv, input, environment, search_path, "", errors)
+    run_at(host, argv, input, environment, search_path, "", 0o022, errors)
 }
 
 pub(super) fn run_at(
@@ -80,6 +80,7 @@ pub(super) fn run_at(
     environment: &BTreeMap<String, String>,
     search_path: &str,
     cwd: &str,
+    umask: u32,
     errors: &mut String,
 ) -> Result<(String, u8)> {
     host.checkpoint()?;
@@ -106,7 +107,9 @@ pub(super) fn run_at(
         .env("LANG", "C.UTF-8");
     unsafe {
         command.pre_exec(move || {
-            if libc::fchdir(directory_fd_number) == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+            if libc::fchdir(directory_fd_number) != 0 { return Err(io::Error::last_os_error()); }
+            libc::umask((umask & 0o777) as libc::mode_t);
+            Ok(())
         });
     }
     for (name, value) in environment {

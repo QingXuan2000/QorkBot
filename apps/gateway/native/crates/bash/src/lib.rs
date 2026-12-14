@@ -11,6 +11,7 @@ mod getopts;
 mod mapfile;
 mod omp_pattern;
 mod printf_float;
+mod umask;
 use bash::syntax::*;
 use grep_matcher::{Captures, Matcher};
 pub use glob::{has_extglob, pathname_matches, pathname_matches_with_options};
@@ -68,6 +69,7 @@ pub trait Host {
         append: bool,
         noclobber: bool,
         force: bool,
+        _umask: u32,
     ) -> Result<Box<dyn std::io::Write>> {
         if noclobber && !append && !force {
             return Err("bash_noclobber_unsupported");
@@ -101,6 +103,7 @@ pub trait Host {
         environment: &BTreeMap<String, String>,
         search_path: &str,
         _cwd: &str,
+        _umask: u32,
     ) -> Result<(String, u8)> {
         self.external_with_env_and_path(argv, stdin, environment, search_path)
     }
@@ -164,6 +167,7 @@ struct State {
     args: Vec<String>,
     locals: Vec<BTreeMap<String, SavedBinding>>,
     status: u8,
+    umask: u32,
     pipe_statuses: Vec<u8>,
     exit: bool,
     returning: bool,
@@ -276,7 +280,7 @@ fn printf_escape(input: &str, for_b: bool) -> Result<(String, usize, bool)> {
 fn is_shell_builtin(name: &str) -> bool {
     matches!(name, ":" | "true" | "false" | "exit" | "return" | "break" | "continue"
         | "echo" | "printf" | "read" | "cat" | "wc" | "pwd" | "test" | "[" | "unset" | "shift"
-        | "set" | "export" | "shopt" | "local" | "getopts" | "mapfile" | "readarray" | "command" | "type" | "cd" | "source" | "." | "eval" | "let")
+        | "set" | "export" | "shopt" | "local" | "getopts" | "mapfile" | "readarray" | "command" | "type" | "cd" | "umask" | "source" | "." | "eval" | "let")
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {
@@ -615,7 +619,7 @@ pub fn execute(source: &str, host: &dyn Host) -> Result<(String, u8)> {
         substitution_status: None,
         errexit_suppression: 0,
     };
-    let mut state = State { braceexpand: true, sourcepath: true, pipe_statuses: vec![0], ..State::default() };
+    let mut state = State { braceexpand: true, sourcepath: true, pipe_statuses: vec![0], umask: 0o022, ..State::default() };
     let mut environment_bytes = 0usize;
     for (name, value) in environment {
         let bytes = name.as_bytes();
@@ -998,6 +1002,7 @@ impl Run<'_> {
                     r.op() == RedirOp::Append,
                     s.noclobber,
                     r.op() == RedirOp::Clobber,
+                    s.umask,
                 );
                 match opened {
                     Ok(file) => redirect = Some(file),
@@ -2100,6 +2105,17 @@ impl Run<'_> {
                     u8::from(last == 0)
                 }
             }
+            "umask" => match umask::execute(&a, s.umask) {
+                Ok((mask, output)) => {
+                    s.umask = mask;
+                    if let Some(output) = output { push(out, &output)?; }
+                    0
+                }
+                Err((status, message)) => {
+                    self.host.diagnostic(&format!("umask: {message}\n"))?;
+                    status
+                }
+            },
             "cd" => {
                 let mut index = 0;
                 let mut scan_options = true;
@@ -3494,6 +3510,7 @@ impl Run<'_> {
                     &environment,
                     search_path,
                     &s.cwd,
+                    s.umask,
                 )?;
                 s.stdin_offset = stdin.len();
                 push(out, &data)?;

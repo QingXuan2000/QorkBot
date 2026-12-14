@@ -93,6 +93,15 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(workerPool!.activeCount).toBe(0);
   }, 30000);
 
+  integration('applies OMP umask semantics to redirected files and Sandbox child processes', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      "umask 027; printf x >out; stat -c %a out; sh -c 'umask'; (umask 077; umask); umask",
+      'process');
+    expect(await executor.execute({ toolCallId })).toMatchObject({ stdout: '640\n0027\n0077\n0027\n', exitCode: 0 });
+    expect(existsSync(join(workspace!, 'out'))).toBe(false);
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
   integration('prevents noclobber overwrites in the Sandbox', async () => {
     const { executor, toolCallId } = await bashFixture(
       'set -C; echo blocked > hello.txt; echo status:$?', 'process');

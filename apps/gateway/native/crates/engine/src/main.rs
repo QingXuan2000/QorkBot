@@ -202,6 +202,10 @@ fn error_reply(mut message: ProtocolMessage<Value>, code: &str) -> ProtocolMessa
 }
 
 fn open_workspace_entry(root: &str, relative_path: &str, flags: i32) -> io::Result<OwnedFd> {
+    open_workspace_entry_with_mode(root, relative_path, flags, 0o600)
+}
+
+fn open_workspace_entry_with_mode(root: &str, relative_path: &str, flags: i32, mode: u32) -> io::Result<OwnedFd> {
     let root_c =
         std::ffi::CString::new(root).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     let root_fd = unsafe {
@@ -214,13 +218,22 @@ fn open_workspace_entry(root: &str, relative_path: &str, flags: i32) -> io::Resu
         return Err(io::Error::last_os_error());
     }
     let root_fd = unsafe { OwnedFd::from_raw_fd(root_fd) };
-    open_workspace_entry_at(&root_fd, relative_path, flags)
+    open_workspace_entry_at_with_mode(&root_fd, relative_path, flags, mode)
 }
 
 fn open_workspace_entry_at(
     root_fd: &OwnedFd,
     relative_path: &str,
     flags: i32,
+) -> io::Result<OwnedFd> {
+    open_workspace_entry_at_with_mode(root_fd, relative_path, flags, 0o600)
+}
+
+fn open_workspace_entry_at_with_mode(
+    root_fd: &OwnedFd,
+    relative_path: &str,
+    flags: i32,
+    mode: u32,
 ) -> io::Result<OwnedFd> {
     if relative_path.is_empty()
         || relative_path.len() > 4096
@@ -237,7 +250,7 @@ fn open_workspace_entry_at(
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
     how.flags = (flags | libc::O_CLOEXEC) as u64;
     if flags & libc::O_CREAT != 0 {
-        how.mode = 0o600;
+        how.mode = u64::from(mode & 0o777);
     }
     how.resolve =
         (libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS | libc::RESOLVE_NO_SYMLINKS) as u64;
@@ -931,7 +944,7 @@ impl qorkbot_bash::Host for BashWorkspace<'_> {
     }
 
     fn redirect(&self, path: &str, append: bool) -> Result<Box<dyn Write>, &'static str> {
-        self.redirect_with_options(path, append, false, false)
+        self.redirect_with_options(path, append, false, false, 0o022)
     }
 
     fn redirect_with_options(
@@ -940,6 +953,7 @@ impl qorkbot_bash::Host for BashWorkspace<'_> {
         append: bool,
         noclobber: bool,
         force: bool,
+        umask: u32,
     ) -> Result<Box<dyn Write>, &'static str> {
         if !self.2 {
             return Err("bash_write_redirect_denied");
@@ -955,7 +969,7 @@ impl qorkbot_bash::Host for BashWorkspace<'_> {
             } else {
                 libc::O_TRUNC
             };
-        let fd = open_workspace_entry(self.0, path, flags).map_err(|error| {
+        let fd = open_workspace_entry_with_mode(self.0, path, flags, 0o666 & !umask).map_err(|error| {
             if exclusive && error.kind() == std::io::ErrorKind::AlreadyExists {
                 "bash_noclobber"
             } else {
@@ -1002,11 +1016,12 @@ impl qorkbot_bash::Host for BashWorkspace<'_> {
         environment: &BTreeMap<String, String>,
         search_path: &str,
         cwd: &str,
+        umask: u32,
     ) -> Result<(String, u8), &'static str> {
         if !self.2 {
             return Err("bash_external_process_denied");
         }
-        bash_process::run_at(self, argv, input, environment, search_path, cwd, &mut self.3.borrow_mut())
+        bash_process::run_at(self, argv, input, environment, search_path, cwd, umask, &mut self.3.borrow_mut())
     }
     fn resolve_external(&self, name: &str, path: &str) -> Result<Option<String>, &'static str> {
         resolve_workspace_executable(self.0, name, path, "")
