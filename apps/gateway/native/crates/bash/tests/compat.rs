@@ -520,6 +520,16 @@ fn compare_gnu_bash() {
     }
 }
 
+#[test]
+fn lists_supported_set_options_in_bash_formats() {
+    assert_eq!(execute("set -o", &NoIo).unwrap(), (
+        "braceexpand    \ton\nerrexit        \toff\nnoglob         \toff\nnounset        \toff\npipefail       \toff\n".into(), 0,
+    ));
+    assert_eq!(execute("set +o", &NoIo).unwrap(), (
+        "set -o braceexpand\nset +o errexit\nset +o noglob\nset +o nounset\nset +o pipefail\n".into(), 0,
+    ));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn compare_gnu_zero_parameter_uses_gateway_bash_name() {

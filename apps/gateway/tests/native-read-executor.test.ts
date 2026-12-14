@@ -169,6 +169,15 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(result).toMatchObject({ stdout: 'shopt -s nullglob\nshopt -u extglob\n', stderr: '', exitCode: 1 });
   }, 30000);
 
+  integration('prints replayable supported set options', async () => {
+    const { executor, toolCallId } = await bashFixture('set -o; set +o', 'process');
+    const result = await executor.execute({ toolCallId });
+    if (result.toolName !== 'bash') throw new Error('Expected Bash execution result');
+    expect(result.stdout).toContain('errexit');
+    expect(result.stdout).toContain('set +o pipefail');
+    expect(result.exitCode).toBe(0);
+  }, 30000);
+
   integration('prints the fixed workspace directory through the Native Host', async () => {
     const { executor, toolCallId } = await bashFixture('pwd; pwd -P; pwd -LP; pwd --', 'process');
     const result = await executor.execute({ toolCallId });

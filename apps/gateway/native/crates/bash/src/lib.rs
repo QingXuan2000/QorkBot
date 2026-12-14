@@ -2931,6 +2931,25 @@ impl Run<'_> {
                 0
             }
             "set" => {
+                if a.as_slice() == ["-o"] || a.as_slice() == ["+o"] {
+                    const OPTIONS: &[&str] = &["braceexpand", "errexit", "noglob", "nounset", "pipefail"];
+                    for name in OPTIONS {
+                        let enabled = match *name {
+                            "braceexpand" => s.braceexpand,
+                            "errexit" => s.errexit,
+                            "noglob" => s.noglob,
+                            "nounset" => s.nounset,
+                            "pipefail" => s.pipefail,
+                            _ => unreachable!(),
+                        };
+                        if a[0] == "-o" {
+                            push(out, &format!("{name:<15}\t{}\n", if enabled { "on" } else { "off" }))?;
+                        } else {
+                            push(out, &format!("set {}o {name}\n", if enabled { '-' } else { '+' }))?;
+                        }
+                    }
+                    0
+                } else {
                 let mut index = 0;
                 let mut changes = Vec::new();
                 let mut positional = None;
@@ -2981,6 +3000,7 @@ impl Run<'_> {
                 }
                 if let Some(values) = positional { s.args = values.iter().map(|value| (*value).to_owned()).collect(); }
                 0
+                }
             }
             "getopts" => {
                 let arguments = if a.first() == Some(&"--") { &a[1..] } else { &a[..] };
