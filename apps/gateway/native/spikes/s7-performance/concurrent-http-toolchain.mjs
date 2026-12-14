@@ -17,6 +17,7 @@ import { GatewayStore } from '../../../src/modules/store/sqlite-store.ts';
 import { BotRuntime } from '../../../src/modules/runtime/bot-runtime.ts';
 import { AgentLoop } from '../../../src/modules/runtime/agent-loop.ts';
 import { ModelRoutingCatalog } from '../../../src/modules/model/routing-catalog.ts';
+import { ModelPricingCatalog } from '../../../src/modules/model/pricing-catalog.ts';
 import { scriptedAdapter, fixtureUsage } from '../../../tests/helpers/model-adapter.ts';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
@@ -71,15 +72,17 @@ StorageWriteCommandQueue.prototype.submitCommand = async function(operation, pay
   }
   const started = process.hrtime.bigint();
   const key = activeTool + ":" + operation;
+  const commandTool = activeTool;
   const commandId = randomUUID();
   activeWriterCommands.set(commandId, { key, startedAt: Date.now() });
   try {
     const pending = originalSubmitCommand.call(this, operation, payload, options);
     lastWriterQueueDiagnostics = this.diagnostics;
     const result = await pending;
-    if (commandWallPath?.startsWith('/') && toolCallId && result && typeof result.operationId === 'string') {
+    if (commandWallPath?.startsWith('/') && result && typeof result.operationId === 'string') {
       appendFileSync(commandWallPath, JSON.stringify({
-        toolCallId, operationId: result.operationId, operation,
+        ...(typeof toolCallId === 'string' ? { toolCallId } : {}), tool: commandTool,
+        operationId: result.operationId, operation,
         wallMs: Number(process.hrtime.bigint() - started) / 1e6,
       }) + '\n');
     }
@@ -175,7 +178,7 @@ function queueExcludedByTool(samples) {
     if (!line.trim()) continue;
     const row = JSON.parse(line);
     const body = bodies.get(row.operationId);
-    if (!Number.isFinite(body) || !Number.isFinite(row.wallMs)) continue;
+    if (typeof row.toolCallId !== 'string' || !Number.isFinite(body) || !Number.isFinite(row.wallMs)) continue;
     queueByCall.set(row.toolCallId, (queueByCall.get(row.toolCallId) ?? 0) + Math.max(0, row.wallMs - body));
   }
   return Object.fromEntries(['read', 'glob', 'grep'].map((tool) => {
@@ -183,6 +186,39 @@ function queueExcludedByTool(samples) {
       Math.max(0, sample.nativeToolExecutionMs - (queueByCall.get(sample.toolCallId) ?? 0)));
     return [tool, summarize(values)];
   }));
+}
+function summarizeWriterCommandStages() {
+  const timingPath = process.env.QORKBOT_S7_TX_TIMING_PATH;
+  if (!commandWallPath?.startsWith('/') || typeof timingPath !== 'string' || !timingPath.startsWith('/')) return undefined;
+  const transactionMs = new Map();
+  for (const line of readFileSync(timingPath, 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    const row = JSON.parse(line);
+    if (typeof row.operationId === 'string' && Number.isFinite(row.ms)) transactionMs.set(row.operationId, row.ms);
+  }
+  const byOperation = new Map();
+  const byToolOperation = new Map();
+  for (const line of readFileSync(commandWallPath, 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    const row = JSON.parse(line);
+    const txMs = transactionMs.get(row.operationId);
+    if (!Number.isFinite(txMs) || !Number.isFinite(row.wallMs) || typeof row.operation !== 'string') continue;
+    const timing = { wallMs: row.wallMs, transactionMs: txMs, queuedAndTransportMs: Math.max(0, row.wallMs - txMs) };
+    const add = (map, key) => {
+      const values = map.get(key) ?? [];
+      values.push(timing);
+      map.set(key, values);
+    };
+    add(byOperation, row.operation);
+    if (typeof row.tool === 'string') add(byToolOperation, row.tool + ':' + row.operation);
+  }
+  const summarizeStages = (map) => Object.fromEntries([...map].sort(([left], [right]) => left.localeCompare(right)).map(([key, rows]) => [key, {
+    count: rows.length,
+    wallMs: summarize(rows.map((row) => row.wallMs)),
+    transactionMs: summarize(rows.map((row) => row.transactionMs)),
+    queuedAndTransportMs: summarize(rows.map((row) => row.queuedAndTransportMs)),
+  }]));
+  return { byOperation: summarizeStages(byOperation), byToolOperation: summarizeStages(byToolOperation) };
 }
 function summarizeCriticalTransactions() {
   const timingPath = process.env.QORKBOT_S7_TX_TIMING_PATH;
@@ -271,6 +307,15 @@ async function seed() {
   }
   const store = await GatewayStore.open(dataDir);
   const catalog = new ModelRoutingCatalog(store); store.transaction((db) => catalog.syncConfiguredProviderInTransaction(db, { id: "mock", name: "Mock", protocol: "mock", baseUrl: "mock://local", credentialRef: null, priority: 100, models: [{ upstreamModelId: "default", capabilities: ["text", "streaming", "tool_calling"] }], defaultModelId: "default", isDefault: true, modelsDiscovered: false }));
+  // The mock adapter reports token usage. Give its synthetic model a known price so
+  // this performance fixture measures tool traffic rather than creating an
+  // unknown-cost alert for every invocation.
+  const channelModelId = store.read((db) => String(db.prepare("SELECT id FROM channel_models WHERE channel_id='yaml-mock' ORDER BY id LIMIT 1").get()?.id ?? ''));
+  if (!channelModelId) throw new Error('S7 mock channel model was not registered.');
+  const pricing = new ModelPricingCatalog(store);
+  store.transaction((db) => pricing.createRevisionInTransaction(db, {
+    channelModelId, currency: 'USD', inputMicrosPerMillion: 1, outputMicrosPerMillion: 1,
+  }));
   store.transaction((db) => db.prepare("INSERT INTO principals(id,type,name,scope,status,created_at) VALUES ('s7-http-admin','user','Admin','{}','active',?)").run(Date.now()));
   const runtime = new BotRuntime(store, { authorizeAdministrator: (id) => { if (id !== 's7-http-admin') throw new Error('not_admin'); } });
   for (let lane = 0; lane < concurrency; lane++) {
@@ -445,7 +490,8 @@ async function main() {
     const { runSoak } = await import('./http-soak.mjs');
     collectingDiagnostics = phaseDiagnostics;
     return runSoak({ dataDir, seconds: Number(process.env.QORKBOT_S7_SOAK_SECONDS), outputPath, concurrency, contextResetEvery,
-      signal: soakAbort.signal, phaseSnapshot: soakPhaseSnapshot, store: gateway.runtime.store, summarize,
+      signal: soakAbort.signal, phaseSnapshot: soakPhaseSnapshot, finalSnapshot: summarizeWriterCommandStages,
+      store: gateway.runtime.store, summarize,
       resetContext: (lane) => resetBotContext('s7-http-bot-' + lane),
       sample: (lane, tool, wave) => sample(base, keys, lane, tool, wave) });
   }
@@ -478,6 +524,7 @@ async function main() {
     FROM execution_instances e LEFT JOIN execution_receipts r ON r.execution_id=e.id`).get());
   const queueExcludedNativeExecutorMs = queueExcludedByTool(samples);
   const criticalTransactionMs = summarizeCriticalTransactions();
+  const writerCommandStages = summarizeWriterCommandStages();
   const byTool = Object.fromEntries(["read", "glob", "grep"].map((tool) => {
     const rows = samples.filter((sample) => sample.tool === tool);
     return [tool, { admissionLatencyMs: summarize(rows.map((sample) => sample.admissionMs)),
@@ -501,6 +548,7 @@ async function main() {
       engineBinaryFilesystem: (await import('node:child_process')).execFileSync('/usr/bin/findmnt', ['-T', engineBinaryPath, '-no', 'FSTYPE'], { encoding: 'utf8' }).trim() },
     metrics: { byTool, ...(queueExcludedNativeExecutorMs ? { queueExcludedNativeExecutorMs } : {}),
       ...(criticalTransactionMs ? { criticalTransactionMs } : {}),
+      ...(writerCommandStages ? { writerCommandStages } : {}),
       writerCommandMs: Object.fromEntries([...writerCommandSamples].map(([key, values]) => [key, summarize(values)])),
       workerAcquireWaitMs: Object.fromEntries([...workerAcquireSamples].map(([key, values]) => [key, summarize(values)])),
       workerRequestMs: Object.fromEntries([...workerRequestSamples].map(([key, values]) => [key, summarize(values)])),

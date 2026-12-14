@@ -4,7 +4,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { assertOwnershipInvariant } from '../../../src/modules/store/sqlite-store.ts';
 
 export async function runSoak({ seconds, outputPath, concurrency, contextResetEvery = 0, dataDir, store, sample, summarize,
-  signal, phaseSnapshot, resetContext }) {
+  signal, phaseSnapshot, finalSnapshot, resetContext }) {
   if (!Number.isSafeInteger(seconds) || seconds <= 0) throw new Error('Invalid soak duration');
   if (contextResetEvery > 0 && typeof resetContext !== 'function') throw new Error('Context rotation callback is required.');
   await mkdir(dirname(outputPath), { recursive: true });
@@ -120,9 +120,10 @@ export async function runSoak({ seconds, outputPath, concurrency, contextResetEv
     const totals = store.read(db => db.prepare('SELECT COUNT(*) AS n, COUNT(DISTINCT anchor_key) AS groups FROM execution_instances').get());
     if (totals.n !== checked || totals.groups !== checked) throw new Error('Execution count or resource group mismatch');
     await record({ type: 'completed', waves, checked, contextResets, duration72h: seconds >= 259200 && last >= 259200000,
-      storageDetail: storageDetailOnExit() });
+      storageDetail: storageDetailOnExit(), ...(finalSnapshot ? { finalDiagnostics: finalSnapshot() } : {}) });
   } catch (error) {
-    await record({ type: 'failed', waves, checked, contextResets, error: error.name, storageDetail: storageDetailOnExit() });
+    await record({ type: 'failed', waves, checked, contextResets, error: error.name, storageDetail: storageDetailOnExit(),
+      ...(finalSnapshot ? { finalDiagnostics: finalSnapshot() } : {}) });
     throw error;
   } finally {
     delay.disable();
