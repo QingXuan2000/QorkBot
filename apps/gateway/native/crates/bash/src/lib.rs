@@ -58,8 +58,21 @@ pub trait Host {
     ) -> Result<(String, u8)> {
         self.external_with_env(argv, stdin, environment)
     }
+    fn external_with_env_and_path_at(
+        &self,
+        argv: &[String],
+        stdin: &str,
+        environment: &BTreeMap<String, String>,
+        search_path: &str,
+        _cwd: &str,
+    ) -> Result<(String, u8)> {
+        self.external_with_env_and_path(argv, stdin, environment, search_path)
+    }
     fn resolve_external(&self, _name: &str, _path: &str) -> Result<Option<String>> {
         Ok(None)
+    }
+    fn resolve_external_at(&self, name: &str, path: &str, _cwd: &str) -> Result<Option<String>> {
+        self.resolve_external(name, path)
     }
     fn diagnostic(&self, _message: &str) -> Result<()> {
         Ok(())
@@ -113,9 +126,11 @@ struct State<'a> {
     nounset: bool,
     errexit: bool,
     getopts: getopts::Cursor,
+    cwd: String,
 }
 struct Run<'h> {
     host: &'h dyn Host,
+    workspace_root: String,
     remaining: usize,
     bytes: usize,
     depth: usize,
@@ -199,7 +214,7 @@ fn printf_escape(input: &str, for_b: bool) -> Result<(String, usize, bool)> {
 fn is_shell_builtin(name: &str) -> bool {
     matches!(name, ":" | "true" | "false" | "exit" | "return" | "break" | "continue"
         | "echo" | "printf" | "read" | "cat" | "wc" | "pwd" | "test" | "[" | "unset" | "shift"
-        | "set" | "export" | "shopt" | "local" | "getopts" | "mapfile" | "readarray" | "command" | "type")
+        | "set" | "export" | "shopt" | "local" | "getopts" | "mapfile" | "readarray" | "command" | "type" | "cd")
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {
@@ -486,11 +501,14 @@ pub fn execute(source: &str, host: &dyn Host) -> Result<(String, u8)> {
         return Err("bash_invalid_command");
     }
     host.checkpoint()?;
+    let environment = host.environment();
+    let workspace_root = environment.get("PWD").cloned().unwrap_or_default();
     // Keep extglob groups intact in the AST; runtime `shopt` state controls
     // matching in case/parameter contexts. [[ ]] always enables extglob as Bash does.
     let prog = parse_all(source.as_bytes(), Features::EXTGLOB).map_err(|_| "bash_parse_error")?;
     let mut run = Run {
         host,
+        workspace_root,
         remaining: 4096,
         bytes: 2 * 1024 * 1024,
         depth: 0,
@@ -498,7 +516,6 @@ pub fn execute(source: &str, host: &dyn Host) -> Result<(String, u8)> {
         errexit_suppression: 0,
     };
     let mut state = State::default();
-    let environment = host.environment();
     let mut environment_bytes = 0usize;
     for (name, value) in environment {
         let bytes = name.as_bytes();
@@ -524,6 +541,41 @@ pub fn execute(source: &str, host: &dyn Host) -> Result<(String, u8)> {
 }
 
 impl Run<'_> {
+    fn workspace_path(&self, s: &State<'_>, path: &str) -> Result<String> {
+        if path.is_empty() || path.len() > 4096 || path.contains('\0') {
+            return Err("path_denied");
+        }
+        let workspace = self.workspace_root.as_str();
+        let (base, path) = if path.starts_with('/') {
+            if path == workspace {
+                (Vec::new(), "")
+            } else if !workspace.is_empty() {
+                let prefix = format!("{workspace}/");
+                (Vec::new(), path.strip_prefix(&prefix).ok_or("path_denied")?)
+            } else {
+                return Err("path_denied");
+            }
+        } else {
+            (s.cwd.split('/').filter(|part| !part.is_empty()).collect(), path)
+        };
+        let mut parts = base;
+        for part in path.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => { parts.pop().ok_or("path_denied")?; }
+                value => parts.push(value),
+            }
+        }
+        let resolved = parts.join("/");
+        if resolved.is_empty() { Ok(".".into()) } else { Ok(resolved) }
+    }
+
+    fn logical_pwd(&self, s: &State<'_>) -> Result<String> {
+        let workspace = if self.workspace_root.is_empty() { return Err("bash_pwd_unavailable"); }
+            else { self.workspace_root.clone() };
+        if s.cwd.is_empty() { Ok(workspace) } else { Ok(format!("{workspace}/{}", s.cwd)) }
+    }
+
     fn take_loop_action(&self, s: &mut State<'_>) -> Option<LoopAction> {
         let control = s.loop_control.take()?;
         let (levels, action) = match control {
@@ -570,10 +622,10 @@ impl Run<'_> {
                     b"-n" => Ok(!value.is_empty()),
                     b"-z" => Ok(value.is_empty()),
                     b"-v" => Self::variable_is_set(state, &value),
-                    b"-e" => self.host.file_test(&value, FileTest::Exists),
-                    b"-f" => self.host.file_test(&value, FileTest::RegularFile),
-                    b"-d" => self.host.file_test(&value, FileTest::Directory),
-                    b"-s" => self.host.file_test(&value, FileTest::NonEmpty),
+                    b"-e" => self.host.file_test(&self.workspace_path(state, &value)?, FileTest::Exists),
+                    b"-f" => self.host.file_test(&self.workspace_path(state, &value)?, FileTest::RegularFile),
+                    b"-d" => self.host.file_test(&self.workspace_path(state, &value)?, FileTest::Directory),
+                    b"-s" => self.host.file_test(&self.workspace_path(state, &value)?, FileTest::NonEmpty),
                     _ => Err(UNSUPPORTED),
                 }
             }
@@ -776,6 +828,7 @@ impl Run<'_> {
                 if glob::has_meta(path.as_bytes(), false) {
                     return Err(UNSUPPORTED);
                 }
+                let path = self.workspace_path(s, &path)?;
                 redirect = Some(self.host.redirect(&path, r.op() == RedirOp::Append)?);
             } else {
                 data = match r.op() {
@@ -784,6 +837,7 @@ impl Run<'_> {
                         if glob::has_meta(path.as_bytes(), false) {
                             return Err(UNSUPPORTED);
                         }
+                        let path = self.workspace_path(s, &path)?;
                         self.host.read(&path)?
                     }
                     RedirOp::HereString => self.scalar(s, w)? + "\n",
@@ -1375,14 +1429,18 @@ impl Run<'_> {
             for field in fields {
                 if glob && glob::has_meta(field.as_bytes(), s.extglob) {
                     self.tick()?;
+                    let pattern = self.workspace_path(s, &field)?;
                     let hits = if s.extglob && glob::has_extglob(field.as_bytes()) {
-                        self.host.glob_extglob(&field)?
+                        self.host.glob_extglob(&pattern)?
                     } else {
-                        self.host.glob(&field)?
+                        self.host.glob(&pattern)?
                     };
                     if !hits.is_empty() {
                         self.charge(hits.iter().map(String::len).sum())?;
-                        args.extend(hits);
+                        let prefix = if s.cwd.is_empty() { String::new() } else { format!("{}/", s.cwd) };
+                        for hit in hits {
+                            args.push(hit.strip_prefix(&prefix).unwrap_or(&hit).to_owned());
+                        }
                         continue;
                     }
                 }
@@ -1506,6 +1564,65 @@ impl Run<'_> {
         s.status = match name.as_str() {
             ":" | "true" => 0,
             "false" => 1,
+            "cd" => {
+                let mut index = 0;
+                let mut scan_options = true;
+                while let Some(argument) = a.get(index) {
+                    if scan_options && *argument == "--" {
+                        scan_options = false;
+                        index += 1;
+                        continue;
+                    }
+                    if scan_options && argument.starts_with('-') && argument.len() > 1 {
+                        for option in argument[1..].chars() {
+                            if !matches!(option, 'L' | 'P') { return Err(UNSUPPORTED); }
+                        }
+                        index += 1;
+                        continue;
+                    }
+                    if scan_options && argument.starts_with('-') && *argument != "-" {
+                        return Err(UNSUPPORTED);
+                    }
+                    break;
+                }
+                let (target, print_new_directory) = match &a[index..] {
+                    [] => match s.vars.get("HOME").filter(|value| !value.is_empty()) {
+                        Some(home) => (home.as_str(), false),
+                        None => {
+                            self.host.diagnostic("cd: HOME not set\n")?;
+                            s.status = 1;
+                            return Ok(());
+                        }
+                    },
+                    ["-"] => match s.vars.get("OLDPWD").filter(|value| !value.is_empty()) {
+                        Some(old) => (old.as_str(), true),
+                        None => {
+                            self.host.diagnostic("cd: OLDPWD not set\n")?;
+                            s.status = 1;
+                            return Ok(());
+                        }
+                    },
+                    [path] => (*path, false),
+                    _ => return Err(UNSUPPORTED),
+                };
+                match self.workspace_path(s, target) {
+                    Ok(path) if self.host.file_test(&path, FileTest::Directory).unwrap_or(false) => {
+                        let previous = self.logical_pwd(s)?;
+                        s.vars.insert("OLDPWD".into(), previous);
+                        s.exported.insert("OLDPWD".into());
+                        s.cwd = if path == "." { String::new() } else { path };
+                        let next = self.logical_pwd(s)?;
+                        s.vars.insert("PWD".into(), next.clone());
+                        s.exported.insert("PWD".into());
+                        if print_new_directory { push(out, &next)?; push(out, "\n")?; }
+                        0
+                    }
+                    _ => {
+                        self.host.diagnostic(&format!("cd: {target}: no such directory\n"))?;
+                        1
+                    }
+                }
+            }
             "pwd" => {
                 let mut options = true;
                 for argument in a {
@@ -1523,12 +1640,8 @@ impl Run<'_> {
                     }
                     return Err(UNSUPPORTED);
                 }
-                let environment = self.host.environment();
-                let host_pwd = environment.get("PWD").ok_or("bash_pwd_unavailable")?;
-                // QorkBot does not implement `cd`, so the logical and physical
-                // directory is the fixed workspace root supplied by the Host.
-                let cwd = s.vars.get("PWD").filter(|cwd| *cwd == host_pwd).unwrap_or(host_pwd);
-                push(out, cwd)?;
+                let cwd = self.logical_pwd(s)?;
+                push(out, &cwd)?;
                 push(out, "\n")?;
                 0
             }
@@ -1553,7 +1666,7 @@ impl Run<'_> {
                             | "select" | "time" | "[[" | "!" | "{" | "}") {
                         Some(("keyword", None))
                     } else {
-                        self.host.resolve_external(name, path)?.map(|resolved| ("file", Some(resolved)))
+                        self.host.resolve_external_at(name, path, &s.cwd)?.map(|resolved| ("file", Some(resolved)))
                     };
                     if let Some((kind, file)) = kind {
                         if mode == "terse" {
@@ -1623,7 +1736,7 @@ impl Run<'_> {
                             | "select" | "time" | "[[" | "!" | "{" | "}") {
                         Some(("keyword", None))
                     } else {
-                        self.host.resolve_external(name, path)?.map(|resolved| ("file", Some(resolved)))
+                        self.host.resolve_external_at(name, path, &s.cwd)?.map(|resolved| ("file", Some(resolved)))
                     };
                     if let Some((kind, file)) = kind {
                         if verbose {
@@ -2044,10 +2157,10 @@ impl Run<'_> {
                     [] => false,
                     [v] | ["-n", v] => !v.is_empty(),
                     ["-z", v] => v.is_empty(),
-                    ["-e", path] => self.host.file_test(path, FileTest::Exists)?,
-                    ["-f", path] => self.host.file_test(path, FileTest::RegularFile)?,
-                    ["-d", path] => self.host.file_test(path, FileTest::Directory)?,
-                    ["-s", path] => self.host.file_test(path, FileTest::NonEmpty)?,
+                    ["-e", path] => self.host.file_test(&self.workspace_path(s, path)?, FileTest::Exists)?,
+                    ["-f", path] => self.host.file_test(&self.workspace_path(s, path)?, FileTest::RegularFile)?,
+                    ["-d", path] => self.host.file_test(&self.workspace_path(s, path)?, FileTest::Directory)?,
+                    ["-s", path] => self.host.file_test(&self.workspace_path(s, path)?, FileTest::NonEmpty)?,
                     [l, "=" | "==", r] => l == r,
                     [l, "!=", r] => l != r,
                     [l, op, r] => {
@@ -2470,7 +2583,8 @@ impl Run<'_> {
                         return Err(UNSUPPORTED);
                     }
                     self.tick()?;
-                    let data = self.host.read(path)?;
+                    let path = self.workspace_path(s, path)?;
+                    let data = self.host.read(&path)?;
                     self.charge(data.len())?;
                     push(out, &data)?;
                 }
@@ -2498,11 +2612,12 @@ impl Run<'_> {
                 let environment_bytes: usize = environment.iter().map(|(name, value)| name.len() + value.len()).sum();
                 if environment_bytes > LIMIT { return Err(RESOURCE); }
                 let search_path = s.vars.get("PATH").map_or("/opt/node/bin:/usr/bin:/bin", String::as_str);
-                let (data, status) = self.host.external_with_env_and_path(
+                let (data, status) = self.host.external_with_env_and_path_at(
                     &argv,
                     &stdin[start..],
                     &environment,
                     search_path,
+                    &s.cwd,
                 )?;
                 s.stdin_offset = stdin.len();
                 push(out, &data)?;

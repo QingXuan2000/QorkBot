@@ -80,6 +80,34 @@ impl Host for LookupHost {
     }
 }
 
+struct DirectoryHost { workspace: String }
+impl Host for DirectoryHost {
+    fn read(&self, path: &str) -> Result<String, &'static str> {
+        match path {
+            "sub/value.txt" => Ok("from-sub\n".into()),
+            _ => Err("read_denied"),
+        }
+    }
+    fn glob(&self, pattern: &str) -> Result<Vec<String>, &'static str> {
+        Ok(if pattern == "sub/*.txt" { vec!["sub/value.txt".into()] } else { vec![] })
+    }
+    fn file_test(&self, path: &str, test: qorkbot_bash::FileTest) -> Result<bool, &'static str> {
+        Ok(match (path, test) {
+            (".", qorkbot_bash::FileTest::Directory) | ("sub", qorkbot_bash::FileTest::Directory)
+            | ("-", qorkbot_bash::FileTest::Directory) => true,
+            ("sub/value.txt", qorkbot_bash::FileTest::RegularFile)
+            | ("sub/value.txt", qorkbot_bash::FileTest::Exists) => true,
+            _ => false,
+        })
+    }
+    fn environment(&self) -> std::collections::BTreeMap<String, String> {
+        std::collections::BTreeMap::from([
+            ("PWD".into(), self.workspace.clone()),
+            ("HOME".into(), self.workspace.clone()),
+        ])
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn compare_gnu_bash() {
@@ -374,6 +402,39 @@ fn compare_gnu_type_lookup_modes() {
             "{script}"
         );
     }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn changes_directory_within_the_workspace_and_restores_subshell_state() {
+    let workspace = std::env::temp_dir().join(format!("qorkbot-cd-{}", std::process::id()));
+    let subdirectory = workspace.join("sub");
+    std::fs::create_dir_all(&subdirectory).unwrap();
+    std::fs::create_dir(workspace.join("-")).unwrap();
+    std::fs::write(subdirectory.join("value.txt"), "from-sub\n").unwrap();
+    let workspace = workspace.to_str().unwrap().to_owned();
+    let host = DirectoryHost { workspace: workspace.clone() };
+    for script in [
+        "cd sub; pwd; [[ -f value.txt ]]; cat *.txt; cd -; pwd; (cd sub); pwd",
+        "cd -- -; pwd; cd -; pwd; cd -LP sub; pwd",
+    ] {
+        let oracle = std::process::Command::new("/bin/bash")
+            .current_dir(&workspace)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &workspace)
+            .env("PWD", &workspace)
+            .args(["--noprofile", "--norc", "-c", script])
+            .output()
+            .unwrap();
+        assert_eq!(
+            execute(script, &host),
+            Ok((String::from_utf8(oracle.stdout).unwrap(), oracle.status.code().unwrap() as u8)),
+            "{script}"
+        );
+    }
+    assert_eq!(execute("cd ..", &host), Ok((String::new(), 1)));
+    std::fs::remove_dir_all(workspace).unwrap();
 }
 
 #[test]

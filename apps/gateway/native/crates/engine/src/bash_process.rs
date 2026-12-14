@@ -70,12 +70,25 @@ pub(super) fn run(
     search_path: &str,
     errors: &mut String,
 ) -> Result<(String, u8)> {
+    run_at(host, argv, input, environment, search_path, "", errors)
+}
+
+pub(super) fn run_at(
+    host: &BashWorkspace<'_>,
+    argv: &[String],
+    input: &str,
+    environment: &BTreeMap<String, String>,
+    search_path: &str,
+    cwd: &str,
+    errors: &mut String,
+) -> Result<(String, u8)> {
     host.checkpoint()?;
     let environment_bytes: usize = environment.iter().map(|(name, value)| name.len() + value.len()).sum();
     if environment_bytes > LIMIT { return Err("bash_environment_limit"); }
-    let Some(program) = host.resolve_external(
+    let Some(program) = host.resolve_external_at(
         &argv[0],
         search_path,
+        cwd,
     )? else {
         if errors.len() + argv[0].len() + 24 > LIMIT {
             return Err("bash_output_limit");
@@ -83,11 +96,19 @@ pub(super) fn run(
         errors.push_str(&format!("{}: command not found\n", argv[0]));
         return Ok((String::new(), 127));
     };
+    let directory_fd = super::open_workspace_directory(host.0, if cwd.is_empty() { "." } else { cwd })
+        .map_err(|_| "path_denied")?;
+    let directory_fd_number = directory_fd.as_raw_fd();
     let mut command = Command::new(&program);
     command.arg0(&argv[0]).args(&argv[1..]).current_dir(host.0).env_clear()
         .env("PATH", "/opt/node/bin:/usr/bin:/bin")
         .env("HOME", "/tmp")
         .env("LANG", "C.UTF-8");
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fchdir(directory_fd_number) == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+        });
+    }
     for (name, value) in environment {
         let bytes = name.as_bytes();
         if bytes.is_empty() || !(bytes[0] == b'_' || bytes[0].is_ascii_alphabetic())

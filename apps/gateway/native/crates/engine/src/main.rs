@@ -799,6 +799,7 @@ fn resolve_workspace_executable(
     workspace_root: &str,
     name: &str,
     search_path: &str,
+    cwd: &str,
 ) -> std::result::Result<Option<String>, &'static str> {
     if name.is_empty() {
         return Ok(None);
@@ -816,7 +817,7 @@ fn resolve_workspace_executable(
         let candidate = if candidate.is_absolute() {
             candidate.to_path_buf()
         } else {
-            std::path::Path::new(workspace_root).join(candidate)
+            workspace_relative_path(workspace_root, cwd, name).ok_or("path_denied")?
         };
         if candidate_is_executable(&candidate) {
             return candidate
@@ -832,11 +833,12 @@ fn resolve_workspace_executable(
         }
         let directory = std::path::Path::new(directory);
         let directory = if directory.as_os_str().is_empty() {
-            std::path::Path::new(workspace_root).to_path_buf()
+            workspace_relative_path(workspace_root, cwd, "").ok_or("path_denied")?
         } else if directory.is_absolute() {
             directory.to_path_buf()
         } else {
-            std::path::Path::new(workspace_root).join(directory)
+            workspace_relative_path(workspace_root, cwd, directory.to_str().ok_or("bash_invalid_utf8")?)
+                .ok_or("path_denied")?
         };
         let candidate = directory.join(name);
         if candidate.as_os_str().len() > 65_536 {
@@ -852,13 +854,27 @@ fn resolve_workspace_executable(
     Ok(None)
 }
 
+fn workspace_relative_path(root: &str, cwd: &str, path: &str) -> Option<std::path::PathBuf> {
+    let mut components = Vec::<&str>::new();
+    for part in cwd.split('/').chain(path.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." => { components.pop()?; }
+            value => components.push(value),
+        }
+    }
+    let mut result = std::path::PathBuf::from(root);
+    for part in components { result.push(part); }
+    Some(result)
+}
+
 struct BashWorkspace<'a>(&'a str, u64, bool, std::cell::RefCell<String>);
 
 impl qorkbot_bash::Host for BashWorkspace<'_> {
     fn environment(&self) -> BTreeMap<String, String> {
         BTreeMap::from([
             ("PATH".to_owned(), "/opt/node/bin:/usr/bin:/bin".to_owned()),
-            ("HOME".to_owned(), "/tmp".to_owned()),
+            ("HOME".to_owned(), WORKSPACE_ROOT.to_owned()),
             ("LANG".to_owned(), "C.UTF-8".to_owned()),
             ("PWD".to_owned(), self.0.to_owned()),
         ])
@@ -923,8 +939,24 @@ impl qorkbot_bash::Host for BashWorkspace<'_> {
         }
         bash_process::run(self, argv, input, environment, search_path, &mut self.3.borrow_mut())
     }
+    fn external_with_env_and_path_at(
+        &self,
+        argv: &[String],
+        input: &str,
+        environment: &BTreeMap<String, String>,
+        search_path: &str,
+        cwd: &str,
+    ) -> Result<(String, u8), &'static str> {
+        if !self.2 {
+            return Err("bash_external_process_denied");
+        }
+        bash_process::run_at(self, argv, input, environment, search_path, cwd, &mut self.3.borrow_mut())
+    }
     fn resolve_external(&self, name: &str, path: &str) -> Result<Option<String>, &'static str> {
-        resolve_workspace_executable(self.0, name, path)
+        resolve_workspace_executable(self.0, name, path, "")
+    }
+    fn resolve_external_at(&self, name: &str, path: &str, cwd: &str) -> Result<Option<String>, &'static str> {
+        resolve_workspace_executable(self.0, name, path, cwd)
     }
     fn diagnostic(&self, message: &str) -> Result<(), &'static str> {
         let mut stderr = self.3.borrow_mut();

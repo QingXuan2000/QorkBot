@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -180,6 +180,20 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(result.stdout).toMatch(/^\/opt\/node\/bin\/node\necho\ncommand-status:1\nverbose-status:1\nfile\n\/opt\/node\/bin\/node\nrestricted-status:127\nv\d+\.\d+\.\d+\n$/);
     expect(result.stderr).toContain('missing: not found\n');
     expect(result.exitCode).toBe(0);
+  }, 30000);
+
+  integration('keeps cd, relative files, and external process cwd inside the Bot workspace', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      "cd nested; pwd; cat note.txt; printf 'generated\\n' > written.txt; cat written.txt; node -p 'process.cwd()'; cd -; pwd; cd /workspace/bot/nested; cd ..; pwd; cd; pwd; cd /etc; echo outside-status:$?; pwd; cd link; echo symlink-status:$?; pwd", 'process');
+    mkdirSync(join(workspace!, 'nested'));
+    writeFileSync(join(workspace!, 'nested', 'note.txt'), 'nested file\n', { mode: 0o400 });
+    symlinkSync('/etc', join(workspace!, 'link'), 'dir');
+    const result = await executor.execute({ toolCallId });
+    if (result.toolName !== 'bash') throw new Error('Expected Bash execution result');
+    expect(result).toMatchObject({ stdout: '/workspace/bot/nested\nnested file\ngenerated\n/workspace/bot/nested\n/workspace/bot\n/workspace/bot\n/workspace/bot\n/workspace/bot\noutside-status:1\n/workspace/bot\nsymlink-status:1\n/workspace/bot\n', exitCode: 0 });
+    expect(result.stderr).toContain('cd: /etc: no such directory\n');
+    expect(result.stderr).toContain('cd: link: no such directory\n');
+    expect(existsSync(join(workspace!, 'nested', 'written.txt'))).toBe(false);
   }, 30000);
 
   integration('limits overlay output without returning partial results', async () => {
