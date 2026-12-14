@@ -42,6 +42,26 @@ export async function runSoak({ seconds, outputPath, concurrency, contextResetEv
       return { available: false, error: error instanceof Error ? error.message : String(error) };
     }
   };
+  const storageDetailOnExit = () => {
+    if (process.env.QORKBOT_S7_STORAGE_DETAIL !== '1') return { enabled: false };
+    try {
+      const snapshot = storageObjects();
+      if (!snapshot.available) return { enabled: true, available: false, error: snapshot.error };
+      const tables = snapshot.topObjects.filter((object) => object.type === 'table').slice(0, 12);
+      return store.read(db => ({ enabled: true, available: true, tables: tables.map(({ name, allocatedBytes, payloadBytes }) => {
+        const identifier = '"' + name.replaceAll('"', '""') + '"';
+        const columns = db.prepare(`PRAGMA table_info(${identifier})`).all();
+        const payloadColumns = columns.filter((column) => /TEXT|CHAR|CLOB|JSON|BLOB/i.test(column.type));
+        const columnBytes = payloadColumns.map((column, index) =>
+          `SUM(COALESCE(length(CAST("${column.name.replaceAll('"', '""')}" AS BLOB)),0)) AS c${index}`).join(',');
+        const row = db.prepare(`SELECT COUNT(*) AS rowCount${columnBytes ? ',' + columnBytes : ''} FROM ${identifier}`).get();
+        return { name, rowCount: Number(row.rowCount), allocatedBytes, payloadBytes,
+          payloadBytesByColumn: Object.fromEntries(payloadColumns.map((column, index) => [column.name, Number(row['c' + index] ?? 0)])) };
+      }) }));
+    } catch (error) {
+      return { enabled: true, available: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  };
   let waves = 0, checked = 0, contextResets = 0, last = 0;
   const tools = ['read', 'glob', 'grep'];
   const rows = [];
@@ -99,9 +119,10 @@ export async function runSoak({ seconds, outputPath, concurrency, contextResetEv
     } while (true);
     const totals = store.read(db => db.prepare('SELECT COUNT(*) AS n, COUNT(DISTINCT anchor_key) AS groups FROM execution_instances').get());
     if (totals.n !== checked || totals.groups !== checked) throw new Error('Execution count or resource group mismatch');
-    await record({ type: 'completed', waves, checked, contextResets, duration72h: seconds >= 259200 && last >= 259200000 });
+    await record({ type: 'completed', waves, checked, contextResets, duration72h: seconds >= 259200 && last >= 259200000,
+      storageDetail: storageDetailOnExit() });
   } catch (error) {
-    await record({ type: 'failed', waves, checked, contextResets, error: error.name });
+    await record({ type: 'failed', waves, checked, contextResets, error: error.name, storageDetail: storageDetailOnExit() });
     throw error;
   } finally {
     delay.disable();
