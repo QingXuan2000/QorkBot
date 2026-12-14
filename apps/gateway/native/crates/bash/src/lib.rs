@@ -1079,6 +1079,8 @@ impl Run<'_> {
             Part::Comsub(x) if matches!(x.kind(), ComsubKind::Dollar | ComsubKind::Backtick) => {
                 let mut v = String::new();
                 let mut child = s.clone();
+                // Bash clears errexit in command substitutions unless inherit_errexit/POSIX mode is enabled.
+                child.errexit = false;
                 self.list(&mut child, x.body(), "", &mut v)?;
                 self.substitution_status = Some(child.status);
                 Ok(v.trim_end_matches('\n').into())

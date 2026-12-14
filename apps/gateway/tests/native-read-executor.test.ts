@@ -145,6 +145,14 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(result).toMatchObject({ stdout: 'recovered\nafter\n', stderr: '', exitCode: 1 });
   }, 30000);
 
+  integration('matches Bash errexit behavior inside command substitutions', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      'set -e; value=$(false; echo substitution-continued); echo "$value"; echo parent-continued; value=$(set -e; false; echo inner-never); echo parent-never', 'process');
+    const result = await executor.execute({ toolCallId });
+    if (result.toolName !== 'bash') throw new Error('Expected Bash execution result');
+    expect(result).toMatchObject({ stdout: 'substitution-continued\nparent-continued\n', stderr: '', exitCode: 1 });
+  }, 30000);
+
   integration('limits overlay output without returning partial results', async () => {
     const {executor,toolCallId} = await bashFixture('yes long', 'process');
     await expect(executor.execute({toolCallId})).rejects.toThrow('bash_output_limit');

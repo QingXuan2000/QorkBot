@@ -90,6 +90,8 @@ fn compare_gnu_bash() {
         r#"set -e; true && false; echo unreachable"#,
         r#"set -e; while false; do echo no; done; echo after-loop"#,
         r#"set -e; ! false; ! true || echo inverted-recovery; echo after-negation"#,
+        r#"set -e; value=$(false; echo substitution-continued); echo "$value"; echo parent-continued"#,
+        r#"set -e; value=$(set -e; false; echo never); echo parent-never"#,
         r#"set -euo pipefail; false || echo recovered; echo after; set +eu; set +o pipefail; set -- first second; echo "$2""#,
         r#"set -euo pipefail; false | true; echo unreachable"#,
         r#"set first 'two words'; printf '<%s>\n' "$@""#,
