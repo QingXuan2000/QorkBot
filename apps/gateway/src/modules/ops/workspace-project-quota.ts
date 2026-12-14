@@ -123,7 +123,10 @@ export class WorkspaceProjectQuotaVerifier {
     try {
       const entry = (await this.#readManifest()).get(botId);
       if (!entry) return false;
+      const declaredWorkspace = await lstat(workspacePath);
+      if (!declaredWorkspace.isDirectory() || declaredWorkspace.isSymbolicLink()) return false;
       const canonicalWorkspace = await realpath(workspacePath);
+      if (resolve(workspacePath) !== canonicalWorkspace) return false;
       const workspaceStat = await lstat(canonicalWorkspace);
       if (!workspaceStat.isDirectory() || workspaceStat.isSymbolicLink()
         || createHash('sha256').update(canonicalWorkspace).digest('hex') !== entry.workspaceSha256) return false;

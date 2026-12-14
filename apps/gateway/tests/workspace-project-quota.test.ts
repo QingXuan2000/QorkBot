@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -88,6 +88,17 @@ describe('Workspace project quota verifier', () => {
 
     const malformed = await fixture({ invalidManifest: true });
     await expect(malformed.verifier.verify('demo-bot', malformed.workspace, 1)).resolves.toBe(false);
+  });
+
+  it('rejects a workspace reached through a symlink alias even when it resolves to the registered directory', async () => {
+    const { workspace, verifier } = await fixture();
+    const finalAlias = join(temporaryRoot!, 'workspace-link');
+    await symlink(workspace, finalAlias, 'dir');
+    await expect(verifier.verify('demo-bot', finalAlias, 1)).resolves.toBe(false);
+
+    const parentAlias = join(temporaryRoot!, 'parent-link');
+    await symlink(temporaryRoot!, parentAlias, 'dir');
+    await expect(verifier.verify('demo-bot', join(parentAlias, 'workspace'), 1)).resolves.toBe(false);
   });
 
   it('rejects mismatched project ID, missing inheritance, wrong filesystem limits, and exhausted headroom', async () => {

@@ -30,4 +30,6 @@ It records a read-only manifest at `/etc/qorkbot/project-quotas.tsv` with Bot ID
 
 ## Gateway integration status
 
-The Gateway does not yet consume this manifest or validate the project ID and limits during startup or before a Mutation. Keep persistent Write/Edit disabled until those checks are implemented and tested. Run the Gateway as an unprivileged service without `CAP_SYS_RESOURCE`; the systemd unit in this repository clears the capability bounding set.
+Before a Mutation, the Gateway reads this manifest and verifies the Bot ID, canonical workspace-path digest, project ID, inherited project-quota flag, byte/inode limits, and requested temporary-growth headroom. Missing or untrusted manifest data fails closed. The workspace path must be canonical; final-directory symlinks and paths reached through symlinked parents are rejected.
+
+This preflight does not replace the kernel quota: run the Gateway as an unprivileged service without `CAP_SYS_RESOURCE`; the systemd unit in this repository clears the capability bounding set. Write/Edit capability publication remains disabled pending the remaining production quota, recovery, and release gates.
