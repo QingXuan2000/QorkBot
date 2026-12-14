@@ -1585,7 +1585,7 @@ impl Run<'_> {
         let mut keep = false;
         let mut glob = false;
         let mut protected = false;
-        for part in w.parts().iter() {
+        for (part_index, part) in w.parts().iter().enumerate() {
             let p = part.get();
             if let Part::DQuote(quoted) | Part::Locale(quoted) = p {
                 let mut saw_part = false;
@@ -1618,12 +1618,23 @@ impl Run<'_> {
                 }
                 continue;
             }
-            let v = self.part(s, p)?;
+            let mut v = self.part(s, p)?;
             self.charge(v.len())?;
             let split = matches!(p, Part::Param(_) | Part::Comsub(_));
             let quoted = !split && !matches!(p, Part::Lit(_));
-            if !quoted && v.starts_with('~') {
-                return Err(UNSUPPORTED);
+            if !quoted && part_index == 0 && matches!(p, Part::Lit(_)) && v.starts_with('~') {
+                let whole_prefix = v == "~" && parts.len() == 1;
+                if whole_prefix || v.starts_with("~/") {
+                    let home = s.vars.get("HOME").ok_or(UNSUPPORTED)?;
+                    if home.is_empty() {
+                        return Err(UNSUPPORTED);
+                    }
+                    let expanded = format!("{home}{}", &v[1..]);
+                    self.workspace_path(s, &expanded)?;
+                    v = expanded;
+                } else if !(v == "~" && parts.len() > 1) {
+                    return Err(UNSUPPORTED);
+                }
             }
             if glob::has_meta(v.as_bytes(), s.extglob) {
                 protected |= quoted;

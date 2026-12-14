@@ -252,6 +252,19 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(workerPool!.activeCount).toBe(0);
   }, 30000);
 
+  integration('expands the leading tilde only to the Sandbox workspace home', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      "printf 'home:<%s>\\n' ~; printf 'path:<%s>\\n' ~/hello.txt; cat ~/hello.txt",
+      'process');
+    const result = await executor.execute({ toolCallId });
+    expect(result).toMatchObject({
+      stdout: 'home:</workspace/bot>\npath:</workspace/bot/hello.txt>\nRegistry-backed isolated read\n',
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
   integration('unsets functions separately from variables in the Native Bash engine', async () => {
     const { executor, toolCallId } = await bashFixture(
       'f(){ echo function; }; f=shadow; unset -v f; f; echo variable:${f-unset}; unset -f f; f; echo status:$?', 'process');

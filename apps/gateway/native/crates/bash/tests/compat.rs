@@ -889,3 +889,42 @@ fn compare_gnu_nocaseglob() {
     );
     fs::remove_dir_all(workspace).unwrap();
 }
+
+struct TildeHost;
+impl Host for TildeHost {
+    fn read(&self, _: &str) -> Result<String, &'static str> { Err("read_denied") }
+    fn glob(&self, _: &str) -> Result<Vec<String>, &'static str> { Err("glob_denied") }
+    fn environment(&self) -> std::collections::BTreeMap<String, String> {
+        std::collections::BTreeMap::from([
+            ("HOME".into(), "/workspace/bot".into()),
+            ("PWD".into(), "/workspace/bot".into()),
+            ("USER".into(), "tester".into()),
+        ])
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn compare_gnu_leading_tilde_expansion() {
+    use std::{fs, process::Command, time::SystemTime};
+
+    let unique = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let workspace = std::env::temp_dir().join(format!("qorkbot-tilde-{unique}"));
+    fs::create_dir(&workspace).unwrap();
+    let script = "printf 'home:<%s>\\n' ~; printf 'path:<%s>\\n' ~/file.txt; printf 'quoted:<%s>\\n' ~\"$USER\"";
+    let oracle = Command::new("/bin/bash")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", "/workspace/bot")
+        .env("USER", "tester")
+        .args(["--noprofile", "--norc", "-c", script])
+        .current_dir(&workspace)
+        .output()
+        .unwrap();
+    assert!(oracle.stderr.is_empty(), "{}", String::from_utf8_lossy(&oracle.stderr));
+    assert_eq!(
+        execute(script, &TildeHost),
+        Ok((String::from_utf8(oracle.stdout).unwrap(), oracle.status.code().unwrap() as u8))
+    );
+    fs::remove_dir_all(workspace).unwrap();
+}
