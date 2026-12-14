@@ -64,7 +64,7 @@ WSL Ubuntu 26.04 登录 shell correctly resolves the pinned Linux Node.js 26.13.
 
 ## Project-quota probe — 2026-12-14
 
-The active WSL2 kernel (`6.18.58.1-microsoft-standard-WSL2`) successfully formatted and loop-mounted a disposable 64 MiB ext4 image with `project,quota`; `findmnt` reported `prjquota`. The disposable image and mount were removed after each probe. This establishes that the kernel accepts the feature and mount option, but does not establish enforcement: a direct `Q_SETQUOTA` call returned success, while an oversized write was not rejected. The project-quota limit setup and enforcement path therefore remains unverified. The actual Bot workspace filesystem `/dev/sdd` still lacks the feature and was not modified.
+The active WSL2 kernel (`6.18.58.1-microsoft-standard-WSL2`) successfully formatted and loop-mounted a disposable 64 MiB ext4 image with `project,quota`, initialized its project quota inode using `-E quotatype=prjquota -I 256`, and mounted it with `prjquota`. A 4 KiB project hard limit was read back through `Q_GETQUOTA`; an oversized write by the unprivileged `nobody` account failed with `Disk quota exceeded`. The earlier root-run write was not a valid enforcement check because a process with `CAP_SYS_RESOURCE` may exceed a hard quota. The disposable image and mount were removed. This verifies ext4 project quota enforcement on a disposable image, not deployment integration. The actual Bot workspace filesystem `/dev/sdd` still lacks the project feature and was not modified.
 
 ## Still required
 
