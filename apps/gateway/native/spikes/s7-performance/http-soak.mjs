@@ -16,6 +16,32 @@ export async function runSoak({ seconds, outputPath, concurrency, contextResetEv
     await file.writeFile(JSON.stringify({ at: new Date().toISOString(), elapsedMs: elapsed(), ...data }) + '\n');
     await file.sync();
   };
+  const storageObjects = () => {
+    try {
+      return store.read(db => {
+        const objects = db.prepare(`WITH object_pages AS (
+          SELECT schema.type, pages.name, SUM(pages.pgsize) AS allocatedBytes,
+            SUM(pages.payload) AS payloadBytes, COUNT(*) AS pageCount
+          FROM dbstat AS pages JOIN sqlite_schema AS schema ON schema.name=pages.name
+          WHERE schema.type IN ('table','index')
+          GROUP BY schema.type,pages.name
+        )
+        SELECT type,name,allocatedBytes,payloadBytes,pageCount,
+          SUM(allocatedBytes) OVER () AS accountedBytes
+        FROM object_pages ORDER BY allocatedBytes DESC,name LIMIT 32`).all();
+        const pageCount = Number((db.prepare('PRAGMA page_count').get()).page_count);
+        const pageSize = Number((db.prepare('PRAGMA page_size').get()).page_size);
+        const accountedBytes = Number(objects[0]?.accountedBytes ?? 0);
+        return { available: true, pageCount, pageSize, databaseBytes: pageCount * pageSize,
+          accountedBytes, otherBytes: Math.max(0, pageCount * pageSize - accountedBytes),
+          topObjects: objects.map(({ type, name, allocatedBytes, payloadBytes, pageCount: pages }) => ({
+            type, name, allocatedBytes: Number(allocatedBytes), payloadBytes: Number(payloadBytes), pages: Number(pages),
+          })) };
+      });
+    } catch (error) {
+      return { available: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  };
   let waves = 0, checked = 0, contextResets = 0, last = 0;
   const tools = ['read', 'glob', 'grep'];
   const rows = [];
@@ -63,7 +89,7 @@ export async function runSoak({ seconds, outputPath, concurrency, contextResetEv
         const storage = { databaseBytes: (await stat(db)).size, walBytes: wal.size,
           availableBytes: fs.bavail * fs.bsize, freeInodes: fs.ffree };
         last = elapsed();
-        await record({ type: 'window', elapsedMs: last, storage, waves, checked, contextResets, byTool, rss: process.memoryUsage().rss,
+        await record({ type: 'window', elapsedMs: last, storage, storageObjects: storageObjects(), waves, checked, contextResets, byTool, rss: process.memoryUsage().rss,
           eventLoopP95Ms: delay.percentile(95) / 1e6, eventLoopMaxMs: delay.max / 1e6,
           ...(phaseSnapshot ? { phaseDiagnostics: phaseSnapshot() } : {}) });
         rows.length = 0;
