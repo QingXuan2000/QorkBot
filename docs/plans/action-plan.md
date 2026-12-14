@@ -7687,3 +7687,5 @@ GW-09 Shell builtin 增量：参考 OMP 19.4.9 `builtins/vars.rs::let_`，接入
 GW-09 条件测试增量：按 OMP 19.4.9 `builtins/test.rs` 将 `test -v name` / `[ -v name ]` 接入自研 Shell State，检查已设置标量、数组索引元素和位置参数；索引表达式使用现有有界算术 evaluator。GNU Bash 差分、真实 Native Sandbox E2E、Native release/Engine smoke 与 `pnpm check` 均通过；整体 Shell 兼容与发布验收继续进行。
 
 GW-09 参数语义增量：$0 与 ${#0} 现映射到固定调用名 bash，与 bash -c SCRIPT bash 的命令名行为一致，避免 Gateway 的内联 Bash 请求表现为未支持参数。GNU Bash 差分、真实 Native Sandbox E2E、Native release/Engine smoke 与 `pnpm check` 均通过；完整 Bash 参数语义仍在推进。
+
+GW-09 参数语义增量：特殊参数 $- 现按 invocation-local 状态返回已启用的 e/u 标志，对应 OMP ParamRef::Flags；未实现的启动器、交互和作业控制标志不伪报。GNU Bash 选项开关差分、Native Sandbox E2E、Native release/Engine smoke 与 pnpm check 均通过；Shell 其他选项与发布门仍未完成。

@@ -1212,6 +1212,12 @@ impl Run<'_> {
                     ParamName::Special(Special::At | Special::Star) => Some(s.args.join(" ")),
                     ParamName::Special(Special::Status) => Some(s.status.to_string()),
                     ParamName::Special(Special::Count) => Some(s.args.len().to_string()),
+                    ParamName::Special(Special::Flags) => {
+                        let mut flags = String::new();
+                        if s.errexit { flags.push('e'); }
+                        if s.nounset { flags.push('u'); }
+                        Some(flags)
+                    },
                     _ => return Err(UNSUPPORTED),
                 };
                 let length_of_set_array_hole = matches!(x.op(), ParamOp::Length)
