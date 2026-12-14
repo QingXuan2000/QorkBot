@@ -4,8 +4,9 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { assertOwnershipInvariant } from '../../../src/modules/store/sqlite-store.ts';
 
 export async function runSoak({ seconds, outputPath, concurrency, contextResetEvery = 0, dataDir, store, sample, summarize,
-  signal, phaseSnapshot }) {
+  signal, phaseSnapshot, resetContext }) {
   if (!Number.isSafeInteger(seconds) || seconds <= 0) throw new Error('Invalid soak duration');
+  if (contextResetEvery > 0 && typeof resetContext !== 'function') throw new Error('Context rotation callback is required.');
   await mkdir(dirname(outputPath), { recursive: true });
   const file = await open(outputPath, 'wx', 0o600);
   const start = performance.now();
@@ -42,6 +43,9 @@ export async function runSoak({ seconds, outputPath, concurrency, contextResetEv
       contextResets += results.filter((result) => result.contextReset === true).length;
       rows.push(...results.map(row => ({ ...row, tool })));
       waves++;
+      if (contextResetEvery > 0 && waves % contextResetEvery === 0) {
+        await Promise.all(Array.from({ length: concurrency }, (_, lane) => resetContext(lane)));
+      }
       if (waves % tools.length !== 0) continue;
       if (elapsed() - last >= 60000 || elapsed() >= seconds * 1000) {
         store.read(assertOwnershipInvariant);
@@ -71,7 +75,7 @@ export async function runSoak({ seconds, outputPath, concurrency, contextResetEv
     if (totals.n !== checked || totals.groups !== checked) throw new Error('Execution count or resource group mismatch');
     await record({ type: 'completed', waves, checked, contextResets, duration72h: seconds >= 259200 && last >= 259200000 });
   } catch (error) {
-    await record({ type: 'failed', waves, checked, error: error.name });
+    await record({ type: 'failed', waves, checked, contextResets, error: error.name });
     throw error;
   } finally {
     delay.disable();

@@ -366,7 +366,6 @@ async function sample(base, keys, lane, tool, wave) {
     nativeExecutorSamples.delete(toolCallId);
     const endToEndMs = Number(process.hrtime.bigint() - started) / 1e6;
     const contextReset = contextResetEvery > 0 && (wave + 1) % contextResetEvery === 0;
-    if (contextReset) await resetBotContext(botId);
     return { runId: admission.runId, toolCallId, admissionMs, nativeToolExecutionMs, nativeLifecycleMs,
       endToEndMs, contextReset };
   }
@@ -447,6 +446,7 @@ async function main() {
     collectingDiagnostics = phaseDiagnostics;
     return runSoak({ dataDir, seconds: Number(process.env.QORKBOT_S7_SOAK_SECONDS), outputPath, concurrency, contextResetEvery,
       signal: soakAbort.signal, phaseSnapshot: soakPhaseSnapshot, store: gateway.runtime.store, summarize,
+      resetContext: (lane) => resetBotContext('s7-http-bot-' + lane),
       sample: (lane, tool, wave) => sample(base, keys, lane, tool, wave) });
   }
   const delay = monitorEventLoopDelay({ resolution: 1 }), samples = [], waves = [];
@@ -461,6 +461,9 @@ async function main() {
       const results = await Promise.all(Array.from({ length: concurrency }, (_, lane) => sample(base, keys, lane, tool, wave)));
       const waveMs = Number(process.hrtime.bigint() - started) / 1e6;
       if (wave >= warmup) { samples.push(...results.map((result) => ({ tool, ...result }))); waves.push(waveMs); }
+      if (contextResetEvery > 0 && (wave + 1) % contextResetEvery === 0) {
+        await Promise.all(Array.from({ length: concurrency }, (_, lane) => resetBotContext('s7-http-bot-' + lane)));
+      }
       if ((wave + 1) % 100 === 0) console.log(JSON.stringify({ progress: { tool, completedWaves: wave + 1, totalWaves: warmup + measured } }));
       }
       eventLoopDelayByTool[tool] = { p95: Number(delay.percentile(95)) / 1e6,

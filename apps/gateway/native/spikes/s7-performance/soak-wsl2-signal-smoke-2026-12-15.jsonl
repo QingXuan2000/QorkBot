@@ -1,0 +1,2 @@
+{"at":"2026-12-14T22:46:09.820Z","elapsedMs":0,"type":"start","seconds":3600,"concurrency":4,"contextResetEvery":3,"mockProvider":true,"node":"v26.13.0"}
+{"at":"2026-12-14T22:46:25.684Z","elapsedMs":15864,"type":"failed","waves":12,"checked":48,"error":"AbortError"}
