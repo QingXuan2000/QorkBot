@@ -187,6 +187,20 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(workerPool!.activeCount).toBe(0);
   }, 30000);
 
+  integration('exposes FUNCNAME across nested functions and source frames', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      'echo main:${FUNCNAME[0]}:${#FUNCNAME[@]}; inline() { echo inline:${FUNCNAME[0]}:${FUNCNAME[1]}:${#FUNCNAME[@]}; }; inline; source init.sh; nested',
+      'process');
+    writeFileSync(join(workspace!, 'init.sh'), 'echo source:${FUNCNAME[0]}:${#FUNCNAME[@]}; nested() { echo nested:${FUNCNAME[0]}:${FUNCNAME[1]}:${FUNCNAME[2]}:${#FUNCNAME[@]}; }; nested\n');
+    const result = await executor.execute({ toolCallId });
+    expect(result).toMatchObject({
+      stdout: 'main::0\ninline:inline::1\nsource::0\nnested:nested:source::2\nnested:nested:::1\n',
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
   integration('searches the workspace PATH when Bash sourcepath is enabled', async () => {
     const { executor, toolCallId } = await bashFixture(
       'PATH=/workspace/bot/scripts:/usr/bin:/bin; source path-init.sh; echo sourced:$PATH_SOURCE; source -p /workspace/bot/scripts path-init.sh; echo explicit:$PATH_SOURCE; source -p /etc path-init.sh; echo outside:$?; shopt -q sourcepath; echo default:$?; shopt -u sourcepath; source path-init.sh; echo disabled:$?; shopt -s sourcepath; source path-init.sh; echo enabled:$?:$PATH_SOURCE',
