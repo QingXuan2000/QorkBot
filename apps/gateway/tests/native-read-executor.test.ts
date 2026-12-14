@@ -278,6 +278,19 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(workerPool!.activeCount).toBe(0);
   }, 30000);
 
+  integration('matches OMP non-TTY read behavior for silent and readline options', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      `read -s silent <<< 'silent input'; read -e line <<< 'edit input'; read -E line2 <<< 'edit E input'; read -i initial line3 <<< 'actual input'; printf '<%s>|<%s>|<%s>|<%s>\n' "$silent" "$line" "$line2" "$line3"`,
+      'process');
+    const result = await executor.execute({ toolCallId });
+    expect(result).toMatchObject({
+      stdout: '<silent input>|<edit input>|<edit E input>|<actual input>\n',
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
   integration('expands simple assignment tilde prefixes through the Sandbox home', async () => {
     const { executor, toolCallId } = await bashFixture(
       "FILE=~/hello.txt; PATH=~/bin:~/sbin; printf 'file:<%s>\\n' \"$FILE\"; cat \"$FILE\"; printf 'path:<%s>\\n' \"$PATH\"; USER=tester; MIXED=~\"$USER\"; printf 'mixed:<%s>\\n' \"$MIXED\"; cd nested; printf 'dirs:<%s>:<%s>\\n' ~+ ~-; cat ~+/hello.txt; cat ~-/hello.txt",

@@ -2978,6 +2978,13 @@ impl Run<'_> {
                 while let Some(option) = a.get(names_index) {
                     match *option {
                         "-r" => raw = true,
+                        // The Bash Tool supplies finite, non-TTY stdin. OMP read
+                        // applies these terminal features only to a TTY.
+                        "-s" | "-e" | "-E" => {}
+                        "-i" => {
+                            names_index += 1;
+                            let _initial_text = a.get(names_index).ok_or(UNSUPPORTED)?;
+                        }
                         "-d" | "-n" | "-N" => {
                             let flag = *option;
                             names_index += 1;

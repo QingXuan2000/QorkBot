@@ -278,6 +278,7 @@ fn compare_gnu_bash() {
         r#"read -r <<< 'one two'; printf '<%s>\n' "$REPLY""#,
         r#"read -- <<< 'one two'; printf '<%s>\n' "$REPLY""#,
         r#"read -p 'Name: ' value <<< 'Ada'; printf '<%s>\n' "$value""#,
+        r#"read -s silent <<< 'silent input'; read -e line <<< 'edit input'; read -E line2 <<< 'edit E input'; read -i initial line3 <<< 'actual input'; printf '<%s>|<%s>|<%s>|<%s>\n' "$silent" "$line" "$line2" "$line3""#,
         r#"read -p 'Items: ' -a values <<< 'one two'; printf '<%s>\n' "${values[@]}""#,
         r#"read first rest <<< 'one two three'; printf '<%s>|<%s>\n' "$first" "$rest""#,
         r#"read -a values <<< 'one two three'; printf '<%s>\n' "${values[@]}""#,
