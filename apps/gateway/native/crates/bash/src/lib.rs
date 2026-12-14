@@ -1242,6 +1242,21 @@ impl Run<'_> {
                             Err("bash_parameter_error")
                         }
                     },
+                    ParamOp::Transform(transform) => {
+                        if x.index().is_some() { return Err(UNSUPPORTED); }
+                        let value = val.unwrap_or_default();
+                        match transform {
+                            b'Q' => Ok(quote_for_printf(&value, true)),
+                            b'U' => Ok(value.to_uppercase()),
+                            b'L' => Ok(value.to_lowercase()),
+                            b'u' => {
+                                let mut characters = value.chars();
+                                let Some(first) = characters.next() else { return Ok(value) };
+                                Ok(first.to_uppercase().chain(characters).collect())
+                            }
+                            _ => Err(UNSUPPORTED),
+                        }
+                    }
                     ParamOp::Default { colon, word } => match val {
                         Some(v) if !colon || !v.is_empty() => Ok(v),
                         _ => self.scalar(s, word),

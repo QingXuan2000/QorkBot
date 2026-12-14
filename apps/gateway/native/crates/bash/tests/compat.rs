@@ -358,6 +358,7 @@ fn compare_gnu_bash() {
         r#"x=abc; echo "${x/b/&X}""#,
         r#"VALUE=loaded; reference=VALUE; echo "${!reference}""#,
         r#"VALUE=ready; echo "${VALUE?required}" "${VALUE:?required}""#,
+        r#"value='hello world'; lower=ready; upper=LOUD; echo ${value@Q}:${lower@U}:${upper@L}:${lower@u}"#,
     ] {
         let oracle = std::process::Command::new("/bin/bash")
             .env_clear()
