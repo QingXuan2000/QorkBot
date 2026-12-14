@@ -147,6 +147,18 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(result).toMatchObject({ stdout: 'default:0\npipefail:1\nreset:0\n', stderr: '', exitCode: 0 });
   }, 30000);
 
+  integration('exposes OMP-compatible PIPESTATUS through the Native Bash evaluator', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      `false | true; printf 'pipe:%s,%s scalar:%s len:%s\\n' "\${PIPESTATUS[@]}" "$PIPESTATUS" "\${#PIPESTATUS[@]}"; set -o pipefail; false | true; printf 'pipefail:%s:%s,%s\\n' "$?" "\${PIPESTATUS[@]}"`,
+      'process');
+    expect(await executor.execute({ toolCallId })).toMatchObject({
+      stdout: 'pipe:1,0 scalar:1 len:2\npipefail:1:1,0\n',
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
   integration('enforces nounset for shell expansion while preserving fallback and empty-value semantics', async () => {
     const { executor, toolCallId } = await bashFixture(
       'set -u; value=; echo "${missing:-fallback}:$value"; set +u; echo "$missing"', 'process');

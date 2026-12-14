@@ -415,6 +415,7 @@ fn compare_gnu_bash() {
         r#"echo "$(printf '%s\n' abc)" "#,
         r#"false && echo no || echo $?; ! true"#,
         r#"false | true; echo default:$?; set -o pipefail; false | true; echo pipefail:$?; set +o pipefail; false | true; echo reset:$?"#,
+        r#"false | true; printf 'pipe:%s,%s scalar:%s len:%s\n' "${PIPESTATUS[@]}" "$PIPESTATUS" "${#PIPESTATUS[@]}"; set -o pipefail; false | true; printf 'pipefail:%s:%s,%s\n' "$?" "${PIPESTATUS[@]}"; true; printf 'single:%s:%s\n' "${PIPESTATUS[@]}" "$PIPESTATUS""#,
         r#"set -e; false || echo recovered; if false; then echo no; fi; echo after-if; false | true; echo pipeline-safe; set -o pipefail; false | true; echo unreachable"#,
         r#"set -e; true && false; echo unreachable"#,
         r#"set -e; while false; do echo no; done; echo after-loop"#,
@@ -579,6 +580,15 @@ fn compare_gnu_bash() {
             "{script}"
         );
     }
+}
+
+#[test]
+fn exposes_pipe_statuses_from_the_last_pipeline() {
+    let script = r#"false | true; printf 'pipe:%s,%s scalar:%s len:%s\n' "${PIPESTATUS[@]}" "$PIPESTATUS" "${#PIPESTATUS[@]}"; set -o pipefail; false | true; printf 'pipefail:%s:%s,%s\n' "$?" "${PIPESTATUS[@]}"; true; printf 'single:%s:%s\n' "${PIPESTATUS[@]}" "$PIPESTATUS""#;
+    assert_eq!(
+        execute(script, &NoIo),
+        Ok(("pipe:1,0 scalar:1 len:2\npipefail:1:1,0\nsingle:0:0\n".into(), 0)),
+    );
 }
 
 #[test]

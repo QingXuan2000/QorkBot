@@ -164,6 +164,7 @@ struct State {
     args: Vec<String>,
     locals: Vec<BTreeMap<String, SavedBinding>>,
     status: u8,
+    pipe_statuses: Vec<u8>,
     exit: bool,
     returning: bool,
     source_depth: usize,
@@ -614,7 +615,7 @@ pub fn execute(source: &str, host: &dyn Host) -> Result<(String, u8)> {
         substitution_status: None,
         errexit_suppression: 0,
     };
-    let mut state = State { braceexpand: true, sourcepath: true, ..State::default() };
+    let mut state = State { braceexpand: true, sourcepath: true, pipe_statuses: vec![0], ..State::default() };
     let mut environment_bytes = 0usize;
     for (name, value) in environment {
         let bytes = name.as_bytes();
@@ -941,6 +942,7 @@ impl Run<'_> {
         if s.pipefail {
             code = stage_codes.iter().rev().copied().find(|status| *status != 0).unwrap_or(code);
         }
+        s.pipe_statuses = stage_codes;
         s.status = if p.bang() { u8::from(code == 0) } else { code };
         if s.errexit && s.status != 0 && !errexit_exempt && !p.bang() && self.errexit_suppression == 0 {
             s.exit = true;
@@ -1289,6 +1291,9 @@ impl Run<'_> {
         if name == "BASH_LINENO" {
             return s.call_lines.iter().rev().map(u32::to_string).collect();
         }
+        if name == "PIPESTATUS" {
+            return s.pipe_statuses.iter().map(u8::to_string).collect();
+        }
         s.arrays.get(name).map(|array| array.iter().flatten().cloned().collect()).unwrap_or_default()
     }
 
@@ -1296,7 +1301,7 @@ impl Run<'_> {
         match name {
             "BASH_SOURCE" => !s.source_frames.is_empty(),
             "FUNCNAME" => s.function_frames.iter().any(Option::is_some),
-            "BASH_LINENO" => true,
+            "BASH_LINENO" | "PIPESTATUS" => true,
             _ => s.arrays.contains_key(name),
         }
     }
@@ -1497,7 +1502,7 @@ impl Run<'_> {
                     match x.index() {
                         Some(Subscript::Expr(index)) => {
                             let index = self.array_index(s, index)?;
-                            let value = if matches!(variable, "BASH_SOURCE" | "FUNCNAME" | "BASH_LINENO") {
+                            let value = if matches!(variable, "BASH_SOURCE" | "FUNCNAME" | "BASH_LINENO" | "PIPESTATUS") {
                                 self.array_values(s, variable).get(index).cloned()
                             } else {
                                 s.arrays.get(variable).and_then(|a| a.get(index)).and_then(Clone::clone)
@@ -1510,7 +1515,7 @@ impl Run<'_> {
                             self.array_values(s, variable)
                         }
                         None => {
-                            let value = if matches!(variable, "BASH_SOURCE" | "FUNCNAME" | "BASH_LINENO") {
+                            let value = if matches!(variable, "BASH_SOURCE" | "FUNCNAME" | "BASH_LINENO" | "PIPESTATUS") {
                                 self.array_values(s, variable).first().cloned()
                             } else {
                                 s.arrays.get(variable).and_then(|a| a.first()).and_then(Clone::clone)
@@ -1523,7 +1528,7 @@ impl Run<'_> {
                 let val = match name {
                     ParamName::Var(n) => {
                         if x.index().is_some() { array_reference_is_set.then(|| array_values.join(" ")) }
-                        else if matches!(text(n)?, "BASH_SOURCE" | "FUNCNAME" | "BASH_LINENO") { array_values.first().cloned() }
+                        else if matches!(text(n)?, "BASH_SOURCE" | "FUNCNAME" | "BASH_LINENO" | "PIPESTATUS") { array_values.first().cloned() }
                         else { s.vars.get(text(n)?).cloned().or_else(|| array_values.first().cloned()) }
                     }
                     ParamName::Positional(0) if x.index().is_none() => Some("bash".to_owned()),
