@@ -98,6 +98,14 @@ fn here_documents_expand_into_invocation_stdin() {
         execute("read line <<-EOF\n\tstripped\n\tEOF\necho \"$line\"", &host).unwrap(),
         ("stripped\n".into(), 0),
     );
+    assert_eq!(
+        execute(
+            "read line <<FIRST <<SECOND\nfirst\nFIRST\nsecond\nSECOND\necho \"$line\"",
+            &host,
+        )
+        .unwrap(),
+        ("second\n".into(), 0),
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -109,6 +117,7 @@ fn compare_gnu_here_document_expansion_and_tab_stripping() {
         "value=world; read line <<EOF\nhello $value $(printf there)\nEOF\necho \"$line\"",
         "read -r literal <<'EOF'\n$value \\\"quoted\\\"\nEOF\necho \"$literal\"",
         "read line <<-EOF\n\tstripped\n\tEOF\necho \"$line\"",
+        "read line <<FIRST <<SECOND\nfirst\nFIRST\nsecond\nSECOND\necho \"$line\"",
     ] {
         let oracle = Command::new("bash").arg("-c").arg(script).output().unwrap();
         assert!(oracle.stderr.is_empty(), "{}", String::from_utf8_lossy(&oracle.stderr));

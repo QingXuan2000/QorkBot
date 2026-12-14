@@ -265,11 +265,11 @@ describe('Native read execution through Registry and Receipt adoption', () => {
 
   integration('expands here-documents through the Native Sandbox Bash host', async () => {
     const { executor, toolCallId } = await bashFixture(
-      "value=world; read line <<EOF\nhello $value $(printf there)\nEOF\necho \"$line\"; read -r literal <<'EOF'\n$value\nEOF\necho \"$literal\"",
+      "value=world; read line <<EOF\nhello $value $(printf there)\nEOF\necho \"$line\"; read -r literal <<'EOF'\n$value\nEOF\necho \"$literal\"; read last <<FIRST <<SECOND\nignored\nFIRST\nselected\nSECOND\necho \"$last\"",
       'process');
     const result = await executor.execute({ toolCallId });
     expect(result).toMatchObject({
-      stdout: 'hello world there\n$value\n',
+      stdout: 'hello world there\n$value\nselected\n',
       stderr: '',
       exitCode: 0,
     });

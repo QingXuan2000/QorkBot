@@ -911,15 +911,22 @@ impl Run<'_> {
             return Err(RESOURCE);
         }
         self.depth += 1;
-        if c.pipe_stderr() || c.redirs().len() > 1 {
+        let redirs = c.redirs();
+        let multiple_heredocs = redirs.len() > 1
+            && redirs.iter().all(|redir| {
+                matches!(
+                    (redir.op(), redir.target()),
+                    (RedirOp::HereDoc { .. }, RedirTarget::HereDoc(_))
+                )
+            });
+        if c.pipe_stderr() || (redirs.len() > 1 && !multiple_heredocs) {
             return Err(UNSUPPORTED);
         }
-        let data;
-        let mut stdin = input;
+        let mut stdin_data = None;
         let mut restore_stdin_offset = None;
         let mut redirect = None;
         let output_start = out.len();
-        if let Some(r) = c.redirs().first() {
+        for r in redirs.iter() {
             if r.fd().is_some() {
                 return Err(UNSUPPORTED);
             }
@@ -934,7 +941,7 @@ impl Run<'_> {
                 let path = self.workspace_path(s, &path)?;
                 redirect = Some(self.host.redirect(&path, r.op() == RedirOp::Append)?);
             } else {
-                data = match (r.op(), r.target()) {
+                let data = match (r.op(), r.target()) {
                     (RedirOp::In, RedirTarget::Word(w)) => {
                         let path = self.scalar(s, w)?;
                         if glob::has_meta(path.as_bytes(), false) {
@@ -960,11 +967,14 @@ impl Run<'_> {
                     _ => return Err("bash_write_redirect_denied"),
                 };
                 self.charge(data.len())?;
-                restore_stdin_offset = Some(s.stdin_offset);
-                s.stdin_offset = 0;
-                stdin = &data;
+                stdin_data = Some(data);
             }
         }
+        if stdin_data.is_some() {
+            restore_stdin_offset = Some(s.stdin_offset);
+            s.stdin_offset = 0;
+        }
+        let stdin = stdin_data.as_deref().unwrap_or(input);
         match c.kind() {
             CommandKind::Simple(x) => self.simple(s, x, stdin, out)?,
             CommandKind::Cond(expression) => s.status = u8::from(!self.condition(s, expression)?),
