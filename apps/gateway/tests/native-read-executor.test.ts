@@ -173,6 +173,27 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(workerPool!.activeCount).toBe(0);
   }, 30000);
 
+  integration('applies Bash nullglob through the Native Sandbox glob host', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      'shopt -s nullglob; set -- __qorkbot_missing_glob_7f64d9*; echo count:$#; shopt -q nullglob; echo option:$?; shopt -u nullglob; set -- __qorkbot_missing_glob_7f64d9*; echo literal:$#:$1',
+      'process');
+    const result = await executor.execute({ toolCallId });
+    expect(result).toMatchObject({
+      stdout: 'count:0\noption:0\nliteral:1:__qorkbot_missing_glob_7f64d9*\n',
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
+  integration('aborts Native Bash expansion when failglob finds no workspace match', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      'shopt -s failglob; echo __qorkbot_missing_glob_7f64d9*; echo unreachable',
+      'process');
+    await expect(executor.execute({ toolCallId })).rejects.toThrow('bash_glob_no_match');
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
   integration('unsets functions separately from variables in the Native Bash engine', async () => {
     const { executor, toolCallId } = await bashFixture(
       'f(){ echo function; }; f=shadow; unset -v f; f; echo variable:${f-unset}; unset -f f; f; echo status:$?', 'process');

@@ -708,3 +708,34 @@ fn external_stage_contract() {
         Ok(("EXAMPLE\n".into(), 0))
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn compare_gnu_nullglob_expansion() {
+    let host = DirectoryHost { workspace: "/workspace/bot".into() };
+    let script = r#"shopt -s nullglob; set -- __qorkbot_missing_glob_7f64d9*; printf 'null-count:%s\n' "$#"; shopt -q nullglob; echo query-on:$?; shopt -u nullglob; set -- __qorkbot_missing_glob_7f64d9*; printf 'default:<%s>:%s\n' "$1" "$#""#;
+    let oracle = std::process::Command::new("/bin/bash")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args(["--noprofile", "--norc", "-c", script])
+        .output()
+        .unwrap();
+    assert!(oracle.stderr.is_empty(), "{}", String::from_utf8_lossy(&oracle.stderr));
+    assert_eq!(
+        execute(script, &host),
+        Ok((String::from_utf8(oracle.stdout).unwrap(), oracle.status.code().unwrap() as u8))
+    );
+}
+
+#[test]
+fn failglob_rejects_unmatched_patterns() {
+    let host = DirectoryHost { workspace: "/workspace/bot".into() };
+    assert_eq!(
+        execute("shopt -s failglob; set -- __qorkbot_missing_glob_7f64d9*", &host),
+        Err("bash_glob_no_match")
+    );
+    assert_eq!(
+        execute("shopt -s nullglob failglob; set -- __qorkbot_missing_glob_7f64d9*", &host),
+        Err("bash_glob_no_match")
+    );
+}

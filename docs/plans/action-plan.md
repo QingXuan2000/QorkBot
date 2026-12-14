@@ -7695,3 +7695,5 @@ GW-09 参数展开增量：按 OMP OpIr::PrefixNames 实现 ${!prefix*} / ${!pre
 GW-09 Shell word-splitting 增量：按 OMP 19.4.9 bash/vm/expand.rs::Fields::split_with 实现未引用参数/命令替换的 IFS 拆分；空白 IFS 字符合并并吸收非空白分隔符两侧空白，非空白分隔符保留中间空字段，空 IFS 禁止拆分。GNU Bash 差分覆盖连续/前后分隔符、混合空白分隔符和空 IFS，Gateway→Native Sandbox E2E 覆盖逗号分隔及空字段。Native release 构建、Engine smoke 与 pnpm check 均通过；GW-09 仍在进行。
 
 GW-09 Shell 词法展开增量：直接复用 OMP 的 crates/shell/src/bash/ir/brace.rs 花括号展开实现（参考提交 67e3ac158b31c811b126d7e0e201ce62c60001b7），保留上游许可文本并限定单词展开上限为 1,024。接入自研 invocation-local evaluator，默认启用 braceexpand，支持 set -B/+B，在参数/命令替换、字段拆分与 glob 之前展开列表、嵌套及数值/字符序列；不引入 OMP VM/执行运行时。GNU Bash 差分、Native Sandbox E2E、Rust 全量 Native workspace 测试/release artifact/Engine smoke 与 pnpm check 均通过。此为 Bash 子集增量，整体兼容及 Gateway 生产发布验收仍未完成。
+
+GW-09 Bash 通配符增量：参考 OMP 19.4.9 bash/vm/glob.rs 与 OptId::Nullglob/Failglob，接入 shopt -s/-u/-q nullglob/failglob。未匹配路径在默认模式保留字面量，nullglob 删除该参数，failglob 输出匹配失败诊断并中止触发该展开的 Shell 执行（两选项并开时 failglob 优先）；匹配仍走 QorkBot Native Host 与现有 Sandbox。Bash crate 19 个兼容测试（包括 GNU Bash 差分）、Native Sandbox nullglob and failglob E2E、全量 Native 构建/Engine smoke 与 pnpm check 通过。此为 Shell 兼容增量，GW-09 和 Gateway 发布门继续进行。

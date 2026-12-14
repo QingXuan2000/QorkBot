@@ -127,6 +127,8 @@ struct State {
     loop_control: Option<LoopControl>,
     stdin_offset: usize,
     extglob: bool,
+    nullglob: bool,
+    failglob: bool,
     braceexpand: bool,
     pipefail: bool,
     nounset: bool,
@@ -1638,6 +1640,13 @@ impl Run<'_> {
                     }
                     continue;
                 }
+                if s.failglob {
+                    self.host.diagnostic(&format!("bash: no match: {field}\n"))?;
+                    return Err("bash_glob_no_match");
+                }
+                if s.nullglob {
+                    continue;
+                }
             }
             args.push(field);
         }
@@ -2759,17 +2768,27 @@ impl Run<'_> {
                     }
                 }
             }
-            "shopt" => match a.as_slice() {
-                ["-s", "extglob"] => {
-                    s.extglob = true;
-                    0
+            "shopt" => {
+                let (mode, options) = match a.split_first() {
+                    Some((mode, options)) if matches!(*mode, "-s" | "-u" | "-q") && !options.is_empty() => (*mode, options),
+                    _ => return Err(UNSUPPORTED),
+                };
+                let mut enabled = true;
+                for option in options {
+                    let state = match *option {
+                        "extglob" => &mut s.extglob,
+                        "nullglob" => &mut s.nullglob,
+                        "failglob" => &mut s.failglob,
+                        _ => return Err(UNSUPPORTED),
+                    };
+                    match mode {
+                        "-s" => *state = true,
+                        "-u" => *state = false,
+                        "-q" => enabled &= *state,
+                        _ => unreachable!(),
+                    }
                 }
-                ["-u", "extglob"] => {
-                    s.extglob = false;
-                    0
-                }
-                ["-q", "extglob"] => u8::from(!s.extglob),
-                _ => return Err(UNSUPPORTED),
+                if mode == "-q" { u8::from(!enabled) } else { 0 }
             },
             "local" => {
                 if s.locals.is_empty() || a.is_empty() {
