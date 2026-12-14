@@ -4,6 +4,7 @@ import type { StorageWriteCommandQueue } from '../store/storage-write-command-qu
 import { NativeReadExecutor, type NativeMutationResult, type NativeReadInput } from './native-read-executor.js';
 import type { ControlPlaneCapacityProtection } from '../ops/control-plane-capacity-protection.js';
 import type { WorkspaceUsageService } from '../ops/workspace-usage.js';
+import type { WorkspaceProjectQuotaVerifier } from '../ops/workspace-project-quota.js';
 
 /** Mutation execution remains unpublished until writable Sandbox and physical capacity gates pass. */
 export class NativeMutationExecutor {
@@ -11,13 +12,18 @@ export class NativeMutationExecutor {
 
   constructor(private readonly store: GatewayStore, dataDirectory: string, workerPool: WorkerPool, modelWrites: StorageWriteCommandQueue,
     private readonly capacityProtection: ControlPlaneCapacityProtection,
-    private readonly workspaceUsage: WorkspaceUsageService) {
+    private readonly workspaceUsage: WorkspaceUsageService,
+    private readonly projectQuota: WorkspaceProjectQuotaVerifier) {
     this.execution = new NativeReadExecutor(store, dataDirectory, workerPool, modelWrites);
   }
 
   async execute(input: NativeReadInput): Promise<NativeMutationResult> {
     const request = this.executionWorkspaceRequest(input.toolCallId);
-    if (!request || !await this.workspaceUsage.ensureMutationHeadroom(request.botId, request.maximumTemporaryGrowthBytes)) {
+    if (!request) throw new Error('native_mutation_workspace_capacity_unavailable');
+    if (!await this.projectQuota.verify(request.botId, request.workspacePath, request.maximumTemporaryGrowthBytes)) {
+      throw new Error('native_mutation_workspace_quota_unavailable');
+    }
+    if (!await this.workspaceUsage.ensureMutationHeadroom(request.botId, request.maximumTemporaryGrowthBytes)) {
       throw new Error('native_mutation_workspace_capacity_unavailable');
     }
     const capacity = await this.capacityProtection.ensureProtection();
@@ -25,16 +31,16 @@ export class NativeMutationExecutor {
     return this.execution.executeMutation(input);
   }
 
-  private executionWorkspaceRequest(toolCallId: string): { botId: string; maximumTemporaryGrowthBytes: number } | undefined {
-    const row = this.store.read((db) => db.prepare('SELECT bot_id AS botId,arguments FROM tool_calls WHERE id=?')
-      .get(toolCallId) as { botId: string; arguments: string } | undefined);
-    if (!row) return undefined;
+  private executionWorkspaceRequest(toolCallId: string): { botId: string; workspacePath: string; maximumTemporaryGrowthBytes: number } | undefined {
+    const row = this.store.read((db) => db.prepare('SELECT t.bot_id AS botId,t.arguments,b.workspace_path AS workspacePath FROM tool_calls t JOIN bots b ON b.id=t.bot_id WHERE t.id=?')
+      .get(toolCallId) as { botId: string; arguments: string; workspacePath: string } | undefined);
+    if (!row || typeof row.workspacePath !== 'string') return undefined;
     try {
       const arguments_ = JSON.parse(row.arguments) as { content?: unknown };
       if (typeof arguments_.content !== 'string') return undefined;
       const maximumTemporaryGrowthBytes = Buffer.byteLength(arguments_.content, 'utf8');
       if (maximumTemporaryGrowthBytes > 65_536) return undefined;
-      return { botId: row.botId, maximumTemporaryGrowthBytes };
+      return { botId: row.botId, workspacePath: row.workspacePath, maximumTemporaryGrowthBytes };
     } catch { return undefined; }
   }
 }

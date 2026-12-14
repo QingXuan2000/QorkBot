@@ -5,6 +5,7 @@ import { NativeReadExecutor } from '../modules/execution/native-read-executor.js
 import { NativeMutationExecutor } from '../modules/execution/native-mutation-executor.js';
 import { ControlPlaneCapacityProtection } from '../modules/ops/control-plane-capacity-protection.js';
 import { ExecutionReceiptSpool } from '../modules/execution/receipt-spool.js';
+import { WorkspaceProjectQuotaVerifier } from '../modules/ops/workspace-project-quota.js';
 
 export const nativeExecutionPlugin: Plugin.Function<GatewayContext> = (ctx) => {
   ctx.set('executionReceiptSpool', new ExecutionReceiptSpool(join(ctx.gatewayConfig.dataDir, 'execution', 'receipts')));
@@ -17,8 +18,9 @@ export const nativeExecutionPlugin: Plugin.Function<GatewayContext> = (ctx) => {
     minimumFreeBytes, minimumFreeInodes: 8_192,
   });
   ctx.set('controlPlaneCapacityProtection', capacityProtection);
+  const workspaceProjectQuota = new WorkspaceProjectQuotaVerifier();
   ctx.set('nativeMutationExecutor', new NativeMutationExecutor(ctx.store, ctx.gatewayConfig.dataDir, ctx.workerPool,
-    ctx.modelWrites, capacityProtection, ctx.workspaceUsage));
+    ctx.modelWrites, capacityProtection, ctx.workspaceUsage, workspaceProjectQuota));
   ctx.gatewayLogger.info({ event: 'gateway.plugin.loaded', plugin: 'native-execution', capabilitiesPublished: false },
     'Native execution coordinator is ready; capability publication remains gated');
 };

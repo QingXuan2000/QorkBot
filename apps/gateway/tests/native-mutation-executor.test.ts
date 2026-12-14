@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import pino from 'pino';
 import type { ControlPlaneCapacityProtection } from '../src/modules/ops/control-plane-capacity-protection.js';
+import type { WorkspaceProjectQuotaVerifier } from '../src/modules/ops/workspace-project-quota.js';
 import { NativeMutationExecutor } from '../src/modules/execution/native-mutation-executor.js';
 import { registerWorkspaceUsageStorageCommands, WorkspaceUsageService } from '../src/modules/ops/workspace-usage.js';
 import { GatewayStore } from '../src/modules/store/sqlite-store.js';
@@ -78,12 +79,14 @@ describe('Native Mutation Executor capacity gates', () => {
   it('rejects insufficient workspace headroom before consulting control-plane capacity or launching an Execution', async () => {
     const { toolCallId } = await setup(Number.MAX_SAFE_INTEGER);
     const ensureProtection = vi.fn(async () => ({ status: 'protected' }));
+    const verifyQuota = vi.fn(async () => true);
     const executor = new NativeMutationExecutor(store, dataDir, {} as WorkerPool, writes,
-      { ensureProtection } as unknown as ControlPlaneCapacityProtection, usage);
+      { ensureProtection } as unknown as ControlPlaneCapacityProtection, usage, { verify: verifyQuota } as unknown as WorkspaceProjectQuotaVerifier);
 
     await expect(executor.execute({ toolCallId })).rejects.toThrow('native_mutation_workspace_capacity_unavailable');
 
     expect(ensureProtection).not.toHaveBeenCalled();
+    expect(verifyQuota).toHaveBeenCalledTimes(1);
     expect(await readFile(join(workspace, 'target.txt'), 'utf8')).toBe('before');
     expect(store.read((db) => db.prepare('SELECT status FROM tool_calls WHERE id=?').get(toolCallId)?.status)).toBe('intent_committed');
     expect(store.read((db) => db.prepare('SELECT COUNT(*) AS count FROM execution_instances').get()?.count)).toBe(0);
@@ -92,14 +95,36 @@ describe('Native Mutation Executor capacity gates', () => {
   it('rejects an unprotected control plane after workspace preflight and before launching an Execution', async () => {
     const { toolCallId } = await setup(1);
     const ensureProtection = vi.fn(async () => ({ status: 'unavailable' }));
+    const verifyQuota = vi.fn(async () => true);
     const executor = new NativeMutationExecutor(store, dataDir, {} as WorkerPool, writes,
-      { ensureProtection } as unknown as ControlPlaneCapacityProtection, usage);
+      { ensureProtection } as unknown as ControlPlaneCapacityProtection, usage, { verify: verifyQuota } as unknown as WorkspaceProjectQuotaVerifier);
 
     await expect(executor.execute({ toolCallId })).rejects.toThrow('native_mutation_capacity_unavailable');
 
+    expect(verifyQuota).toHaveBeenCalledTimes(1);
     expect(ensureProtection).toHaveBeenCalledTimes(1);
     expect(await readFile(join(workspace, 'target.txt'), 'utf8')).toBe('before');
     expect(store.read((db) => db.prepare('SELECT status FROM tool_calls WHERE id=?').get(toolCallId)?.status)).toBe('intent_committed');
     expect(store.read((db) => db.prepare('SELECT COUNT(*) AS count FROM execution_instances').get()?.count)).toBe(0);
   });
+
+  it('rejects missing or mismatched project quota before scanning capacity or launching an Execution', async () => {
+    const { toolCallId } = await setup(1);
+    const ensureProtection = vi.fn(async () => ({ status: 'protected' }));
+    const ensureHeadroom = vi.spyOn(usage, 'ensureMutationHeadroom');
+    const verifyQuota = vi.fn(async () => false);
+    const executor = new NativeMutationExecutor(store, dataDir, {} as WorkerPool, writes,
+      { ensureProtection } as unknown as ControlPlaneCapacityProtection, usage,
+      { verify: verifyQuota } as unknown as WorkspaceProjectQuotaVerifier);
+
+    await expect(executor.execute({ toolCallId })).rejects.toThrow('native_mutation_workspace_quota_unavailable');
+
+    expect(verifyQuota).toHaveBeenCalledTimes(1);
+    expect(ensureHeadroom).not.toHaveBeenCalled();
+    expect(ensureProtection).not.toHaveBeenCalled();
+    expect(await readFile(join(workspace, 'target.txt'), 'utf8')).toBe('before');
+    expect(store.read((db) => db.prepare('SELECT status FROM tool_calls WHERE id=?').get(toolCallId)?.status)).toBe('intent_committed');
+    expect(store.read((db) => db.prepare('SELECT COUNT(*) AS count FROM execution_instances').get()?.count)).toBe(0);
+  });
+
 });
