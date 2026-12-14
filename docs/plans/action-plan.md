@@ -7681,3 +7681,5 @@ GW-09 参数转换增量：参考 OMP 参数转换与 `bash/vm/quote.rs`，加�
 GW-09 参数大小写增量：按 OMP `ParamOp::Case` 增加 `${name^}`、`${name^^}`、`${name,}`、`${name,,}`、`${name~}`、`${name~~}`，支持标量首字符或整串 Unicode 大小写转换/切换。GNU Bash 差分和真实 Native Sandbox E2E 通过；模式选择、数组目标和 locale 精确行为仍未支持。
 GW-09 参数大小写增量：扩展上述大小写运算符以接受逐字符 glob pattern，并复用既有 OMP-derived matcher、引号语义及 matcher 预算；支持的 extglob 状态沿用 `shopt`。GNU Bash 差分覆盖字符类、首字符和整串选择；Native Sandbox E2E 随后验证，数组目标及 locale 精确行为仍未支持。
 GW-09 参数大小写增量：`${array[index]^^pattern}` 等转换现复用当前已展开的索引元素值；whole-array `[@]`/`[*]` 仍明确拒绝。GNU Bash 差分覆盖模式匹配的 indexed-array 元素，Gateway→Native Sandbox E2E 也已加入相同路径验证。
+
+GW-09 Shell builtin 增量：参考 OMP 19.4.9 `builtins/vars.rs::let_`，接入 invocation-local 算术 evaluator，实现 `let [--] expression...`、逐表达式变量写回和“最后表达式为零则状态为 1”的 Bash 状态规则。GNU Bash 差分、Gateway→Worker→Supervisor→Native Sandbox E2E、Native release 构建/Engine smoke 与 `pnpm check` 均通过；复杂算术语法仍受自研 evaluator 子集约束，GW-09 与发布验收继续进行。

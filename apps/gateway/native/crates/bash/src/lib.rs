@@ -218,7 +218,7 @@ fn printf_escape(input: &str, for_b: bool) -> Result<(String, usize, bool)> {
 fn is_shell_builtin(name: &str) -> bool {
     matches!(name, ":" | "true" | "false" | "exit" | "return" | "break" | "continue"
         | "echo" | "printf" | "read" | "cat" | "wc" | "pwd" | "test" | "[" | "unset" | "shift"
-        | "set" | "export" | "shopt" | "local" | "getopts" | "mapfile" | "readarray" | "command" | "type" | "cd" | "source" | "." | "eval")
+        | "set" | "export" | "shopt" | "local" | "getopts" | "mapfile" | "readarray" | "command" | "type" | "cd" | "source" | "." | "eval" | "let")
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {
@@ -1668,6 +1668,28 @@ impl Run<'_> {
         s.status = match name.as_str() {
             ":" | "true" => 0,
             "false" => 1,
+            "let" => {
+                let expressions = if a.first() == Some(&"--") { &a[1..] } else { &a[..] };
+                if expressions.is_empty() {
+                    self.host.diagnostic("let: expression expected\n")?;
+                    1
+                } else {
+                    let mut last = 0;
+                    for expression in expressions {
+                        self.tick()?;
+                        self.charge(expression.len())?;
+                        match arithmetic::evaluate_with_options(expression, &mut s.vars, s.nounset) {
+                            Ok(value) => last = value,
+                            Err(error) => {
+                                self.host.diagnostic(&format!("let: {expression}: {error}\n"))?;
+                                last = 0;
+                                break;
+                            }
+                        }
+                    }
+                    u8::from(last == 0)
+                }
+            }
             "cd" => {
                 let mut index = 0;
                 let mut scan_options = true;
