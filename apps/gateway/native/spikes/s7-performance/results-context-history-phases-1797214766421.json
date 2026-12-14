@@ -1,0 +1,166 @@
+{
+  "measuredAt": "2026-12-14T02:19:26.421Z",
+  "store": "wsl-tmpdir",
+  "historyRuns": 750,
+  "messageShape": {
+    "userChars": 120,
+    "answerChars": 240,
+    "excludedToolResultChars": 1511
+  },
+  "characterBudget": 80000,
+  "historyRunCap": 512,
+  "queryPlan": [
+    {
+      "id": 2,
+      "parent": 0,
+      "notused": 0,
+      "detail": "CO-ROUTINE budgeted_runs"
+    },
+    {
+      "id": 5,
+      "parent": 2,
+      "notused": 0,
+      "detail": "CO-ROUTINE (subquery-7)"
+    },
+    {
+      "id": 7,
+      "parent": 5,
+      "notused": 0,
+      "detail": "CO-ROUTINE run_sizes"
+    },
+    {
+      "id": 9,
+      "parent": 7,
+      "notused": 0,
+      "detail": "CO-ROUTINE recent_runs"
+    },
+    {
+      "id": 16,
+      "parent": 9,
+      "notused": 50,
+      "detail": "SEARCH runs USING INDEX ix_runs_bot_context_sequence (bot_id=? AND context_version=? AND admission_sequence<?)"
+    },
+    {
+      "id": 39,
+      "parent": 7,
+      "notused": 28,
+      "detail": "SCAN rr"
+    },
+    {
+      "id": 42,
+      "parent": 7,
+      "notused": 61,
+      "detail": "SEARCH m USING INDEX ix_messages_bot_logical_order (bot_id=? AND run_id=?)"
+    },
+    {
+      "id": 58,
+      "parent": 7,
+      "notused": 0,
+      "detail": "CORRELATED SCALAR SUBQUERY 2"
+    },
+    {
+      "id": 62,
+      "parent": 58,
+      "notused": 53,
+      "detail": "SEARCH prior_tool_call USING COVERING INDEX sqlite_autoindex_tool_calls_4 (invocation_id=?)"
+    },
+    {
+      "id": 72,
+      "parent": 7,
+      "notused": 0,
+      "detail": "USE TEMP B-TREE FOR GROUP BY"
+    },
+    {
+      "id": 117,
+      "parent": 5,
+      "notused": 82,
+      "detail": "SCAN run_sizes"
+    },
+    {
+      "id": 127,
+      "parent": 5,
+      "notused": 0,
+      "detail": "USE TEMP B-TREE FOR ORDER BY"
+    },
+    {
+      "id": 143,
+      "parent": 2,
+      "notused": 82,
+      "detail": "SCAN (subquery-7)"
+    },
+    {
+      "id": 187,
+      "parent": 0,
+      "notused": 82,
+      "detail": "SCAN b"
+    },
+    {
+      "id": 194,
+      "parent": 0,
+      "notused": 61,
+      "detail": "SEARCH m USING INDEX sqlite_autoindex_messages_2 (run_id=?)"
+    },
+    {
+      "id": 207,
+      "parent": 0,
+      "notused": 0,
+      "detail": "CORRELATED SCALAR SUBQUERY 5"
+    },
+    {
+      "id": 211,
+      "parent": 207,
+      "notused": 53,
+      "detail": "SEARCH prior_tool_call USING COVERING INDEX sqlite_autoindex_tool_calls_4 (invocation_id=?)"
+    },
+    {
+      "id": 239,
+      "parent": 0,
+      "notused": 0,
+      "detail": "USE TEMP B-TREE FOR ORDER BY"
+    }
+  ],
+  "samples": [
+    {
+      "depth": 50,
+      "selectedMessages": 100,
+      "includedByBuilder": 100,
+      "snapshotBytes": 48001,
+      "sqlMedianMs": 0.494,
+      "serializeMedianMs": 0.1,
+      "commitMedianMs": 0.198,
+      "contextBuildMs": 1.298
+    },
+    {
+      "depth": 250,
+      "selectedMessages": 444,
+      "includedByBuilder": 444,
+      "snapshotBytes": 213910,
+      "sqlMedianMs": 2.301,
+      "serializeMedianMs": 0.712,
+      "commitMedianMs": 0.776,
+      "contextBuildMs": 3.168
+    },
+    {
+      "depth": 512,
+      "selectedMessages": 444,
+      "includedByBuilder": 444,
+      "snapshotBytes": 214336,
+      "sqlMedianMs": 2.562,
+      "serializeMedianMs": 0.522,
+      "commitMedianMs": 0.445,
+      "contextBuildMs": 2.988
+    },
+    {
+      "depth": 750,
+      "selectedMessages": 444,
+      "includedByBuilder": 444,
+      "snapshotBytes": 214336,
+      "sqlMedianMs": 2.592,
+      "serializeMedianMs": 0.597,
+      "commitMedianMs": 0.351,
+      "contextBuildMs": 2.137
+    }
+  ],
+  "writerClaimMs": 12.179,
+  "claimedSnapshotBytes": 215006
+}
