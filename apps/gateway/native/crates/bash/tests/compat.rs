@@ -85,6 +85,7 @@ fn compare_gnu_bash() {
         r#"x='two words'; echo "$x" a\ b '$x'"#,
         r#"echo "$(printf '%s\n' abc)" "#,
         r#"false && echo no || echo $?; ! true"#,
+        r#"false | true; echo default:$?; set -o pipefail; false | true; echo pipefail:$?; set +o pipefail; false | true; echo reset:$?"#,
         r##"f(){ printf '%s:%s\n' "$1" "$#"; }; f 'a b' c"##,
         r#"f(){ shift; printf '%s:%s:%s\n' "$#" "$1" "$2"; }; f first 'two words' last"#,
         r#"f(){ shift -- 2; printf '<%s>\n' "$@"; }; f one two three four"#,

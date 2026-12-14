@@ -113,6 +113,14 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(result.stdout).not.toMatch(/(?:^|\n)(?:HOME|PATH|LANG|PWD)=.*(?:WIN|Windows|Users)/);
   }, 30000);
 
+  integration('applies set -o pipefail to pipeline status inside the sandboxed Bash engine', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      'false | true; echo default:$?; set -o pipefail; false | true; echo pipefail:$?; set +o pipefail; false | true; echo reset:$?', 'process');
+    const result = await executor.execute({ toolCallId });
+    if (result.toolName !== 'bash') throw new Error('Expected Bash execution result');
+    expect(result).toMatchObject({ stdout: 'default:0\npipefail:1\nreset:0\n', stderr: '', exitCode: 0 });
+  }, 30000);
+
   integration('limits overlay output without returning partial results', async () => {
     const {executor,toolCallId} = await bashFixture('yes long', 'process');
     await expect(executor.execute({toolCallId})).rejects.toThrow('bash_output_limit');

@@ -94,6 +94,7 @@ struct State<'a> {
     loop_control: Option<LoopControl>,
     stdin_offset: usize,
     extglob: bool,
+    pipefail: bool,
     getopts: getopts::Cursor,
 }
 struct Run<'h> {
@@ -679,6 +680,7 @@ impl Run<'_> {
         let multi = p.stages().len() > 1;
         let mut buf = input.to_owned();
         let mut code = 0;
+        let mut stage_codes = Vec::new();
         for c in p.stages().iter() {
             let mut next = String::new();
             if multi {
@@ -690,7 +692,11 @@ impl Run<'_> {
                 self.cmd(s, c, &buf, &mut next)?;
                 code = s.status;
             }
+            stage_codes.push(code);
             buf = next;
+        }
+        if s.pipefail {
+            code = stage_codes.iter().rev().copied().find(|status| *status != 0).unwrap_or(code);
         }
         s.status = if p.bang() { u8::from(code == 0) } else { code };
         push(out, &buf)
@@ -1933,15 +1939,16 @@ impl Run<'_> {
                 0
             }
             "set" => {
-                let Some((option, values)) = a.split_first() else {
-                    return Err(UNSUPPORTED);
-                };
-                if *option != "--" {
-                    return Err(UNSUPPORTED);
+                match a.as_slice() {
+                    ["--", values @ ..] => {
+                        if values.len() > MAX_ARRAY_ELEMENTS { return Err(RESOURCE); }
+                        s.args = values.iter().map(|value| (*value).to_owned()).collect();
+                        0
+                    }
+                    ["-o", "pipefail"] => { s.pipefail = true; 0 }
+                    ["+o", "pipefail"] => { s.pipefail = false; 0 }
+                    _ => return Err(UNSUPPORTED),
                 }
-                if values.len() > MAX_ARRAY_ELEMENTS { return Err(RESOURCE); }
-                s.args = values.iter().map(|value| (*value).to_owned()).collect();
-                0
             }
             "getopts" => {
                 let arguments = if a.first() == Some(&"--") { &a[1..] } else { &a[..] };
