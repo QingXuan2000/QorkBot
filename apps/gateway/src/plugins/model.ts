@@ -14,16 +14,25 @@ export const modelPlugin: Plugin.Function<GatewayContext> = async (ctx) => {
       const report = await ctx.workerPool.runIsolationProbe(ctx.startupSignal);
       const capacity = await ctx.controlPlaneCapacityProtection.ensureProtection();
       const mutationMode = configuredToolMode === 'sandboxed_mutation';
+      const workspaceQuotas = mutationMode
+        ? await ctx.nativeMutationExecutor.verifyEnabledWorkspaceQuotas()
+        : undefined;
       const verified = (mutationMode ? isMutationCapabilityProbeVerified(report) : isReadOnlyCapabilityProbeVerified(report))
-        && capacity.status === 'protected';
+        && capacity.status === 'protected' && (!mutationMode || workspaceQuotas?.verified === true);
       ctx.gatewayConfig.tools = { mode: mutationMode
         ? applyMutationCapabilityProbe(configuredToolMode, verified)
         : applyReadOnlyCapabilityProbe(configuredToolMode, verified) };
-      const failedChecks = mutationMode ? getMutationCapabilityProbeFailures(report) : getReadOnlyCapabilityProbeFailures(report);
+      const failedChecks = [
+        ...(mutationMode ? getMutationCapabilityProbeFailures(report) : getReadOnlyCapabilityProbeFailures(report)),
+        ...(capacity.status === 'protected' ? [] : ['controlPlaneCapacity']),
+        ...(mutationMode && workspaceQuotas?.verified !== true ? ['enabledBotWorkspaceQuotas'] : []),
+      ];
       const capability = mutationMode ? 'sandboxed_mutation' : 'sandboxed_read';
       ctx.gatewayLogger[verified ? 'info' : 'warn']({ event: 'gateway.capability.probe.completed',
         capability, verified, probeId: report.probeId, failedChecks,
-        controlPlaneCapacity: capacity.status },
+        controlPlaneCapacity: capacity.status,
+        workspaceQuotas: workspaceQuotas && { verified: workspaceQuotas.verified,
+          checkedBotCount: workspaceQuotas.checkedBotCount, failedBotIds: workspaceQuotas.failedBotIds } },
       verified ? 'Native execution capability was verified' : 'Native execution capability was disabled because an isolation or storage check failed');
     } catch (error) {
       if (ctx.startupSignal.aborted) throw error;
@@ -58,4 +67,4 @@ export const modelPlugin: Plugin.Function<GatewayContext> = async (ctx) => {
   ctx.gatewayLogger.info({ event: 'gateway.plugin.loaded', plugin: 'model-invocation', adapter: ctx.modelAdapter.id }, 'Model invocation service is ready');
 };
 modelPlugin.inject = ['store', 'modelAdapter', 'modelRouting', 'modelAdapters', 'budgetReconciliation', 'storageWriteProcessor',
-  'modelWrites', 'workerPool', 'controlPlaneCapacityProtection', 'startupSignal', 'gatewayLogger', 'gatewayConfig'];
+  'modelWrites', 'workerPool', 'nativeMutationExecutor', 'controlPlaneCapacityProtection', 'startupSignal', 'gatewayLogger', 'gatewayConfig'];

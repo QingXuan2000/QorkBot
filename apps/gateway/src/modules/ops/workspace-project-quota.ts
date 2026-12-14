@@ -42,6 +42,17 @@ export interface WorkspaceProjectQuotaVerifierOptions {
   probe?: WorkspaceProjectQuotaProbe;
 }
 
+export interface WorkspaceProjectQuotaTarget {
+  botId: string;
+  workspacePath: string;
+}
+
+export interface WorkspaceProjectQuotaBatchResult {
+  verified: boolean;
+  checkedBotCount: number;
+  failedBotIds: string[];
+}
+
 function readProjectAttributes(path: string): Promise<WorkspaceProjectAttributes> {
   const executable = process.env.QORKBOT_LSATTR_PATH || '/usr/bin/lsattr';
   return new Promise((resolveAttributes, reject) => {
@@ -116,13 +127,41 @@ export class WorkspaceProjectQuotaVerifier {
   }
 
   async verify(botId: string, workspacePath: string, requiredAdditionalBytes: number): Promise<boolean> {
+    const result = await this.verifyMany([{ botId, workspacePath }], requiredAdditionalBytes);
+    return result.verified;
+  }
+
+  /** Read the trusted manifest once, then verify every active Bot workspace before publishing mutation tools. */
+  async verifyMany(targets: readonly WorkspaceProjectQuotaTarget[], requiredAdditionalBytes: number): Promise<WorkspaceProjectQuotaBatchResult> {
+    const failedBotIds = new Set<string>();
+    let entries: Map<string, ManifestEntry>;
+    try {
+      entries = await this.#readManifest();
+    } catch {
+      return { verified: false, checkedBotCount: targets.length, failedBotIds: targets.map((target) => target.botId) };
+    }
+    let cursor = 0;
+    const verifyNext = async (): Promise<void> => {
+      while (true) {
+        const index = cursor++;
+        if (index >= targets.length) return;
+        const target = targets[index]!;
+        const entry = entries.get(target.botId);
+        if (!entry || !await this.#verifyTarget(target, entry, requiredAdditionalBytes)) failedBotIds.add(target.botId);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(8, targets.length) }, () => verifyNext()));
+    const failed = [...failedBotIds].sort();
+    return { verified: targets.length > 0 && failed.length === 0, checkedBotCount: targets.length, failedBotIds: failed };
+  }
+
+  async #verifyTarget(target: WorkspaceProjectQuotaTarget, entry: ManifestEntry, requiredAdditionalBytes: number): Promise<boolean> {
+    const { botId, workspacePath } = target;
     if (!/^[a-z][a-z0-9._-]{0,63}$/.test(botId)
       || !workspacePath.startsWith('/')
       || !Number.isSafeInteger(requiredAdditionalBytes)
       || requiredAdditionalBytes < 0) return false;
     try {
-      const entry = (await this.#readManifest()).get(botId);
-      if (!entry) return false;
       const declaredWorkspace = await lstat(workspacePath);
       if (!declaredWorkspace.isDirectory() || declaredWorkspace.isSymbolicLink()) return false;
       const canonicalWorkspace = await realpath(workspacePath);

@@ -79,6 +79,18 @@ describe('Workspace project quota verifier', () => {
     await expect(verifier.verify('demo-bot', workspace, 65_536)).resolves.toBe(true);
   });
 
+  it('verifies enabled Bot workspaces from one manifest and reports every missing quota binding', async () => {
+    const { workspace, verifier } = await fixture();
+    await expect(verifier.verifyMany([
+      { botId: 'demo-bot', workspacePath: workspace },
+      { botId: 'unregistered-bot', workspacePath: workspace },
+    ], 65_536)).resolves.toEqual({
+      verified: false,
+      checkedBotCount: 2,
+      failedBotIds: ['unregistered-bot'],
+    });
+  });
+
   it('rejects a missing Bot entry, mismatched path digest, or malformed manifest', async () => {
     const missingBot = await fixture();
     await expect(missingBot.verifier.verify('other-bot', missingBot.workspace, 1)).resolves.toBe(false);

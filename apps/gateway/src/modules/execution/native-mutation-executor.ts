@@ -6,7 +6,7 @@ import type { ControlPlaneCapacityProtection } from '../ops/control-plane-capaci
 import type { WorkspaceUsageService } from '../ops/workspace-usage.js';
 import type { WorkspaceProjectQuotaVerifier } from '../ops/workspace-project-quota.js';
 
-/** Mutation execution remains unpublished until writable Sandbox and physical capacity gates pass. */
+/** Mutation execution remains unpublished until writable Sandbox and Bot workspace quota gates pass. */
 export class NativeMutationExecutor {
   private readonly execution: NativeReadExecutor;
 
@@ -15,6 +15,17 @@ export class NativeMutationExecutor {
     private readonly workspaceUsage: WorkspaceUsageService,
     private readonly projectQuota: WorkspaceProjectQuotaVerifier) {
     this.execution = new NativeReadExecutor(store, dataDirectory, workerPool, modelWrites);
+  }
+
+  /** Mutation tools are advertised only after every enabled Bot has a verified hard-quota binding. */
+  async verifyEnabledWorkspaceQuotas(): Promise<{
+    verified: boolean;
+    checkedBotCount: number;
+    failedBotIds: string[];
+  }> {
+    const targets = this.store.read((db) => db.prepare(`SELECT id AS botId,workspace_path AS workspacePath
+      FROM bots WHERE lifecycle_status='enabled' ORDER BY id`).all()) as { botId: string; workspacePath: string }[];
+    return this.projectQuota.verifyMany(targets, 65_536);
   }
 
   async execute(input: NativeReadInput): Promise<NativeMutationResult> {
