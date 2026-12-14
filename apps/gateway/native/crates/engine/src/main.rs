@@ -819,7 +819,7 @@ fn workspace_glob_for_shell(
     nocase: bool,
 ) -> Result<Vec<String>, &'static str> {
     let mut hits = workspace_glob_with_options(workspace_root, pattern, extglob, dotglob, nocase)?;
-    if !dotglob {
+    if !dotglob && !extglob {
         hits.retain(|path| {
             path.split('/')
                 .zip(pattern.split('/'))
