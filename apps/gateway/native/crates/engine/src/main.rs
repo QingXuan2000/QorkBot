@@ -717,6 +717,16 @@ fn workspace_glob_with_extglob(
     pattern: &str,
     extglob: bool,
 ) -> Result<Vec<String>, &'static str> {
+    workspace_glob_with_options(workspace_root, pattern, extglob, false, false)
+}
+
+fn workspace_glob_with_options(
+    workspace_root: &str,
+    pattern: &str,
+    extglob: bool,
+    dotglob: bool,
+    nocase: bool,
+) -> Result<Vec<String>, &'static str> {
     if pattern.is_empty()
         || pattern.len() > MAX_GLOB_PATTERN_BYTES
         || pattern.starts_with('/')
@@ -731,6 +741,7 @@ fn workspace_glob_with_extglob(
         Some(
             match globset::GlobBuilder::new(pattern)
                 .literal_separator(true)
+                .case_insensitive(nocase)
                 .build()
             {
                 Ok(glob) => glob.compile_matcher(),
@@ -781,7 +792,12 @@ fn workspace_glob_with_extglob(
             if matcher_work > 2_000_000 {
                 return Err("glob_limit_exceeded");
             }
-            qorkbot_bash::pathname_matches(pattern.as_bytes(), relative_text.as_bytes())
+            qorkbot_bash::pathname_matches_with_options(
+                pattern.as_bytes(),
+                relative_text.as_bytes(),
+                dotglob,
+                nocase,
+            )
                 .ok_or("glob_limit_exceeded")?
         };
         if matched {
@@ -800,8 +816,9 @@ fn workspace_glob_for_shell(
     pattern: &str,
     extglob: bool,
     dotglob: bool,
+    nocase: bool,
 ) -> Result<Vec<String>, &'static str> {
-    let mut hits = workspace_glob_with_extglob(workspace_root, pattern, extglob)?;
+    let mut hits = workspace_glob_with_options(workspace_root, pattern, extglob, dotglob, nocase)?;
     if !dotglob {
         hits.retain(|path| {
             path.split('/')
@@ -1032,19 +1049,33 @@ impl qorkbot_bash::Host for BashWorkspace<'_> {
     }
 
     fn glob(&self, pattern: &str) -> Result<Vec<String>, &'static str> {
-        workspace_glob_for_shell(self.0, pattern, false, false)
+        workspace_glob_for_shell(self.0, pattern, false, false, false)
     }
 
     fn glob_extglob(&self, pattern: &str) -> Result<Vec<String>, &'static str> {
-        workspace_glob_for_shell(self.0, pattern, true, false)
+        workspace_glob_for_shell(self.0, pattern, true, false, false)
     }
 
     fn glob_dotglob(&self, pattern: &str) -> Result<Vec<String>, &'static str> {
-        workspace_glob_for_shell(self.0, pattern, false, true)
+        workspace_glob_for_shell(self.0, pattern, false, true, false)
     }
 
     fn glob_extglob_dotglob(&self, pattern: &str) -> Result<Vec<String>, &'static str> {
-        workspace_glob_for_shell(self.0, pattern, true, true)
+        workspace_glob_for_shell(self.0, pattern, true, true, false)
+    }
+
+    fn glob_with_options(
+        &self,
+        pattern: &str,
+        options: qorkbot_bash::GlobOptions,
+    ) -> Result<Vec<String>, &'static str> {
+        workspace_glob_for_shell(
+            self.0,
+            pattern,
+            options.extglob,
+            options.dotglob,
+            options.nocase,
+        )
     }
 }
 

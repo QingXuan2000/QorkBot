@@ -43,6 +43,16 @@ pub fn has_extglob(word: &[u8]) -> bool {
 
 /// Match one workspace-relative pathname with OMP's bounded Bash pattern matcher.
 pub fn pathname_matches(pattern: &[u8], value: &[u8]) -> Option<bool> {
+    pathname_matches_with_options(pattern, value, false, false)
+}
+
+/// Match a workspace pathname with Bash's `dotglob` and `nocaseglob` rules.
+pub fn pathname_matches_with_options(
+    pattern: &[u8],
+    value: &[u8],
+    dotglob: bool,
+    nocase: bool,
+) -> Option<bool> {
     const MAX_PATTERN_WORK: usize = 2_000_000;
     if pattern.len().saturating_mul(value.len()) > MAX_PATTERN_WORK {
         return None;
@@ -51,7 +61,13 @@ pub fn pathname_matches(pattern: &[u8], value: &[u8]) -> Option<bool> {
     let value = std::str::from_utf8(value).ok()?;
     let pattern = pattern.chars().map(u32::from).collect::<Vec<_>>();
     let value = value.chars().map(u32::from).collect::<Vec<_>>();
-    crate::omp_pattern::matches_pathname(&pattern, &value, MAX_PATTERN_WORK)
+    crate::omp_pattern::matches_pathname_with_options(
+        &pattern,
+        &value,
+        dotglob,
+        nocase,
+        MAX_PATTERN_WORK,
+    )
 }
 
 /// Match a Bash pattern with the OMP matcher under a bounded work budget.

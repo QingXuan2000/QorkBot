@@ -14,7 +14,7 @@ mod printf_float;
 use bash::syntax::*;
 use grep_matcher::{Captures, Matcher};
 use grep_regex::RegexMatcher;
-pub use glob::{has_extglob, pathname_matches};
+pub use glob::{has_extglob, pathname_matches, pathname_matches_with_options};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -22,6 +22,13 @@ const LIMIT: usize = 65536;
 const MAX_ARRAY_ELEMENTS: usize = 1024;
 const UNSUPPORTED: &str = "bash_unsupported_syntax";
 const RESOURCE: &str = "bash_resource_limit";
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct GlobOptions {
+    pub extglob: bool,
+    pub dotglob: bool,
+    pub nocase: bool,
+}
 
 /// Only the enclosing Engine supplies workspace operations.
 pub trait Host {
@@ -41,6 +48,17 @@ pub trait Host {
     }
     fn glob_extglob_dotglob(&self, pattern: &str) -> Result<Vec<String>> {
         self.glob_extglob(pattern)
+    }
+    fn glob_with_options(&self, pattern: &str, options: GlobOptions) -> Result<Vec<String>> {
+        if options.nocase {
+            return Err("bash_glob_option_unsupported");
+        }
+        match (options.extglob, options.dotglob) {
+            (true, true) => self.glob_extglob_dotglob(pattern),
+            (true, false) => self.glob_extglob(pattern),
+            (false, true) => self.glob_dotglob(pattern),
+            (false, false) => self.glob(pattern),
+        }
     }
     fn redirect(&self, _path: &str, _append: bool) -> Result<Box<dyn std::io::Write>> {
         Err("bash_write_redirect_denied")
@@ -136,6 +154,7 @@ struct State {
     nullglob: bool,
     failglob: bool,
     dotglob: bool,
+    nocaseglob: bool,
     globstar: bool,
     noglob: bool,
     braceexpand: bool,
@@ -1644,12 +1663,14 @@ impl Run<'_> {
                         .collect::<Vec<_>>()
                         .join("/");
                 }
-                let hits = match (s.extglob && glob::has_extglob(field.as_bytes()), s.dotglob) {
-                    (true, true) => self.host.glob_extglob_dotglob(&pattern)?,
-                    (true, false) => self.host.glob_extglob(&pattern)?,
-                    (false, true) => self.host.glob_dotglob(&pattern)?,
-                    (false, false) => self.host.glob(&pattern)?,
-                };
+                let hits = self.host.glob_with_options(
+                    &pattern,
+                    GlobOptions {
+                        extglob: s.extglob && glob::has_extglob(field.as_bytes()),
+                        dotglob: s.dotglob,
+                        nocase: s.nocaseglob,
+                    },
+                )?;
                 if !hits.is_empty() {
                     self.charge(hits.iter().map(String::len).sum())?;
                     let prefix = if s.cwd.is_empty() { String::new() } else { format!("{}/", s.cwd) };
@@ -2800,6 +2821,7 @@ impl Run<'_> {
                         "nullglob" => &mut s.nullglob,
                         "failglob" => &mut s.failglob,
                         "dotglob" => &mut s.dotglob,
+                        "nocaseglob" => &mut s.nocaseglob,
                         "globstar" => &mut s.globstar,
                         _ => return Err(UNSUPPORTED),
                     };

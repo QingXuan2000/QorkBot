@@ -16,22 +16,40 @@ pub(crate) fn matches(
     strmatch::strmatch_bounded(pattern, value, flags, work_limit)
 }
 
-pub(crate) fn matches_pathname(
+#[cfg(test)]
+fn matches_pathname(
     pattern: &[u32],
     value: &[u32],
     work_limit: usize,
 ) -> Option<bool> {
+    matches_pathname_with_options(pattern, value, false, false, work_limit)
+}
+
+pub(crate) fn matches_pathname_with_options(
+    pattern: &[u32],
+    value: &[u32],
+    dotglob: bool,
+    nocase: bool,
+    work_limit: usize,
+) -> Option<bool> {
+    let mut flags = strmatch::PATHNAME | strmatch::EXTMATCH;
+    if !dotglob {
+        flags |= strmatch::PERIOD;
+    }
+    if nocase {
+        flags |= strmatch::CASEFOLD;
+    }
     strmatch::strmatch_bounded(
         pattern,
         value,
-        strmatch::PATHNAME | strmatch::PERIOD | strmatch::EXTMATCH,
+        flags,
         work_limit,
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{matches, matches_pathname};
+    use super::{matches, matches_pathname, matches_pathname_with_options};
 
     fn units(text: &str) -> Vec<u32> {
         text.chars().map(u32::from).collect()
@@ -54,6 +72,23 @@ mod tests {
         let pattern = units("@(foo|bar)");
         assert_eq!(matches(&pattern, &units("bar"), false, 10_000), Some(false));
         assert_eq!(matches(&pattern, &units("bar"), true, 10_000), Some(true));
+    }
+
+    #[test]
+    fn pathname_options_enable_dotglob_and_nocaseglob() {
+        let pattern = units("@(Hello|world).TXT");
+        assert_eq!(
+            matches_pathname_with_options(&pattern, &units("hello.txt"), false, true, 10_000),
+            Some(true)
+        );
+        assert_eq!(
+            matches_pathname_with_options(&units("*.TXT"), &units(".hidden.txt"), false, true, 10_000),
+            Some(false)
+        );
+        assert_eq!(
+            matches_pathname_with_options(&units("*.TXT"), &units(".hidden.txt"), true, true, 10_000),
+            Some(true)
+        );
     }
 
     #[test]

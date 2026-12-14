@@ -841,3 +841,51 @@ fn compare_gnu_globstar() {
     );
     fs::remove_dir_all(workspace).unwrap();
 }
+
+struct NocaseglobHost;
+impl Host for NocaseglobHost {
+    fn read(&self, _: &str) -> Result<String, &'static str> { Err("read_denied") }
+    fn glob(&self, _: &str) -> Result<Vec<String>, &'static str> {
+        Ok(vec!["hello.txt".into()])
+    }
+    fn glob_with_options(
+        &self,
+        _: &str,
+        options: qorkbot_bash::GlobOptions,
+    ) -> Result<Vec<String>, &'static str> {
+        if options.nocase {
+            Ok(vec!["HELLO.TXT".into(), "hello.txt".into()])
+        } else {
+            Ok(vec!["hello.txt".into()])
+        }
+    }
+    fn environment(&self) -> std::collections::BTreeMap<String, String> {
+        std::collections::BTreeMap::from([("PWD".into(), "/workspace/bot".into())])
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn compare_gnu_nocaseglob() {
+    use std::{fs, process::Command, time::SystemTime};
+
+    let unique = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let workspace = std::env::temp_dir().join(format!("qorkbot-nocaseglob-{unique}"));
+    fs::create_dir(&workspace).unwrap();
+    fs::write(workspace.join("HELLO.TXT"), "upper").unwrap();
+    fs::write(workspace.join("hello.txt"), "lower").unwrap();
+    let script = "printf 'default:<%s>\\n' *.txt; shopt -s nocaseglob; printf 'nocase:<%s>\\n' *.txt; shopt -q nocaseglob; echo enabled:$?; shopt -u nocaseglob; printf 'reset:<%s>\\n' *.txt";
+    let oracle = Command::new("/bin/bash")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args(["--noprofile", "--norc", "-c", script])
+        .current_dir(&workspace)
+        .output()
+        .unwrap();
+    assert!(oracle.stderr.is_empty(), "{}", String::from_utf8_lossy(&oracle.stderr));
+    assert_eq!(
+        execute(script, &NocaseglobHost),
+        Ok((String::from_utf8(oracle.stdout).unwrap(), oracle.status.code().unwrap() as u8))
+    );
+    fs::remove_dir_all(workspace).unwrap();
+}

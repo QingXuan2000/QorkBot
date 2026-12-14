@@ -237,6 +237,21 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(workerPool!.activeCount).toBe(0);
   }, 30000);
 
+  integration('applies shopt nocaseglob through the Native Sandbox glob host', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      "printf 'default:<%s>\\n' *.txt; shopt -s nocaseglob; printf 'nocase:<%s>\\n' *.txt; shopt -s extglob; printf 'extglob:<%s>\\n' @(hello|HELLO).txt; shopt -s dotglob; printf 'combined:<%s>\\n' *.txt",
+      'process');
+    writeFileSync(join(workspace!, 'HELLO.TXT'), 'upper', { mode: 0o400 });
+    writeFileSync(join(workspace!, '.Hidden.TXT'), 'hidden', { mode: 0o400 });
+    const result = await executor.execute({ toolCallId });
+    expect(result).toMatchObject({
+      stdout: 'default:<hello.txt>\nnocase:<HELLO.TXT>\nnocase:<hello.txt>\nextglob:<HELLO.TXT>\nextglob:<hello.txt>\ncombined:<.Hidden.TXT>\ncombined:<HELLO.TXT>\ncombined:<hello.txt>\n',
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
   integration('unsets functions separately from variables in the Native Bash engine', async () => {
     const { executor, toolCallId } = await bashFixture(
       'f(){ echo function; }; f=shadow; unset -v f; f; echo variable:${f-unset}; unset -f f; f; echo status:$?', 'process');
