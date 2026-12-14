@@ -739,3 +739,21 @@ fn failglob_rejects_unmatched_patterns() {
         Err("bash_glob_no_match")
     );
 }
+
+
+#[cfg(target_os = "linux")]
+#[test]
+fn compare_gnu_noglob() {
+    let script = r#"set -f; printf 'word:<%s>\n' item{a,b} *.txt; [[ $- == *f* ]]; echo enabled:$?; set +f; [[ $- == *f* ]]; echo disabled:$?"#;
+    let oracle = std::process::Command::new("/bin/bash")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args(["--noprofile", "--norc", "-c", script])
+        .output()
+        .unwrap();
+    assert!(oracle.stderr.is_empty(), "{}", String::from_utf8_lossy(&oracle.stderr));
+    assert_eq!(
+        execute(script, &NoIo),
+        Ok((String::from_utf8(oracle.stdout).unwrap(), oracle.status.code().unwrap() as u8))
+    );
+}

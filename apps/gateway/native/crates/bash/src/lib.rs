@@ -129,6 +129,7 @@ struct State {
     extglob: bool,
     nullglob: bool,
     failglob: bool,
+    noglob: bool,
     braceexpand: bool,
     pipefail: bool,
     nounset: bool,
@@ -1293,6 +1294,7 @@ impl Run<'_> {
                         let mut flags = String::new();
                         if s.errexit { flags.push('e'); }
                         if s.nounset { flags.push('u'); }
+                        if s.noglob { flags.push('f'); }
                         Some(flags)
                     },
                     _ => return Err(UNSUPPORTED),
@@ -1620,11 +1622,11 @@ impl Run<'_> {
         if !keep {
             fields.pop();
         }
-        if glob && protected {
+        if glob && protected && !s.noglob {
             return Err(UNSUPPORTED);
         }
         for field in fields {
-            if glob && glob::has_meta(field.as_bytes(), s.extglob) {
+            if glob && !s.noglob && glob::has_meta(field.as_bytes(), s.extglob) {
                 self.tick()?;
                 let pattern = self.workspace_path(s, &field)?;
                 let hits = if s.extglob && glob::has_extglob(field.as_bytes()) {
@@ -2696,6 +2698,7 @@ impl Run<'_> {
                             let name = match flag {
                                 'e' => "errexit",
                                 'u' => "nounset",
+                                'f' => "noglob",
                                 'B' => "braceexpand",
                                 _ => return Err(UNSUPPORTED),
                             };
@@ -2708,6 +2711,7 @@ impl Run<'_> {
                     match name {
                         "errexit" => s.errexit = enabled,
                         "nounset" => s.nounset = enabled,
+                        "noglob" => s.noglob = enabled,
                         "braceexpand" => s.braceexpand = enabled,
                         "pipefail" => s.pipefail = enabled,
                         _ => return Err(UNSUPPORTED),

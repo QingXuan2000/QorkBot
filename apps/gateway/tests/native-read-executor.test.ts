@@ -194,6 +194,19 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(workerPool!.activeCount).toBe(0);
   }, 30000);
 
+  integration('disables pathname expansion with set -f while keeping brace expansion enabled', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      "set -f; echo item{a,b} *.txt; [[ $- == *f* ]]; echo enabled:$?; set +f; [[ $- == *f* ]]; echo disabled:$?",
+      'process');
+    const result = await executor.execute({ toolCallId });
+    expect(result).toMatchObject({
+      stdout: 'itema itemb *.txt\nenabled:0\ndisabled:1\n',
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
   integration('unsets functions separately from variables in the Native Bash engine', async () => {
     const { executor, toolCallId } = await bashFixture(
       'f(){ echo function; }; f=shadow; unset -v f; f; echo variable:${f-unset}; unset -f f; f; echo status:$?', 'process');
