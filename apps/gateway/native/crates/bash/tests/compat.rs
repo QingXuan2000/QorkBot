@@ -138,6 +138,36 @@ fn funcname_tracks_nested_function_and_source_frames() {
 }
 
 #[test]
+fn bash_lineno_tracks_nested_function_and_source_call_sites() {
+    use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+
+    let source = "helper() {\n  leaf\n}\nleaf() {\n  echo ${BASH_LINENO[*]}\n}\nhelper\n";
+    let host = SourceFile(source);
+    let script = "outer() {\n  source init.sh\n}\nouter\n";
+    let workspace = std::env::temp_dir().join(format!(
+        "qorkbot-bash-lineno-{}",
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),
+    ));
+    fs::create_dir_all(&workspace).unwrap();
+    fs::write(workspace.join("init.sh"), source).unwrap();
+    let oracle = std::process::Command::new("/bin/bash")
+        .env_clear()
+        .args(["--noprofile", "--norc", "-c", script])
+        .current_dir(&workspace)
+        .output()
+        .unwrap();
+    assert_eq!(oracle.status.code(), Some(0));
+    assert_eq!(
+        execute(script, &host).unwrap(),
+        (
+            String::from_utf8(oracle.stdout).unwrap(),
+            oracle.status.code().unwrap() as u8,
+        ),
+    );
+    fs::remove_dir_all(workspace).unwrap();
+}
+
+#[test]
 fn source_searches_workspace_path_when_sourcepath_is_enabled() {
     use std::{fs, time::{SystemTime, UNIX_EPOCH}};
 

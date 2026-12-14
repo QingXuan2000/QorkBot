@@ -142,8 +142,13 @@ struct State {
     // Dynamic source stack exposed by BASH_SOURCE, with defining source
     // retained for functions after a sourced file returns.
     function_sources: BTreeMap<String, String>,
+    function_line_offsets: BTreeMap<String, u32>,
     source_frames: Vec<String>,
     function_frames: Vec<Option<String>>,
+    call_lines: Vec<u32>,
+    line_source: Vec<u8>,
+    line_base: u32,
+    current_line: u32,
     args: Vec<String>,
     locals: Vec<BTreeMap<String, SavedBinding>>,
     status: u8,
@@ -611,6 +616,7 @@ pub fn execute(source: &str, host: &dyn Host) -> Result<(String, u8)> {
     }
     let mut out = String::new();
     for unit in &prog.commands {
+        set_line_context(&mut state, unit.span.slice(source.as_bytes()), unit.line);
         run.list(&mut state, unit.list(), "", &mut out)?;
         if state.exit {
             break;
@@ -618,6 +624,13 @@ pub fn execute(source: &str, host: &dyn Host) -> Result<(String, u8)> {
     }
     host.checkpoint()?;
     Ok((out, state.status))
+}
+
+fn set_line_context(state: &mut State, source: &[u8], base: u32) {
+    state.line_source.clear();
+    state.line_source.extend_from_slice(source);
+    state.line_base = base;
+    state.current_line = base;
 }
 
 impl Run<'_> {
@@ -889,6 +902,10 @@ impl Run<'_> {
         out: &mut String,
     ) -> Result<()> {
         self.tick()?;
+        let offset = (c.span().lo as usize).min(s.line_source.len());
+        s.current_line = s.line_base.saturating_add(
+            s.line_source[..offset].iter().filter(|&&byte| byte == b'\n').count() as u32,
+        );
         if self.depth >= 24 {
             return Err(RESOURCE);
         }
@@ -995,12 +1012,18 @@ impl Run<'_> {
                 s.loop_depth -= 1;
             }
             CommandKind::FuncDef(f) => {
-                let body = print(f.body(), PrintStyle::Compact);
+                let body_span = f.body().span();
+                let body_offset = (body_span.lo as usize).min(s.line_source.len());
+                let definition_body_line = s.line_base.saturating_add(
+                    s.line_source[..body_offset].iter().filter(|&&byte| byte == b'\n').count() as u32,
+                );
+                let body = print(f.body(), PrintStyle::DeclareF);
                 let body = String::from_utf8(body).map_err(|_| "bash_invalid_utf8")?;
                 let name = text(f.name())?.to_owned();
                 let source = s.source_frames.last().cloned().unwrap_or_else(|| "bash".to_owned());
                 s.funcs.insert(name.clone(), body);
-                s.function_sources.insert(name, source);
+                s.function_sources.insert(name.clone(), source);
+                s.function_line_offsets.insert(name, definition_body_line.saturating_sub(1));
                 s.status = 0;
             }
             CommandKind::If(x) => {
@@ -1172,6 +1195,9 @@ impl Run<'_> {
                 .map(|frame| frame.as_deref().unwrap_or("source").to_owned())
                 .collect();
         }
+        if name == "BASH_LINENO" {
+            return s.call_lines.iter().rev().map(u32::to_string).collect();
+        }
         s.arrays.get(name).map(|array| array.iter().flatten().cloned().collect()).unwrap_or_default()
     }
 
@@ -1179,6 +1205,7 @@ impl Run<'_> {
         match name {
             "BASH_SOURCE" => !s.source_frames.is_empty(),
             "FUNCNAME" => s.function_frames.iter().any(Option::is_some),
+            "BASH_LINENO" => true,
             _ => s.arrays.contains_key(name),
         }
     }
@@ -1379,7 +1406,7 @@ impl Run<'_> {
                     match x.index() {
                         Some(Subscript::Expr(index)) => {
                             let index = self.array_index(s, index)?;
-                            let value = if matches!(variable, "BASH_SOURCE" | "FUNCNAME") {
+                            let value = if matches!(variable, "BASH_SOURCE" | "FUNCNAME" | "BASH_LINENO") {
                                 self.array_values(s, variable).get(index).cloned()
                             } else {
                                 s.arrays.get(variable).and_then(|a| a.get(index)).and_then(Clone::clone)
@@ -1392,7 +1419,7 @@ impl Run<'_> {
                             self.array_values(s, variable)
                         }
                         None => {
-                            let value = if matches!(variable, "BASH_SOURCE" | "FUNCNAME") {
+                            let value = if matches!(variable, "BASH_SOURCE" | "FUNCNAME" | "BASH_LINENO") {
                                 self.array_values(s, variable).first().cloned()
                             } else {
                                 s.arrays.get(variable).and_then(|a| a.first()).and_then(Clone::clone)
@@ -1405,7 +1432,7 @@ impl Run<'_> {
                 let val = match name {
                     ParamName::Var(n) => {
                         if x.index().is_some() { array_reference_is_set.then(|| array_values.join(" ")) }
-                        else if matches!(text(n)?, "BASH_SOURCE" | "FUNCNAME") { array_values.first().cloned() }
+                        else if matches!(text(n)?, "BASH_SOURCE" | "FUNCNAME" | "BASH_LINENO") { array_values.first().cloned() }
                         else { s.vars.get(text(n)?).cloned().or_else(|| array_values.first().cloned()) }
                     }
                     ParamName::Positional(0) if x.index().is_none() => Some("bash".to_owned()),
@@ -1886,17 +1913,24 @@ impl Run<'_> {
         };
         if let Some(body) = s.funcs.get(name).cloned() {
             if !prefix_assignments.is_empty() { return Err(UNSUPPORTED); }
+            let caller_line = s.current_line;
+            let previous_line_source = std::mem::take(&mut s.line_source);
+            let previous_line_base = s.line_base;
+            let previous_current_line = s.current_line;
             let old_args = std::mem::replace(&mut s.args, args.to_vec());
             let old_returning = std::mem::replace(&mut s.returning, false);
             let old_loop_depth = std::mem::replace(&mut s.loop_depth, 0);
             let old_loop_control = std::mem::replace(&mut s.loop_control, None);
             s.source_frames.push(s.function_sources.get(name).cloned().unwrap_or_else(|| "bash".to_owned()));
             s.function_frames.push(Some(name.clone()));
+            s.call_lines.push(caller_line);
             s.locals.push(BTreeMap::new());
             let result = (|| {
                 let program = parse_all(body.as_bytes(), Features::EXTGLOB)
                     .map_err(|_| "bash_parse_error")?;
                 for unit in &program.commands {
+                    set_line_context(s, unit.span.slice(body.as_bytes()),
+                        s.function_line_offsets.get(name).copied().unwrap_or(0).saturating_add(unit.line));
                     self.list(s, unit.list(), stdin, out)?;
                     if s.exit || s.returning || s.loop_control.is_some() { break; }
                 }
@@ -1920,6 +1954,10 @@ impl Run<'_> {
             s.loop_control = old_loop_control;
             s.source_frames.pop();
             s.function_frames.pop();
+            s.call_lines.pop();
+            s.line_source = previous_line_source;
+            s.line_base = previous_line_base;
+            s.current_line = previous_current_line;
             result?;
             return Ok(());
         }
@@ -2109,10 +2147,16 @@ impl Run<'_> {
                     ))
                 };
                 s.source_depth += 1;
+                let caller_line = s.current_line;
+                let previous_line_source = std::mem::take(&mut s.line_source);
+                let previous_line_base = s.line_base;
+                let previous_current_line = s.current_line;
                 s.source_frames.push(path.to_owned());
                 s.function_frames.push(None);
+                s.call_lines.push(caller_line);
                 let result = (|| {
                     for unit in &program.commands {
+                        set_line_context(s, unit.span.slice(script.as_bytes()), unit.line);
                         self.list(s, unit.list(), stdin, out)?;
                         if s.exit || s.returning || s.loop_control.is_some() { break; }
                     }
@@ -2120,7 +2164,11 @@ impl Run<'_> {
                 })();
                 s.source_frames.pop();
                 s.function_frames.pop();
+                s.call_lines.pop();
                 s.source_depth -= 1;
+                s.line_source = previous_line_source;
+                s.line_base = previous_line_base;
+                s.current_line = previous_current_line;
                 s.returning = previous_returning;
                 if let Some(previous_args) = previous_args {
                     s.args = previous_args;
@@ -2155,14 +2203,23 @@ impl Run<'_> {
                         }
                     };
                     s.eval_depth += 1;
+                    let caller_line = s.current_line;
+                    let previous_line_source = std::mem::take(&mut s.line_source);
+                    let previous_line_base = s.line_base;
+                    let previous_current_line = s.current_line;
                     let result = (|| {
                         for unit in &program.commands {
+                            set_line_context(s, unit.span.slice(script.as_bytes()),
+                                caller_line.saturating_sub(1).saturating_add(unit.line));
                             self.list(s, unit.list(), stdin, out)?;
                             if s.exit || s.returning || s.loop_control.is_some() { break; }
                         }
                         Ok(())
                     })();
                     s.eval_depth -= 1;
+                    s.line_source = previous_line_source;
+                    s.line_base = previous_line_base;
+                    s.current_line = previous_current_line;
                     result?;
                     s.status
                 }
@@ -2775,6 +2832,7 @@ impl Run<'_> {
                             }
                             s.funcs.remove(*target);
                             s.function_sources.remove(*target);
+                            s.function_line_offsets.remove(*target);
                             continue;
                         }
                         if let Some((name, subscript)) = target.split_once('[') {
