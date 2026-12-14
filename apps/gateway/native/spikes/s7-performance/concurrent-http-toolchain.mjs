@@ -49,6 +49,20 @@ function recordTiming(map, key, started) {
 }
 const toolCallStorage = new AsyncLocalStorage();
 const commandWallPath = process.env.QORKBOT_S7_CMD_WALL_PATH;
+const soakAbort = new AbortController();
+const abortSoak = (signal) => {
+  if (!soakAbort.signal.aborted) {
+    const error = new Error('Soak interrupted by ' + signal + '.');
+    error.name = 'AbortError';
+    soakAbort.abort(error);
+  }
+};
+const onSigint = () => abortSoak('SIGINT');
+const onSigterm = () => abortSoak('SIGTERM');
+if (process.env.QORKBOT_S7_SOAK_SECONDS !== undefined) {
+  process.on('SIGINT', onSigint);
+  process.on('SIGTERM', onSigterm);
+}
 const originalSubmitCommand = StorageWriteCommandQueue.prototype.submitCommand;
 StorageWriteCommandQueue.prototype.submitCommand = async function(operation, payload, options) {
   const toolCallId = toolCallStorage.getStore();
@@ -195,6 +209,19 @@ function summarize(values) {
   return { count: values.length, p50Ms: percentile(values, .5), p95Ms: percentile(values, .95),
     p99Ms: percentile(values, .99), maxMs: Math.max(...values),
     meanMs: values.reduce((sum, value) => sum + value, 0) / values.length };
+}
+function drainTimingSummary(map) {
+  const result = Object.fromEntries([...map].map(([key, values]) => [key, summarize(values)]));
+  map.clear();
+  return result;
+}
+function soakPhaseSnapshot() {
+  if (!phaseDiagnostics) return undefined;
+  return {
+    writerCommandMs: drainTimingSummary(writerCommandSamples),
+    workerAcquireWaitMs: drainTimingSummary(workerAcquireSamples),
+    workerRequestMs: drainTimingSummary(workerRequestSamples),
+  };
 }
 async function fetchWithTransientRetry(url, options, attempts = 5) {
   for (let attempt = 0; ; attempt++) {
@@ -416,8 +443,10 @@ async function main() {
   if (process.env.QORKBOT_S7_SOAK_SECONDS !== undefined) {
     if (!process.argv[2]) throw new Error('Specify a new JSONL output file for soak diagnostics.');
     const { runSoak } = await import('./http-soak.mjs');
+    collectingDiagnostics = phaseDiagnostics;
     return runSoak({ dataDir, seconds: Number(process.env.QORKBOT_S7_SOAK_SECONDS), outputPath, concurrency, contextResetEvery,
-      store: gateway.runtime.store, summarize, sample: (lane, tool, wave) => sample(base, keys, lane, tool, wave) });
+      signal: soakAbort.signal, phaseSnapshot: soakPhaseSnapshot, store: gateway.runtime.store, summarize,
+      sample: (lane, tool, wave) => sample(base, keys, lane, tool, wave) });
   }
   const delay = monitorEventLoopDelay({ resolution: 1 }), samples = [], waves = [];
   delay.enable();
@@ -489,6 +518,8 @@ async function main() {
 }
 try { await main(); }
 finally {
+  process.off('SIGINT', onSigint);
+  process.off('SIGTERM', onSigterm);
   if (gateway) await gateway.stop().catch(() => undefined);
   if (originalEngineBinaryPath === undefined) delete process.env.QORKBOT_ENGINE_BINARY_PATH;
   else process.env.QORKBOT_ENGINE_BINARY_PATH = originalEngineBinaryPath;

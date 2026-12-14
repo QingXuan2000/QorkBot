@@ -3,7 +3,8 @@ import { dirname } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { assertOwnershipInvariant } from '../../../src/modules/store/sqlite-store.ts';
 
-export async function runSoak({ seconds, outputPath, concurrency, contextResetEvery = 0, dataDir, store, sample, summarize }) {
+export async function runSoak({ seconds, outputPath, concurrency, contextResetEvery = 0, dataDir, store, sample, summarize,
+  signal, phaseSnapshot }) {
   if (!Number.isSafeInteger(seconds) || seconds <= 0) throw new Error('Invalid soak duration');
   await mkdir(dirname(outputPath), { recursive: true });
   const file = await open(outputPath, 'wx', 0o600);
@@ -22,6 +23,7 @@ export async function runSoak({ seconds, outputPath, concurrency, contextResetEv
       mockProvider: true, node: process.version });
     delay.enable();
     do {
+      signal?.throwIfAborted();
       const tool = tools[waves % tools.length];
       const results = await Promise.all(Array.from({ length: concurrency }, (_, lane) => sample(lane, tool, waves)));
       store.read(db => {
@@ -58,7 +60,8 @@ export async function runSoak({ seconds, outputPath, concurrency, contextResetEv
           availableBytes: fs.bavail * fs.bsize, freeInodes: fs.ffree };
         last = elapsed();
         await record({ type: 'window', elapsedMs: last, storage, waves, checked, contextResets, byTool, rss: process.memoryUsage().rss,
-          eventLoopP95Ms: delay.percentile(95) / 1e6, eventLoopMaxMs: delay.max / 1e6 });
+          eventLoopP95Ms: delay.percentile(95) / 1e6, eventLoopMaxMs: delay.max / 1e6,
+          ...(phaseSnapshot ? { phaseDiagnostics: phaseSnapshot() } : {}) });
         rows.length = 0;
         delay.reset();
         if (last >= seconds * 1000) break;
