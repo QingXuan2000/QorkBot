@@ -86,6 +86,9 @@ fn compare_gnu_bash() {
         r#"echo "$(printf '%s\n' abc)" "#,
         r#"false && echo no || echo $?; ! true"#,
         r#"false | true; echo default:$?; set -o pipefail; false | true; echo pipefail:$?; set +o pipefail; false | true; echo reset:$?"#,
+        r#"set -u; value=; echo "${missing:-fallback}:$value"; set +u; echo "$missing""#,
+        r#"set -o nounset; value=; echo "${missing:-fallback}:$value"; set +o nounset; echo "$missing""#,
+        r#"set -u; items=(); echo count:${#items[@]}; items[0]=value; unset 'items[1]'; echo hole-length:${#items[1]}"#,
         r##"f(){ printf '%s:%s\n' "$1" "$#"; }; f 'a b' c"##,
         r#"f(){ shift; printf '%s:%s:%s\n' "$#" "$1" "$2"; }; f first 'two words' last"#,
         r#"f(){ shift -- 2; printf '<%s>\n' "$@"; }; f one two three four"#,
@@ -314,6 +317,20 @@ fn exported_and_temporary_variables_reach_external_commands() {
 
     let script = "export QORKBOT_EXPORTED=base; QORKBOT_TEMP=once capture; capture; export -n QORKBOT_EXPORTED; capture";
     assert_eq!(execute(script, &EnvHost), Ok(("base|once\nbase|-\n-|-\n".into(), 0)));
+}
+
+#[test]
+fn nounset_rejects_unbound_scalars_and_arithmetic_but_allows_defaults() {
+    assert_eq!(execute("set -u; echo ${missing:-fallback}", &NoIo), Ok(("fallback\n".into(), 0)));
+    assert_eq!(execute("set -u; echo $missing", &NoIo), Err("bash_unbound_variable"));
+    assert_eq!(execute("set -u; echo $((missing+1))", &NoIo), Err("bash_unbound_variable"));
+    assert_eq!(execute("set -o nounset; echo $missing", &NoIo), Err("bash_unbound_variable"));
+    assert_eq!(execute("value=; set -u; echo $value", &NoIo), Ok(("\n".into(), 0)));
+    assert_eq!(execute("set -u; set +u; echo $missing", &NoIo), Ok(("\n".into(), 0)));
+    assert_eq!(execute("set -o nounset; set +o nounset; echo $missing", &NoIo), Ok(("\n".into(), 0)));
+    assert_eq!(execute("set -u; items=(); echo ${items[0]}", &NoIo), Err("bash_unbound_variable"));
+    assert_eq!(execute("set -u; items=(); echo ${#items[0]}", &NoIo), Ok(("0\n".into(), 0)));
+    assert_eq!(execute("set -u; echo ${#missing[@]}", &NoIo), Err("bash_unbound_variable"));
 }
 
 // Test double with a single fixed executable. Production uses the denying host.

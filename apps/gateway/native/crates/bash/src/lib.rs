@@ -95,6 +95,7 @@ struct State<'a> {
     stdin_offset: usize,
     extglob: bool,
     pipefail: bool,
+    nounset: bool,
     getopts: getopts::Cursor,
 }
 struct Run<'h> {
@@ -630,7 +631,7 @@ impl Run<'_> {
             if matches!(subscript, "@" | "*") {
                 return Ok(array.iter().any(Option::is_some));
             }
-            let index = arithmetic::evaluate(subscript, &mut state.vars)?;
+            let index = arithmetic::evaluate_with_options(subscript, &mut state.vars, state.nounset)?;
             let Ok(index) = usize::try_from(index) else { return Ok(false) };
             return Ok(array.get(index).is_some_and(Option::is_some));
         }
@@ -785,17 +786,17 @@ impl Run<'_> {
                 if !matched_any { s.status = 0; }
             }
             CommandKind::Arith(expression) => {
-                let value = arithmetic::evaluate(text(expression.src())?, &mut s.vars)?;
+                let value = arithmetic::evaluate_with_options(text(expression.src())?, &mut s.vars, s.nounset)?;
                 s.status = u8::from(value == 0);
             }
             CommandKind::ArithFor(expression) => {
                 let init = text(expression.init().src())?;
-                if !init.trim().is_empty() { arithmetic::evaluate(init, &mut s.vars)?; }
+                if !init.trim().is_empty() { arithmetic::evaluate_with_options(init, &mut s.vars, s.nounset)?; }
                 s.loop_depth += 1;
                 loop {
                     self.tick()?;
                     let condition = text(expression.cond().src())?;
-                    if !condition.trim().is_empty() && arithmetic::evaluate(condition, &mut s.vars)? == 0 {
+                    if !condition.trim().is_empty() && arithmetic::evaluate_with_options(condition, &mut s.vars, s.nounset)? == 0 {
                         s.status = 0;
                         break;
                     }
@@ -806,7 +807,7 @@ impl Run<'_> {
                         Some(LoopAction::Continue) | None => {}
                     }
                     let step = text(expression.step().src())?;
-                    if !step.trim().is_empty() { arithmetic::evaluate(step, &mut s.vars)?; }
+                    if !step.trim().is_empty() { arithmetic::evaluate_with_options(step, &mut s.vars, s.nounset)?; }
                 }
                 s.loop_depth -= 1;
             }
@@ -913,7 +914,7 @@ impl Run<'_> {
 
     fn array_index<'a>(&mut self, s: &mut State<'a>, w: Word<'a>) -> Result<usize> {
         let expression = self.scalar(s, w)?;
-        let index = arithmetic::evaluate(&expression, &mut s.vars)?;
+        let index = arithmetic::evaluate_with_options(&expression, &mut s.vars, s.nounset)?;
         let index = usize::try_from(index).map_err(|_| UNSUPPORTED)?;
         if index >= MAX_ARRAY_ELEMENTS { return Err(RESOURCE); }
         Ok(index)
@@ -932,8 +933,14 @@ impl Run<'_> {
             ParamName::Var(name) => {
                 let name = text(name)?;
                 match param.index() {
-                    Some(Subscript::At) => Some(self.array_values(s, name)),
-                    Some(Subscript::Star) => Some(vec![self.array_values(s, name).join(" ")]),
+                    Some(Subscript::At) => {
+                        if s.nounset && !s.arrays.contains_key(name) { return Err("bash_unbound_variable"); }
+                        Some(self.array_values(s, name))
+                    }
+                    Some(Subscript::Star) => {
+                        if s.nounset && !s.arrays.contains_key(name) { return Err("bash_unbound_variable"); }
+                        Some(vec![self.array_values(s, name).join(" ")])
+                    }
                     _ => None,
                 }
             }
@@ -1033,7 +1040,7 @@ impl Run<'_> {
         self.tick()?;
         match p {
             Part::AnsiC(raw) => Ok(text(&ansi_decode(raw))?.into()),
-            Part::Arith(expression) => Ok(arithmetic::evaluate(text(expression.src())?, &mut s.vars)?.to_string()),
+            Part::Arith(expression) => Ok(arithmetic::evaluate_with_options(text(expression.src())?, &mut s.vars, s.nounset)?.to_string()),
             Part::Lit(b) | Part::Escaped(b) | Part::SQuote(b) => Ok(text(b)?.into()),
             Part::DQuote(parts) => {
                 let mut v = String::new();
@@ -1052,19 +1059,29 @@ impl Run<'_> {
             Part::Param(x) if !x.indirect() => {
                 let name = x.name();
                 let variable = match name { ParamName::Var(n) => Some(text(n)?), _ => None };
+                let mut array_reference_is_set = false;
                 let array_values = if let Some(variable) = variable {
                     match x.index() {
                         Some(Subscript::Expr(index)) => {
                             let index = self.array_index(s, index)?;
-                            s.arrays.get(variable).and_then(|a| a.get(index)).and_then(Clone::clone).into_iter().collect()
+                            let value = s.arrays.get(variable).and_then(|a| a.get(index)).and_then(Clone::clone);
+                            array_reference_is_set = value.is_some();
+                            value.into_iter().collect()
                         }
-                        Some(Subscript::At | Subscript::Star) => self.array_values(s, variable),
-                        None => s.arrays.get(variable).and_then(|a| a.first()).and_then(Clone::clone).into_iter().collect(),
+                        Some(Subscript::At | Subscript::Star) => {
+                            array_reference_is_set = s.arrays.contains_key(variable);
+                            self.array_values(s, variable)
+                        }
+                        None => {
+                            let value = s.arrays.get(variable).and_then(|a| a.first()).and_then(Clone::clone);
+                            array_reference_is_set = value.is_some();
+                            value.into_iter().collect()
+                        }
                     }
                 } else { Vec::new() };
                 let val = match name {
                     ParamName::Var(n) => {
-                        if x.index().is_some() { Some(array_values.join(" ")) }
+                        if x.index().is_some() { array_reference_is_set.then(|| array_values.join(" ")) }
                         else { s.vars.get(text(n)?).cloned().or_else(|| array_values.first().cloned()) }
                     }
                     ParamName::Positional(i) if i > 0 && x.index().is_none() => s.args.get(i as usize - 1).cloned(),
@@ -1073,6 +1090,13 @@ impl Run<'_> {
                     ParamName::Special(Special::Count) => Some(s.args.len().to_string()),
                     _ => return Err(UNSUPPORTED),
                 };
+                let length_of_set_array_hole = matches!(x.op(), ParamOp::Length)
+                    && matches!(x.index(), Some(Subscript::Expr(_)))
+                    && variable.is_some_and(|name| s.arrays.contains_key(name));
+                if s.nounset && val.is_none() && !length_of_set_array_hole
+                    && matches!(x.op(), ParamOp::None | ParamOp::Length | ParamOp::Trim { .. } | ParamOp::Substr { .. } | ParamOp::Replace { .. }) {
+                    return Err("bash_unbound_variable");
+                }
                 match x.op() {
                     ParamOp::None => Ok(val.unwrap_or_default()),
                     ParamOp::Length => if variable.is_some() && matches!(x.index(), Some(Subscript::At | Subscript::Star)) {
@@ -1125,13 +1149,13 @@ impl Run<'_> {
                     ParamOp::Substr { offset, len } => {
                         if x.index().is_some() { return Err(UNSUPPORTED); }
                         let subject = val.unwrap_or_default();
-                        let offset = arithmetic::evaluate(text(offset.src())?, &mut s.vars)?;
+                        let offset = arithmetic::evaluate_with_options(text(offset.src())?, &mut s.vars, s.nounset)?;
                         let characters: Vec<char> = subject.chars().collect();
                         let start = if offset < 0 {
                             characters.len().saturating_sub(usize::try_from(offset.unsigned_abs()).unwrap_or(usize::MAX))
                         } else { usize::try_from(offset).map_err(|_| RESOURCE)?.min(characters.len()) };
                         let end = if let Some(length) = len {
-                            let length = arithmetic::evaluate(text(length.src())?, &mut s.vars)?;
+                            let length = arithmetic::evaluate_with_options(text(length.src())?, &mut s.vars, s.nounset)?;
                             if length < 0 { return Err(UNSUPPORTED); }
                             start.saturating_add(usize::try_from(length).map_err(|_| RESOURCE)?).min(characters.len())
                         } else { characters.len() };
@@ -1947,6 +1971,8 @@ impl Run<'_> {
                     }
                     ["-o", "pipefail"] => { s.pipefail = true; 0 }
                     ["+o", "pipefail"] => { s.pipefail = false; 0 }
+                    ["-u"] | ["-o", "nounset"] => { s.nounset = true; 0 }
+                    ["+u"] | ["+o", "nounset"] => { s.nounset = false; 0 }
                     _ => return Err(UNSUPPORTED),
                 }
             }
