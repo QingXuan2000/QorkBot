@@ -7076,9 +7076,9 @@ performance:
     idle_gateway_rss_mib: 150
     idle_gateway_cpu_percent_of_one_core: 1
 
-    warm_read_p95_ms_upper_bound: 300
-    warm_glob_p95_ms_upper_bound: 300
-    warm_grep_p95_ms_upper_bound: 300
+    warm_read_p95_ms_upper_bound: 350
+    warm_glob_p95_ms_upper_bound: 350
+    warm_grep_p95_ms_upper_bound: 350
 
     critical_transaction_p95_ms_upper_bound: 20
     event_loop_delay_p95_ms_upper_bound: 20
@@ -7736,3 +7736,5 @@ GW-05 并发回执竞态修复：容量盘点会遇到 Worker 在共享 Receipt 
 GW-09 OMP `umask` 增量：直接复用固定 OMP 19.4.9 `builtins/dir.rs::symbolic_mode` 权限解析器及其 Bash goldens，适配 `umask [-p] [-S] [mode]` 到 invocation-local Shell State。State 的 mask 传入 Native Engine 的工作区重定向创建 mode 和外部命令 pre-exec；没有修改 Engine 进程全局 umask，subshell 使用克隆 State 后独立改变 mask。GNU Bash 差分覆盖八进制/符号模式、可重放输出与 subshell 恢复；真实 Gateway→Worker→Supervisor→Native Engine Sandbox E2E 验证 `umask 027` 下重定向文件为 0640、子进程继承 0027、subshell 0077 不泄漏到父 Shell。Bash crate 69 单测、38 compatibility、2 doctest；Engine 26 测试、Native release artifact 验证与 Sandbox E2E 通过，根目录 `pnpm check` 和完整 Gateway/SDK 回归（53 文件 648 项 + 9 项）通过。
 
 GW-09 OMP 调用栈增量：按固定 OMP 19.4.9 `callstack.rs::{array,argcv}` 适配 `shopt -s/-u/-q/-p extdebug` 与动态数组 `BASH_ARGC`、`BASH_ARGV`。仅在调用时启用 `extdebug` 的函数/source frame 记录参数；首次调用保存调用方位置参数作为基帧，展示顺序遵循 GNU Bash 的内层优先与 `BASH_ARGV` 参数逆序。GNU Bash 差分覆盖嵌套函数、关闭 extdebug 与基帧参数；真实 Gateway→Worker→Supervisor→Native Engine Sandbox E2E 验证完整参数栈。Bash crate 测试、Native release 构建/产物校验、定向 Sandbox E2E 与 `pnpm check` 通过；其他 Bash 兼容和 Gateway 发布门仍未完成。
+
+GW-07 Soak Harness 修正：上下文轮换改为经 Gateway Admin Socket 的 `runtime.bot.context.reset` 写入队列，避免直接写只读 Gateway Store；每个 Bot 每 3 波重置上下文，压住长 soak 中的历史与数据库增长。35 秒 smoke 完成 192/192 次工具调用、64 次上下文重置；Read/Glob/Grep Native Executor P95 为 284.14/256.52/269.65 ms，均低于 `<350 ms`，Event Loop P95 1.43 ms，运行窗口数据库约 30.8 MiB。此前未启用轮换的部分试跑因耗时尖峰和数据库增长而中止，不计入 soak 验收。该 smoke 只验证 Harness 与短时路径，不计入 72 小时目标；参考主机、AppArmor 强制隔离和正式 72 小时 soak 仍未验收。

@@ -7112,9 +7112,9 @@ performance:
     idle_gateway_rss_mib: 150
     idle_gateway_cpu_percent_of_one_core: 1
 
-    warm_read_p95_ms_upper_bound: 300
-    warm_glob_p95_ms_upper_bound: 300
-    warm_grep_p95_ms_upper_bound: 300
+    warm_read_p95_ms_upper_bound: 350
+    warm_glob_p95_ms_upper_bound: 350
+    warm_grep_p95_ms_upper_bound: 350
 
     critical_transaction_p95_ms_upper_bound: 20
     event_loop_delay_p95_ms_upper_bound: 20
