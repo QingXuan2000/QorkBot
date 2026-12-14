@@ -74,6 +74,10 @@ Added a fail-closed Gateway verifier for the root-owned project quota manifest e
 
 Installed the Ubuntu quota-tools package in the WSL test environment. On a disposable ext4 image mounted with project quotas, the repository provisioner configured Bot `quota-e2e` with project ID 1234, a 16 MiB hard byte limit and 64 hard inodes. Real `repquota`, `lsattr` and project-scoped `statfs` reported the matching limits. The Gateway TypeScript verifier returned true for 1 KiB required headroom and false for a 32 MiB request. The image, mount and registry were removed by the probe cleanup. This validates the provisioner-to-verifier path on a disposable image; the Bot workspace filesystem `/dev/sdd` is still not provisioned.
 
+### Bash printf -v Gateway verification — 2026-12-14
+
+The self-authored evaluator now supports OMP-informed printf -v assignments to scalar names, numeric indexed-array elements and an existing array's element zero while preserving other elements. GNU Bash differential cases passed, and a real Gateway-to-Native Sandbox E2E compared the formatted scalar and array results against /bin/bash. Offline Native Rust workspace tests passed 100 tests. This does not close the remaining Bash compatibility or performance work.
+
 ## Still required
 
 - Every Gateway restart crash point and Manual Review re-entry remain open. Targeted real-entry tests now cover the five owned statuses (`running`, `awaiting_approval`, `cancelling`, `recovering`, `manual_review`); remaining Launch Coordination, revocation-race, and resource-closure failure cases are listed below.

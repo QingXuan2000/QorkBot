@@ -1371,9 +1371,35 @@ impl Run<'_> {
                 0
             }
             "printf" => {
-                let Some((fmt, values)) = a.split_first() else {
+                let (variable, format_index) = if a.first() == Some(&"-v") {
+                    let Some(target) = a.get(1) else { return Err(UNSUPPORTED) };
+                    let (variable, index) = if let Some(open) = target.find('[') {
+                        if !target.ends_with(']') || target[open + 1..target.len() - 1].contains('[') {
+                            return Err(UNSUPPORTED);
+                        }
+                        let index = target[open + 1..target.len() - 1]
+                            .parse::<usize>()
+                            .map_err(|_| UNSUPPORTED)?;
+                        if index >= MAX_ARRAY_ELEMENTS { return Err(RESOURCE); }
+                        (&target[..open], Some(index))
+                    } else {
+                        (*target, None)
+                    };
+                    let bytes = variable.as_bytes();
+                    if bytes.is_empty()
+                        || !(bytes[0] == b'_' || bytes[0].is_ascii_alphabetic())
+                        || !bytes[1..].iter().all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric())
+                    {
+                        return Err(UNSUPPORTED);
+                    }
+                    (Some((variable.to_owned(), index)), 2)
+                } else {
+                    (None, 0)
+                };
+                let Some(fmt) = a.get(format_index).copied() else {
                     return Err(UNSUPPORTED);
                 };
+                let values = &a[format_index + 1..];
                 let bytes = fmt.as_bytes();
                 let mut arg_index = 0;
                 let mut rendered = String::new();
@@ -1639,7 +1665,22 @@ impl Run<'_> {
                         break;
                     }
                 }
-                push(out, &rendered)?;
+                if let Some(variable) = variable {
+                    let (name, index) = variable;
+                    if let Some(index) = index {
+                        let array = s.arrays.entry(name.clone()).or_default();
+                        array.resize(array.len().max(index + 1), None);
+                        array[index] = Some(rendered);
+                        s.vars.remove(&name);
+                    } else if let Some(array) = s.arrays.get_mut(&name) {
+                        array.resize(array.len().max(1), None);
+                        array[0] = Some(rendered);
+                    } else {
+                        s.vars.insert(name, rendered);
+                    }
+                } else {
+                    push(out, &rendered)?;
+                }
                 0
             }
             "test" | "[" => {
