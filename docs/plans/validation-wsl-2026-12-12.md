@@ -727,3 +727,12 @@ Grep 搜索改为每次执行只安全打开一次 workspace 根目录，并对�
 ### 2026-12-14 Bash printf 常用格式
 
 对照 OMP 固定提交 18eece4314290ecd302b71734673f91027b47c63 的 bash/vm/builtins/printf.rs，将与 QorkBot evaluator 解耦的格式转换规则移植到现有 builtin：%s/%c、%d/%i/%u/%o/%x/%X、%%，标志位、宽度/精度、整数长度修饰符、格式串按参数重放，以及 \n/\t/反斜杠转义。宽度和精度受 Shell 的 64 KiB 资源限额约束；动态宽度、浮点及 OMP 依赖 shell state 的 %q/%n 未接入，仍明确失败；%b 复用 OMP 的转义消耗和 \c 停止语义，八进制/十六进制字节限制在 UTF-8 文本范围内。GNU Bash 差分覆盖补零、左对齐、符号、八/十六进制、精度、格式串重放，以及 %b 的八/十六进制/Unicode 转义、\c 和格式串 ESC 转义。真实 Gateway Sandbox Bash 用例覆盖 %04d 和 %b 输出。GNU Bash 差分及 Bash crate 57+4+2 测试通过；Native toolchain 发布构建/Engine smoke、根目录 pnpm check 和目标 Sandbox E2E（1 passed）通过。
+
+
+### 2026-12-15 Receipt spool 并发快照与 GW-05 性能复验
+
+首次 4 并发 NativeReadExecutor 基准在 `reserveExecution` 期间报错。通过一次临时的错误码诊断复现，底层原因是容量盘点对已枚举文件执行 `lstat` 时收到 `ENOENT`：Worker 正并发发布签名 Receipt，原子硬链接/删除会让目录快照中的旧临时名消失。修复 `ExecutionReceiptSpool.#usedBytes`，对这一短暂变化最多重取三次完整容量快照；其他文件系统错误仍走原来的 fail-closed 路径。未把所有 `ENOENT` 当作空文件，也没有放宽容量或路径校验。
+
+随后 WSL2 Ubuntu 26.04、ext4、4 个 Worker、20 波预热、250 测量波，Read/Glob/Grep 各取得 1,000 个样本。NativeReadExecutor P50/P95/P99：Read 243.50/266.55/278.44 ms，Glob 230.39/251.24/266.45 ms，Grep 231.01/252.83/260.97 ms；全部严格低于用户设定的 350 ms P95 目标。Gateway harness Event Loop Delay P95/P99/最大值为 10.01/17.84/38.67 ms。3,240/3,240 Execution 关闭成功、资源组唯一、Receipt 全部 adoption 并清理，空闲 Worker 数为 0；不跨 Execution Instance 复用 Engine。100 样本预检的 1,440/1,440 执行及所有相同不变量也通过。聚焦 Receipt Spool 与启动恢复测试 21/21，根目录 `pnpm check` 通过。报告：[results-wsl-recheck-concurrent-4-1000-2026-12-15.json](../../apps/gateway/native/spikes/s7-performance/results-wsl-recheck-concurrent-4-1000-2026-12-15.json)。
+
+并发 spike 曾把每 lane 的 `SAMPLES` 波数误读为总样本数；正式命令使用 250 波 × 4 lanes，实际每工具恰为 1,000 个测量样本。脚本 P95 target 已统一为 350 ms。修复后的聚焦 Receipt Spool/启动恢复回归 21/21、根目录 `pnpm check` 通过；同一代码状态下 `QORKBOT_NATIVE_INTEGRATION=1 pnpm test` 完成，Gateway 53 个测试文件 647/647 项、SDK 9/9 项通过。此性能结果只覆盖直接 NativeReadExecutor 工具调用，不含 HTTP、AgentLoop、Provider 或生产服务的 Event Loop；仍需参考硬件 release 测量及 72 小时 Soak。
