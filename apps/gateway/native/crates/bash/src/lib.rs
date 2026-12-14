@@ -1990,20 +1990,52 @@ impl Run<'_> {
                 0
             }
             "set" => {
-                match a.as_slice() {
-                    ["--", values @ ..] => {
-                        if values.len() > MAX_ARRAY_ELEMENTS { return Err(RESOURCE); }
-                        s.args = values.iter().map(|value| (*value).to_owned()).collect();
-                        0
+                let mut index = 0;
+                let mut changes = Vec::new();
+                let mut positional = None;
+                while index < a.len() {
+                    let option = a[index];
+                    if option == "--" {
+                        positional = Some(&a[index + 1..]);
+                        break;
                     }
-                    ["-o", "pipefail"] => { s.pipefail = true; 0 }
-                    ["+o", "pipefail"] => { s.pipefail = false; 0 }
-                    ["-u"] | ["-o", "nounset"] => { s.nounset = true; 0 }
-                    ["+u"] | ["+o", "nounset"] => { s.nounset = false; 0 }
-                    ["-e"] | ["-o", "errexit"] => { s.errexit = true; 0 }
-                    ["+e"] | ["+o", "errexit"] => { s.errexit = false; 0 }
-                    _ => return Err(UNSUPPORTED),
+                    let (enabled, flags) = if let Some(flags) = option.strip_prefix('-') {
+                        (true, flags)
+                    } else if let Some(flags) = option.strip_prefix('+') {
+                        (false, flags)
+                    } else {
+                        positional = Some(&a[index..]);
+                        break;
+                    };
+                    if flags.is_empty() { return Err(UNSUPPORTED); }
+                    index += 1;
+                    for flag in flags.chars() {
+                        if flag == 'o' {
+                            let name = *a.get(index).ok_or(UNSUPPORTED)?;
+                            if name.starts_with('-') || name.starts_with('+') { return Err(UNSUPPORTED); }
+                            index += 1;
+                            changes.push((name, enabled));
+                        } else {
+                            let name = match flag {
+                                'e' => "errexit",
+                                'u' => "nounset",
+                                _ => return Err(UNSUPPORTED),
+                            };
+                            changes.push((name, enabled));
+                        }
+                    }
                 }
+                if positional.is_some_and(|values| values.len() > MAX_ARRAY_ELEMENTS) { return Err(RESOURCE); }
+                for (name, enabled) in changes {
+                    match name {
+                        "errexit" => s.errexit = enabled,
+                        "nounset" => s.nounset = enabled,
+                        "pipefail" => s.pipefail = enabled,
+                        _ => return Err(UNSUPPORTED),
+                    }
+                }
+                if let Some(values) = positional { s.args = values.iter().map(|value| (*value).to_owned()).collect(); }
+                0
             }
             "getopts" => {
                 let arguments = if a.first() == Some(&"--") { &a[1..] } else { &a[..] };
