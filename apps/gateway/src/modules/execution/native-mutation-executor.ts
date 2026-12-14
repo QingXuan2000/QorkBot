@@ -28,6 +28,13 @@ export class NativeMutationExecutor {
     return this.projectQuota.verifyMany(targets, 65_536);
   }
 
+  /** Recheck a Bot created or enabled after Gateway startup before exposing mutation tools to its model. */
+  async verifyBotWorkspaceQuota(botId: string): Promise<boolean> {
+    const target = this.store.read((db) => db.prepare(`SELECT id AS botId,workspace_path AS workspacePath
+      FROM bots WHERE id=? AND lifecycle_status='enabled'`).get(botId)) as { botId: string; workspacePath: string } | undefined;
+    return Boolean(target && await this.projectQuota.verify(target.botId, target.workspacePath, 65_536));
+  }
+
   async execute(input: NativeReadInput): Promise<NativeMutationResult> {
     const request = this.executionWorkspaceRequest(input.toolCallId);
     if (!request) throw new Error('native_mutation_workspace_capacity_unavailable');

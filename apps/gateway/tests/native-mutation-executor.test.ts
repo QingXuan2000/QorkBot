@@ -132,20 +132,25 @@ describe('Native Mutation Executor capacity gates', () => {
     const verifyMany = vi.fn(async (targets: { botId: string; workspacePath: string }[]) => ({
       verified: targets.length > 0, checkedBotCount: targets.length, failedBotIds: [],
     }));
+    const verify = vi.fn(async () => true);
     const executor = new NativeMutationExecutor(store, dataDir, {} as WorkerPool, writes,
       {} as ControlPlaneCapacityProtection, usage,
-      { verifyMany } as unknown as WorkspaceProjectQuotaVerifier);
+      { verifyMany, verify } as unknown as WorkspaceProjectQuotaVerifier);
 
     await expect(executor.verifyEnabledWorkspaceQuotas()).resolves.toEqual({
       verified: true, checkedBotCount: 1, failedBotIds: [],
     });
     expect(verifyMany).toHaveBeenCalledWith([{ botId, workspacePath: workspace }], 65_536);
+    await expect(executor.verifyBotWorkspaceQuota(botId)).resolves.toBe(true);
+    expect(verify).toHaveBeenCalledWith(botId, workspace, 65_536);
 
     store.transaction((db) => db.prepare("UPDATE bots SET lifecycle_status='paused' WHERE id=?").run(botId));
     await expect(executor.verifyEnabledWorkspaceQuotas()).resolves.toEqual({
       verified: false, checkedBotCount: 0, failedBotIds: [],
     });
     expect(verifyMany).toHaveBeenLastCalledWith([], 65_536);
+    await expect(executor.verifyBotWorkspaceQuota(botId)).resolves.toBe(false);
+    expect(verify).toHaveBeenCalledTimes(1);
   });
 
 });

@@ -63,7 +63,11 @@ export const modelPlugin: Plugin.Function<GatewayContext> = async (ctx) => {
 
   const capabilities = resolveToolCapabilities(ctx.gatewayConfig);
   ctx.set('modelInvocations', new ModelInvocationService(ctx.store, ctx.modelAdapter, undefined, capabilities.tools,
-    Date.now, reservationMicros, 60_000, ctx.modelRouting, ctx.modelAdapters, pricing, providerStates, ctx.modelWrites));
+    Date.now, reservationMicros, 60_000, ctx.modelRouting, ctx.modelAdapters, pricing, providerStates, ctx.modelWrites,
+    (runId) => {
+      const botId = ctx.store.read((db) => db.prepare('SELECT bot_id FROM runs WHERE id=?').get(runId)?.bot_id);
+      return typeof botId === 'string' ? ctx.nativeMutationExecutor.verifyBotWorkspaceQuota(botId) : Promise.resolve(false);
+    }));
   ctx.gatewayLogger.info({ event: 'gateway.plugin.loaded', plugin: 'model-invocation', adapter: ctx.modelAdapter.id }, 'Model invocation service is ready');
 };
 modelPlugin.inject = ['store', 'modelAdapter', 'modelRouting', 'modelAdapters', 'budgetReconciliation', 'storageWriteProcessor',
