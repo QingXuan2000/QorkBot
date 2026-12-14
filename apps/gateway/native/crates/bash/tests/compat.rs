@@ -77,14 +77,29 @@ fn source_runs_in_current_shell_and_keeps_functions() {
 
 #[test]
 fn source_searches_workspace_path_when_sourcepath_is_enabled() {
+    use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+
     let host = SourceFile("");
+    let workspace = std::env::temp_dir().join(format!(
+        "qorkbot-sourcepath-{}",
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),
+    ));
+    fs::create_dir_all(workspace.join("scripts")).unwrap();
+    fs::write(workspace.join("scripts/path-init.sh"), "PATH_SOURCE=loaded\n").unwrap();
+    let script = "shopt -q sourcepath; echo default:$?; source path-init.sh; echo value:$PATH_SOURCE; source -p \"$PWD/scripts\" path-init.sh; echo explicit:$PATH_SOURCE; source -p \"$PWD/missing\" path-init.sh; echo missing:$?; shopt -u sourcepath; source path-init.sh; echo disabled:$?; shopt -s sourcepath; source path-init.sh; echo enabled:$?:$PATH_SOURCE";
+    let oracle = std::process::Command::new("/bin/bash")
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", workspace.join("scripts").display()))
+        .args(["--noprofile", "--norc", "-c", script])
+        .current_dir(&workspace)
+        .output()
+        .unwrap();
+    assert_eq!(oracle.status.code(), Some(0));
     assert_eq!(
-        execute(
-            "shopt -q sourcepath; echo default:$?; source path-init.sh; echo value:$PATH_SOURCE; shopt -u sourcepath; source path-init.sh; echo disabled:$?; shopt -s sourcepath; source path-init.sh; echo enabled:$?:$PATH_SOURCE",
-            &host,
-        ).unwrap(),
-        ("default:0\nvalue:loaded\ndisabled:1\nenabled:0:loaded\n".into(), 0),
+        execute(script, &host).unwrap(),
+        (String::from_utf8(oracle.stdout).unwrap(), oracle.status.code().unwrap() as u8),
     );
+    fs::remove_dir_all(workspace).unwrap();
 }
 
 #[test]

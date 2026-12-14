@@ -1972,7 +1972,24 @@ impl Run<'_> {
                 }
             }
             "source" | "." => {
-                let operands = if a.first() == Some(&"--") { &a[1..] } else { a.as_slice() };
+                let mut operand_index = 0;
+                let mut search_path = None;
+                if a.first() == Some(&"-p") {
+                    if a.len() < 3 {
+                        self.host.diagnostic(&format!("{name}: filename argument required\n"))?;
+                        s.status = 2;
+                        return Ok(());
+                    }
+                    search_path = Some(a[1]);
+                    operand_index = 2;
+                } else if a.first() == Some(&"--") {
+                    operand_index = 1;
+                } else if a.first().is_some_and(|option| option.starts_with('-') && *option != "-") {
+                    self.host.diagnostic(&format!("{name}: invalid option\n"))?;
+                    s.status = 2;
+                    return Ok(());
+                }
+                let operands = &a[operand_index..];
                 let (path, source_args) = match operands.split_first() {
                     Some((path, rest)) => (*path, rest),
                     None => {
@@ -1986,8 +2003,14 @@ impl Run<'_> {
                 }
                 let mut seen = BTreeSet::new();
                 let mut sourced = None;
-                if !path.contains('/') && s.sourcepath {
-                    for directory in s.vars.get("PATH").map_or("", String::as_str).split(':') {
+                let explicit_search = search_path.is_some() && !path.contains('/');
+                let search_directories = if !path.contains('/') {
+                    search_path.or_else(|| s.sourcepath.then(|| s.vars.get("PATH").map_or("", String::as_str)))
+                } else {
+                    None
+                };
+                if let Some(search_directories) = search_directories {
+                    for directory in search_directories.split(':') {
                         self.tick()?;
                         let candidate = if directory.is_empty() || directory == "." {
                             path.to_owned()
@@ -2012,14 +2035,15 @@ impl Run<'_> {
                         return Ok(());
                     }
                 };
-                if seen.insert(current.clone()) {
+                if !explicit_search && seen.insert(current.clone()) {
                     self.tick()?;
                     if let Ok(script) = self.host.read(&current) {
                         sourced = Some((current, script));
                     }
                 }
                 let Some((_resolved, script)) = sourced else {
-                    self.host.diagnostic(&format!("{name}: {path}: cannot open\n"))?;
+                    let reason = if explicit_search { "file not found" } else { "cannot open" };
+                    self.host.diagnostic(&format!("{name}: {path}: {reason}\n"))?;
                     s.status = 1;
                     return Ok(());
                 };

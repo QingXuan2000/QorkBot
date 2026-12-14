@@ -175,14 +175,14 @@ describe('Native read execution through Registry and Receipt adoption', () => {
 
   integration('searches the workspace PATH when Bash sourcepath is enabled', async () => {
     const { executor, toolCallId } = await bashFixture(
-      'PATH=/workspace/bot/scripts:/usr/bin:/bin; source path-init.sh; echo sourced:$PATH_SOURCE; shopt -q sourcepath; echo default:$?; shopt -u sourcepath; source path-init.sh; echo disabled:$?; shopt -s sourcepath; source path-init.sh; echo enabled:$?:$PATH_SOURCE',
+      'PATH=/workspace/bot/scripts:/usr/bin:/bin; source path-init.sh; echo sourced:$PATH_SOURCE; source -p /workspace/bot/scripts path-init.sh; echo explicit:$PATH_SOURCE; source -p /etc path-init.sh; echo outside:$?; shopt -q sourcepath; echo default:$?; shopt -u sourcepath; source path-init.sh; echo disabled:$?; shopt -s sourcepath; source path-init.sh; echo enabled:$?:$PATH_SOURCE',
       'process');
     mkdirSync(join(workspace!, 'scripts'));
     writeFileSync(join(workspace!, 'scripts', 'path-init.sh'), 'PATH_SOURCE=loaded\n', { mode: 0o400 });
     const result = await executor.execute({ toolCallId });
     expect(result).toMatchObject({
-      stdout: 'sourced:loaded\ndefault:0\ndisabled:1\nenabled:0:loaded\n',
-      stderr: 'source: path-init.sh: cannot open\n',
+      stdout: 'sourced:loaded\nexplicit:loaded\noutside:1\ndefault:0\ndisabled:1\nenabled:0:loaded\n',
+      stderr: 'source: path-init.sh: file not found\nsource: path-init.sh: cannot open\n',
       exitCode: 0,
     });
     expect(workerPool!.activeCount).toBe(0);
