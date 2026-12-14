@@ -83,6 +83,22 @@ fn eval_runs_expanded_text_in_the_current_shell() {
     assert_eq!(execute("eval", &NoIo).unwrap(), (String::new(), 0));
 }
 
+#[test]
+fn indirect_parameter_expansion_reads_a_named_scalar() {
+    assert_eq!(
+        execute("VALUE=loaded; reference=VALUE; echo ${!reference}", &NoIo).unwrap(),
+        ("loaded\n".into(), 0),
+    );
+    assert_eq!(
+        execute("VALUE=; reference=VALUE; set -u; echo ${!reference}", &NoIo).unwrap(),
+        ("\n".into(), 0),
+    );
+    assert_eq!(
+        execute("reference=MISSING; set -u; echo ${!reference}", &NoIo),
+        Err("bash_unbound_variable"),
+    );
+}
+
 struct WorkingDirectory(String);
 impl Host for WorkingDirectory {
     fn read(&self, _: &str) -> Result<String, &'static str> {
@@ -324,6 +340,7 @@ fn compare_gnu_bash() {
         r#"x=abcabc; printf '%s:%s:%s:%s:%s\n' "${x/a/X}" "${x//a/X}" "${x/#a/X}" "${x/%bc/X}" "${x/b*c/X}""#,
         r#"x=abcabc; printf '%s:%s\n' "${x/bc/}" "${x/bc/Z}""#,
         r#"x=abc; echo "${x/b/&X}""#,
+        r#"VALUE=loaded; reference=VALUE; echo "${!reference}""#,
     ] {
         let oracle = std::process::Command::new("/bin/bash")
             .env_clear()

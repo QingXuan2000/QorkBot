@@ -166,10 +166,10 @@ describe('Native read execution through Registry and Receipt adoption', () => {
 
   integration('sources workspace scripts in the Native Bash shell and restores caller arguments', async () => {
     const { executor, toolCallId } = await bashFixture(
-      'set -- caller; source -- init.sh argument; status=$?; helper next; eval \'DYNAMIC=loaded; dynamic() { echo eval:$DYNAMIC:$1; }\'; dynamic value; echo after:$status:$1', 'process');
+      'set -- caller; source -- init.sh argument; status=$?; helper next; eval \'DYNAMIC=loaded; dynamic() { echo eval:$DYNAMIC:$1; }\'; dynamic value; reference=DYNAMIC; echo indirect:${!reference}; echo after:$status:$1', 'process');
     writeFileSync(join(workspace!, 'init.sh'), 'echo sourced:$1; helper() { echo helper:$VALUE:$1; }; VALUE=loaded; return 7; echo unreachable\n');
     const result = await executor.execute({ toolCallId });
-    expect(result).toMatchObject({ stdout: 'sourced:argument\nhelper:loaded:next\neval:loaded:value\nafter:7:caller\n', stderr: '', exitCode: 0 });
+    expect(result).toMatchObject({ stdout: 'sourced:argument\nhelper:loaded:next\neval:loaded:value\nindirect:loaded\nafter:7:caller\n', stderr: '', exitCode: 0 });
     expect(workerPool!.activeCount).toBe(0);
   }, 30000);
 

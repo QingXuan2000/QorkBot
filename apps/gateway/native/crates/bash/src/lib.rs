@@ -1160,6 +1160,25 @@ impl Run<'_> {
                 self.substitution_status = Some(child.status);
                 Ok(v.trim_end_matches('\n').into())
             }
+            Part::Param(x) if matches!(x.op(), ParamOp::Indirect) => {
+                if x.index().is_some() {
+                    return Err(UNSUPPORTED);
+                }
+                let ParamName::Var(reference) = x.name() else { return Err(UNSUPPORTED) };
+                let reference = text(reference)?;
+                let target = s.vars.get(reference)
+                    .or_else(|| s.arrays.get(reference).and_then(|array| array.first()).and_then(Option::as_ref))
+                    .ok_or(if s.nounset { "bash_unbound_variable" } else { UNSUPPORTED })?;
+                if !Self::is_valid_variable_name(target) {
+                    return Err(UNSUPPORTED);
+                }
+                match s.vars.get(target).cloned()
+                    .or_else(|| s.arrays.get(target).and_then(|array| array.first()).and_then(Clone::clone)) {
+                    Some(value) => Ok(value),
+                    None if s.nounset => Err("bash_unbound_variable"),
+                    None => Ok(String::new()),
+                }
+            }
             Part::Param(x) if !x.indirect() => {
                 let name = x.name();
                 let variable = match name { ParamName::Var(n) => Some(text(n)?), _ => None };
