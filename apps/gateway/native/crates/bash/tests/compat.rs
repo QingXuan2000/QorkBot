@@ -37,6 +37,29 @@ impl Host for Files {
     }
 }
 
+struct SourceFile(&'static str);
+impl Host for SourceFile {
+    fn read(&self, path: &str) -> Result<String, &'static str> {
+        (path == "init.sh").then(|| self.0.to_owned()).ok_or("read_denied")
+    }
+    fn glob(&self, _: &str) -> Result<Vec<String>, &'static str> {
+        Err("glob_denied")
+    }
+    fn environment(&self) -> std::collections::BTreeMap<String, String> {
+        std::collections::BTreeMap::from([
+            ("PWD".into(), "/workspace/bot".into()),
+            ("HOME".into(), "/workspace/bot".into()),
+        ])
+    }
+}
+
+#[test]
+fn source_runs_in_current_shell_and_keeps_functions() {
+    let host = SourceFile("VALUE=loaded\nhelper() { echo $VALUE:$1; }\n");
+    assert_eq!(execute("source init.sh; helper arg", &host).unwrap(), ("loaded:arg\n".into(), 0));
+    assert_eq!(execute(". init.sh; echo $VALUE", &host).unwrap(), ("loaded\n".into(), 0));
+}
+
 struct WorkingDirectory(String);
 impl Host for WorkingDirectory {
     fn read(&self, _: &str) -> Result<String, &'static str> {

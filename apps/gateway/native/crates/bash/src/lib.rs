@@ -108,16 +108,19 @@ enum LoopAction {
 }
 
 #[derive(Clone, Default)]
-struct State<'a> {
+struct State {
     vars: BTreeMap<String, String>,
     exported: BTreeSet<String>,
     arrays: BTreeMap<String, Vec<Option<String>>>,
-    funcs: BTreeMap<String, Command<'a>>,
+    // Store function source rather than borrowed AST nodes so a function
+    // loaded with `source` can outlive the temporary parse tree.
+    funcs: BTreeMap<String, String>,
     args: Vec<String>,
     locals: Vec<BTreeMap<String, SavedBinding>>,
     status: u8,
     exit: bool,
     returning: bool,
+    source_depth: usize,
     loop_depth: usize,
     loop_control: Option<LoopControl>,
     stdin_offset: usize,
@@ -214,7 +217,7 @@ fn printf_escape(input: &str, for_b: bool) -> Result<(String, usize, bool)> {
 fn is_shell_builtin(name: &str) -> bool {
     matches!(name, ":" | "true" | "false" | "exit" | "return" | "break" | "continue"
         | "echo" | "printf" | "read" | "cat" | "wc" | "pwd" | "test" | "[" | "unset" | "shift"
-        | "set" | "export" | "shopt" | "local" | "getopts" | "mapfile" | "readarray" | "command" | "type" | "cd")
+        | "set" | "export" | "shopt" | "local" | "getopts" | "mapfile" | "readarray" | "command" | "type" | "cd" | "source" | ".")
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {
@@ -541,7 +544,7 @@ pub fn execute(source: &str, host: &dyn Host) -> Result<(String, u8)> {
 }
 
 impl Run<'_> {
-    fn workspace_path(&self, s: &State<'_>, path: &str) -> Result<String> {
+    fn workspace_path(&self, s: &State, path: &str) -> Result<String> {
         if path.is_empty() || path.len() > 4096 || path.contains('\0') {
             return Err("path_denied");
         }
@@ -570,13 +573,13 @@ impl Run<'_> {
         if resolved.is_empty() { Ok(".".into()) } else { Ok(resolved) }
     }
 
-    fn logical_pwd(&self, s: &State<'_>) -> Result<String> {
+    fn logical_pwd(&self, s: &State) -> Result<String> {
         let workspace = if self.workspace_root.is_empty() { return Err("bash_pwd_unavailable"); }
             else { self.workspace_root.clone() };
         if s.cwd.is_empty() { Ok(workspace) } else { Ok(format!("{workspace}/{}", s.cwd)) }
     }
 
-    fn take_loop_action(&self, s: &mut State<'_>) -> Option<LoopAction> {
+    fn take_loop_action(&self, s: &mut State) -> Option<LoopAction> {
         let control = s.loop_control.take()?;
         let (levels, action) = match control {
             LoopControl::Break(levels) => (levels, LoopAction::Break),
@@ -603,7 +606,7 @@ impl Run<'_> {
         self.bytes = self.bytes.checked_sub(n).ok_or(RESOURCE)?;
         Ok(())
     }
-    fn condition<'a>(&mut self, state: &mut State<'a>, expression: CondExpr<'a>) -> Result<bool> {
+    fn condition<'a>(&mut self, state: &mut State, expression: CondExpr<'a>) -> Result<bool> {
         match expression.get() {
             Cond::Word(word) => Ok(!self.scalar(state, word)?.is_empty()),
             Cond::Not(inner) => Ok(!self.condition(state, inner)?),
@@ -687,7 +690,7 @@ impl Run<'_> {
             && bytes[1..].iter().all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric())
     }
 
-    fn variable_is_set(state: &mut State<'_>, target: &str) -> Result<bool> {
+    fn variable_is_set(state: &mut State, target: &str) -> Result<bool> {
         if let Some(open) = target.find('[') {
             if !target.ends_with(']') || target[open + 1..target.len() - 1].contains('[') {
                 return Err(UNSUPPORTED);
@@ -713,7 +716,7 @@ impl Run<'_> {
 
     fn list<'a>(
         &mut self,
-        s: &mut State<'a>,
+        s: &mut State,
         list: List<'a>,
         input: &str,
         out: &mut String,
@@ -742,7 +745,7 @@ impl Run<'_> {
 
     fn list_suppressing_errexit<'a>(
         &mut self,
-        s: &mut State<'a>,
+        s: &mut State,
         list: List<'a>,
         input: &str,
         out: &mut String,
@@ -755,7 +758,7 @@ impl Run<'_> {
 
     fn pipe<'a>(
         &mut self,
-        s: &mut State<'a>,
+        s: &mut State,
         p: Pipeline<'a>,
         input: &str,
         out: &mut String,
@@ -798,7 +801,7 @@ impl Run<'_> {
     }
     fn cmd<'a>(
         &mut self,
-        s: &mut State<'a>,
+        s: &mut State,
         c: Command<'a>,
         input: &str,
         out: &mut String,
@@ -908,7 +911,9 @@ impl Run<'_> {
                 s.loop_depth -= 1;
             }
             CommandKind::FuncDef(f) => {
-                s.funcs.insert(text(f.name())?.into(), f.body());
+                let body = print(f.body(), PrintStyle::Compact);
+                let body = String::from_utf8(body).map_err(|_| "bash_invalid_utf8")?;
+                s.funcs.insert(text(f.name())?.into(), body);
                 s.status = 0;
             }
             CommandKind::If(x) => {
@@ -999,7 +1004,7 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn scalar<'a>(&mut self, s: &mut State<'a>, w: Word<'a>) -> Result<String> {
+    fn scalar<'a>(&mut self, s: &mut State, w: Word<'a>) -> Result<String> {
         let mut v = String::new();
         for p in w.parts().iter() {
             push(&mut v, &self.part(s, p.get())?)?
@@ -1008,7 +1013,7 @@ impl Run<'_> {
         Ok(v)
     }
 
-    fn array_index<'a>(&mut self, s: &mut State<'a>, w: Word<'a>) -> Result<usize> {
+    fn array_index<'a>(&mut self, s: &mut State, w: Word<'a>) -> Result<usize> {
         let expression = self.scalar(s, w)?;
         let index = arithmetic::evaluate_with_options(&expression, &mut s.vars, s.nounset)?;
         let index = usize::try_from(index).map_err(|_| UNSUPPORTED)?;
@@ -1016,10 +1021,10 @@ impl Run<'_> {
         Ok(index)
     }
 
-    fn array_values<'a>(&self, s: &State<'a>, name: &str) -> Vec<String> {
+    fn array_values<'a>(&self, s: &State, name: &str) -> Vec<String> {
         s.arrays.get(name).map(|array| array.iter().flatten().cloned().collect()).unwrap_or_default()
     }
-    fn quoted_values<'a>(&self, s: &State<'a>, param: Param<'a>) -> Result<Option<Vec<String>>> {
+    fn quoted_values<'a>(&self, s: &State, param: Param<'a>) -> Result<Option<Vec<String>>> {
         if param.indirect() || !matches!(param.op(), ParamOp::None) {
             return Ok(None);
         }
@@ -1043,7 +1048,7 @@ impl Run<'_> {
             _ => None,
         })
     }
-    fn pattern_scalar<'a>(&mut self, s: &mut State<'a>, word: Word<'a>) -> Result<String> {
+    fn pattern_scalar<'a>(&mut self, s: &mut State, word: Word<'a>) -> Result<String> {
         fn quote(value: &str, out: &mut String) -> Result<()> {
             for character in value.chars() {
                 if matches!(character, '*' | '?' | '[' | ']' | '\\') { push(out, "\\")?; }
@@ -1073,7 +1078,7 @@ impl Run<'_> {
         Ok(result)
     }
 
-    fn regex_scalar<'a>(&mut self, s: &mut State<'a>, word: Word<'a>) -> Result<String> {
+    fn regex_scalar<'a>(&mut self, s: &mut State, word: Word<'a>) -> Result<String> {
         fn quote(value: &str, out: &mut String) -> Result<()> {
             for character in value.chars() {
                 if matches!(character, '\\' | '.' | '^' | '$' | '|' | '?' | '*' | '+' | '(' | ')' | '[' | ']' | '{' | '}') {
@@ -1104,7 +1109,7 @@ impl Run<'_> {
         Ok(result)
     }
 
-    fn replacement_value<'a>(&mut self, s: &mut State<'a>, word: Word<'a>, matched: &str) -> Result<String> {
+    fn replacement_value<'a>(&mut self, s: &mut State, word: Word<'a>, matched: &str) -> Result<String> {
         let mut result = String::new();
         for item in word.parts().iter() {
             match item.get() {
@@ -1132,7 +1137,7 @@ impl Run<'_> {
         Ok(result)
     }
 
-    fn part<'a>(&mut self, s: &mut State<'a>, p: Part<'a>) -> Result<String> {
+    fn part<'a>(&mut self, s: &mut State, p: Part<'a>) -> Result<String> {
         self.tick()?;
         match p {
             Part::AnsiC(raw) => Ok(text(&ansi_decode(raw))?.into()),
@@ -1335,7 +1340,7 @@ impl Run<'_> {
             _ => Err(UNSUPPORTED),
         }
     }
-    fn words<'a>(&mut self, s: &mut State<'a>, words: Seq<'a, Word<'a>>) -> Result<Vec<String>> {
+    fn words<'a>(&mut self, s: &mut State, words: Seq<'a, Word<'a>>) -> Result<Vec<String>> {
         let mut args = vec![];
         for w in words.iter() {
             let parts: Vec<_> = w.parts().iter().map(|part| part.get()).collect();
@@ -1455,7 +1460,7 @@ impl Run<'_> {
 
     fn simple<'a>(
         &mut self,
-        s: &mut State<'a>,
+        s: &mut State,
         x: Simple<'a>,
         stdin: &str,
         out: &mut String,
@@ -1532,14 +1537,22 @@ impl Run<'_> {
             s.status = self.substitution_status.unwrap_or(0);
             return Ok(());
         };
-        if let Some(&body) = s.funcs.get(name) {
+        if let Some(body) = s.funcs.get(name).cloned() {
             if !prefix_assignments.is_empty() { return Err(UNSUPPORTED); }
             let old_args = std::mem::replace(&mut s.args, args.to_vec());
             let old_returning = std::mem::replace(&mut s.returning, false);
             let old_loop_depth = std::mem::replace(&mut s.loop_depth, 0);
             let old_loop_control = std::mem::replace(&mut s.loop_control, None);
             s.locals.push(BTreeMap::new());
-            let result = self.cmd(s, body, stdin, out);
+            let result = (|| {
+                let program = parse_all(body.as_bytes(), Features::EXTGLOB)
+                    .map_err(|_| "bash_parse_error")?;
+                for unit in &program.commands {
+                    self.list(s, unit.list(), stdin, out)?;
+                    if s.exit || s.returning || s.loop_control.is_some() { break; }
+                }
+                Ok(())
+            })();
             let locals = s.locals.pop().expect("function local scope");
             for (name, saved) in locals {
                 s.vars.remove(&name);
@@ -1622,6 +1635,64 @@ impl Run<'_> {
                         1
                     }
                 }
+            }
+            "source" | "." => {
+                let path = match a.as_slice() {
+                    [path] if !path.starts_with('-') => *path,
+                    [] => {
+                        self.host.diagnostic(&format!("{name}: filename argument required\n"))?;
+                        s.status = 2;
+                        return Ok(());
+                    }
+                    _ => return Err(UNSUPPORTED),
+                };
+                if s.source_depth >= 24 {
+                    return Err(RESOURCE);
+                }
+                let resolved = match self.workspace_path(s, path) {
+                    Ok(path) => path,
+                    Err(_) => {
+                        self.host.diagnostic(&format!("{name}: {path}: path denied\n"))?;
+                        s.status = 1;
+                        return Ok(());
+                    }
+                };
+                self.tick()?;
+                let script = match self.host.read(&resolved) {
+                    Ok(script) => script,
+                    Err(_) => {
+                        self.host.diagnostic(&format!("{name}: {path}: cannot open\n"))?;
+                        s.status = 1;
+                        return Ok(());
+                    }
+                };
+                if script.len() > 64 * 1024 || script.contains('\0') {
+                    self.host.diagnostic(&format!("{name}: {path}: invalid or oversized script\n"))?;
+                    s.status = 2;
+                    return Ok(());
+                }
+                self.charge(script.len())?;
+                let program = match parse_all(script.as_bytes(), Features::EXTGLOB) {
+                    Ok(program) => program,
+                    Err(_) => {
+                        self.host.diagnostic(&format!("{name}: {path}: syntax error\n"))?;
+                        s.status = 2;
+                        return Ok(());
+                    }
+                };
+                let previous_returning = std::mem::replace(&mut s.returning, false);
+                s.source_depth += 1;
+                let result = (|| {
+                    for unit in &program.commands {
+                        self.list(s, unit.list(), stdin, out)?;
+                        if s.exit || s.returning || s.loop_control.is_some() { break; }
+                    }
+                    Ok(())
+                })();
+                s.source_depth -= 1;
+                s.returning = previous_returning;
+                result?;
+                s.status
             }
             "pwd" => {
                 let mut options = true;
@@ -1771,7 +1842,7 @@ impl Run<'_> {
                 }
             }
             "return" => {
-                if s.locals.is_empty() {
+                if s.locals.is_empty() && s.source_depth == 0 {
                     return Err(UNSUPPORTED);
                 }
                 let status = match a.as_slice() {
