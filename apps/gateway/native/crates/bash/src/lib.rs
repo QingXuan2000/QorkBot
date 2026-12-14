@@ -49,6 +49,21 @@ pub trait Host {
     ) -> Result<(String, u8)> {
         self.external(argv, stdin)
     }
+    fn external_with_env_and_path(
+        &self,
+        argv: &[String],
+        stdin: &str,
+        environment: &BTreeMap<String, String>,
+        _search_path: &str,
+    ) -> Result<(String, u8)> {
+        self.external_with_env(argv, stdin, environment)
+    }
+    fn resolve_external(&self, _name: &str, _path: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+    fn diagnostic(&self, _message: &str) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -184,7 +199,7 @@ fn printf_escape(input: &str, for_b: bool) -> Result<(String, usize, bool)> {
 fn is_shell_builtin(name: &str) -> bool {
     matches!(name, ":" | "true" | "false" | "exit" | "return" | "break" | "continue"
         | "echo" | "printf" | "read" | "cat" | "wc" | "pwd" | "test" | "[" | "unset" | "shift"
-        | "set" | "export" | "shopt" | "local" | "getopts" | "mapfile" | "readarray")
+        | "set" | "export" | "shopt" | "local" | "getopts" | "mapfile" | "readarray" | "command")
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {
@@ -1517,6 +1532,83 @@ impl Run<'_> {
                 push(out, "\n")?;
                 0
             }
+            "command" => {
+                let mut path_only = false;
+                let mut verbose = false;
+                let mut standard_path = false;
+                let mut index = 0;
+                let mut scan_options = true;
+                while let Some(argument) = a.get(index) {
+                    if scan_options && *argument == "--" {
+                        scan_options = false;
+                        index += 1;
+                        continue;
+                    }
+                    if scan_options && argument.starts_with('-') && argument.len() > 1 {
+                        for option in argument[1..].chars() {
+                            match option {
+                                'v' => path_only = true,
+                                'V' => verbose = true,
+                                'p' => standard_path = true,
+                                _ => return Err(UNSUPPORTED),
+                            }
+                        }
+                        index += 1;
+                        continue;
+                    }
+                    break;
+                }
+                if !path_only && !verbose {
+                    if index == a.len() {
+                        s.status = 0;
+                        return Ok(());
+                    }
+                    return Err(UNSUPPORTED);
+                }
+                let names = &a[index..];
+                let path = if standard_path {
+                    "/bin:/usr/bin"
+                } else {
+                    s.vars.get("PATH").map_or("/opt/node/bin:/usr/bin:/bin", String::as_str)
+                };
+                let mut status = if verbose { 0 } else { u8::from(!names.is_empty()) };
+                for name in names {
+                    let kind = if s.funcs.contains_key(*name) {
+                        Some(("function", None))
+                    } else if is_shell_builtin(name) {
+                        Some(("builtin", None))
+                    } else if matches!(*name,
+                        "if" | "then" | "else" | "elif" | "fi" | "case" | "esac"
+                            | "for" | "while" | "until" | "do" | "done" | "in" | "function"
+                            | "select" | "time" | "[[" | "!" | "{" | "}") {
+                        Some(("keyword", None))
+                    } else {
+                        self.host.resolve_external(name, path)?.map(|resolved| ("file", Some(resolved)))
+                    };
+                    if let Some((kind, file)) = kind {
+                        if verbose {
+                            match kind {
+                                "function" => push(out, &format!("{name} is a function\n"))?,
+                                "builtin" => push(out, &format!("{name} is a shell builtin\n"))?,
+                                "keyword" => push(out, &format!("{name} is a shell keyword\n"))?,
+                                "file" => push(out, &format!("{name} is {}\n", file.as_deref().unwrap_or_default()))?,
+                                _ => return Err(UNSUPPORTED),
+                            }
+                        } else if let Some(file) = file {
+                            push(out, &file)?;
+                            push(out, "\n")?;
+                        } else {
+                            push(out, name)?;
+                            push(out, "\n")?;
+                        }
+                        status = 0;
+                    } else if verbose {
+                        self.host.diagnostic(&format!("{name}: not found\n"))?;
+                        status = 1;
+                    }
+                }
+                status
+            }
             "exit" => {
                 s.exit = true;
                 match a.as_slice() {
@@ -2365,7 +2457,13 @@ impl Run<'_> {
                 environment.extend(prefix_assignments);
                 let environment_bytes: usize = environment.iter().map(|(name, value)| name.len() + value.len()).sum();
                 if environment_bytes > LIMIT { return Err(RESOURCE); }
-                let (data, status) = self.host.external_with_env(&argv, &stdin[start..], &environment)?;
+                let search_path = s.vars.get("PATH").map_or("/opt/node/bin:/usr/bin:/bin", String::as_str);
+                let (data, status) = self.host.external_with_env_and_path(
+                    &argv,
+                    &stdin[start..],
+                    &environment,
+                    search_path,
+                )?;
                 s.stdin_offset = stdin.len();
                 push(out, &data)?;
                 status

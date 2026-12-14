@@ -795,7 +795,64 @@ fn workspace_glob_with_extglob(
     Ok(matches)
 }
 
-struct BashWorkspace<'a>(&'a str, u64, Option<std::cell::RefCell<String>>);
+fn resolve_workspace_executable(
+    workspace_root: &str,
+    name: &str,
+    search_path: &str,
+) -> std::result::Result<Option<String>, &'static str> {
+    if name.is_empty() {
+        return Ok(None);
+    }
+    if name.len() > 4096 || name.contains('\0') || search_path.len() > 65_536 {
+        return Err("bash_resource_limit");
+    }
+    let candidate_is_executable = |candidate: &std::path::Path| {
+        std::fs::metadata(candidate).is_ok_and(|metadata| {
+            metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+        })
+    };
+    if name.contains('/') {
+        let candidate = std::path::Path::new(name);
+        let candidate = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            std::path::Path::new(workspace_root).join(candidate)
+        };
+        if candidate_is_executable(&candidate) {
+            return candidate
+                .to_str()
+                .map(|path| Some(path.to_owned()))
+                .ok_or("bash_invalid_utf8");
+        }
+        return Ok(None);
+    }
+    for (index, directory) in search_path.split(':').enumerate() {
+        if index >= 256 {
+            return Err("bash_resource_limit");
+        }
+        let directory = std::path::Path::new(directory);
+        let directory = if directory.as_os_str().is_empty() {
+            std::path::Path::new(workspace_root).to_path_buf()
+        } else if directory.is_absolute() {
+            directory.to_path_buf()
+        } else {
+            std::path::Path::new(workspace_root).join(directory)
+        };
+        let candidate = directory.join(name);
+        if candidate.as_os_str().len() > 65_536 {
+            return Err("bash_resource_limit");
+        }
+        if candidate_is_executable(&candidate) {
+            return candidate
+                .to_str()
+                .map(|path| Some(path.to_owned()))
+                .ok_or("bash_invalid_utf8");
+        }
+    }
+    Ok(None)
+}
+
+struct BashWorkspace<'a>(&'a str, u64, bool, std::cell::RefCell<String>);
 
 impl qorkbot_bash::Host for BashWorkspace<'_> {
     fn environment(&self) -> BTreeMap<String, String> {
@@ -808,7 +865,7 @@ impl qorkbot_bash::Host for BashWorkspace<'_> {
     }
 
     fn checkpoint(&self) -> Result<(), &'static str> {
-        if self.2.is_some() {
+        if self.2 {
             bash_process::check_control()?;
         }
         let now = std::time::SystemTime::now()
@@ -821,7 +878,7 @@ impl qorkbot_bash::Host for BashWorkspace<'_> {
     }
 
     fn redirect(&self, path: &str, append: bool) -> Result<Box<dyn Write>, &'static str> {
-        if self.2.is_none() {
+        if !self.2 {
             return Err("bash_write_redirect_denied");
         }
         let flags = libc::O_WRONLY
@@ -846,8 +903,36 @@ impl qorkbot_bash::Host for BashWorkspace<'_> {
     fn external_with_env(
         &self, argv: &[String], input: &str, environment: &BTreeMap<String, String>,
     ) -> Result<(String, u8), &'static str> {
-        let errors = self.2.as_ref().ok_or("bash_external_process_denied")?;
-        bash_process::run(self, argv, input, environment, &mut errors.borrow_mut())
+        self.external_with_env_and_path(
+            argv,
+            input,
+            environment,
+            environment.get("PATH").map_or("/opt/node/bin:/usr/bin:/bin", String::as_str),
+        )
+    }
+
+    fn external_with_env_and_path(
+        &self,
+        argv: &[String],
+        input: &str,
+        environment: &BTreeMap<String, String>,
+        search_path: &str,
+    ) -> Result<(String, u8), &'static str> {
+        if !self.2 {
+            return Err("bash_external_process_denied");
+        }
+        bash_process::run(self, argv, input, environment, search_path, &mut self.3.borrow_mut())
+    }
+    fn resolve_external(&self, name: &str, path: &str) -> Result<Option<String>, &'static str> {
+        resolve_workspace_executable(self.0, name, path)
+    }
+    fn diagnostic(&self, message: &str) -> Result<(), &'static str> {
+        let mut stderr = self.3.borrow_mut();
+        if stderr.len().saturating_add(message.len()) > 65_536 {
+            return Err("bash_output_limit");
+        }
+        stderr.push_str(message);
+        Ok(())
     }
     fn read(&self, path: &str) -> Result<String, &'static str> {
         read_text(self.0, path, MAX_READ_BYTES)
@@ -948,7 +1033,7 @@ fn dispatch_bash(mut message: ProtocolMessage<Value>, root: &str) -> ProtocolMes
         .nth(1)
         .is_some_and(|a| a == "--bash-overlay")
         && root == WORKSPACE_ROOT;
-    let host = BashWorkspace(root, deadline, enabled.then(Default::default));
+    let host = BashWorkspace(root, deadline, enabled, Default::default());
     let result = match (enabled, args.get("mode")) {
         (false, None) => qorkbot_bash::execute(source, &host),
         (true, Some(Value::String(mode))) if mode == "process" => {
@@ -969,7 +1054,7 @@ fn dispatch_bash(mut message: ProtocolMessage<Value>, root: &str) -> ProtocolMes
     match result {
         Ok((stdout, status)) => {
             message.message_type = MessageType::ExecutionResult;
-            message.envelope.payload = json!({"stdout": stdout, "stderr": host.2.map(|s|s.into_inner()).unwrap_or_default(), "exitCode": status});
+            message.envelope.payload = json!({"stdout": stdout, "stderr": host.3.into_inner(), "exitCode": status});
             message
         }
         Err(code) => error_reply(message, code),
@@ -1560,9 +1645,9 @@ mod tests {
         let root = mutation_workspace("bash");
         std::fs::write(root.join("one.txt"), "hello\n").unwrap();
         std::os::unix::fs::symlink("one.txt", root.join("link")).unwrap();
-        let host = BashWorkspace(root.to_str().unwrap(), u64::MAX, None);
+        let host = BashWorkspace(root.to_str().unwrap(), u64::MAX, false, Default::default());
         assert_eq!(
-            qorkbot_bash::execute("echo late", &BashWorkspace(host.0, 0, None)),
+            qorkbot_bash::execute("echo late", &BashWorkspace(host.0, 0, false, Default::default())),
             Err("bash_timeout")
         );
         assert_eq!(

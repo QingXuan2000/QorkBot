@@ -5,6 +5,7 @@ use qorkbot_bash::Host;
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Stdio};
 
@@ -66,13 +67,24 @@ pub(super) fn run(
     argv: &[String],
     input: &str,
     environment: &BTreeMap<String, String>,
+    search_path: &str,
     errors: &mut String,
 ) -> Result<(String, u8)> {
     host.checkpoint()?;
     let environment_bytes: usize = environment.iter().map(|(name, value)| name.len() + value.len()).sum();
     if environment_bytes > LIMIT { return Err("bash_environment_limit"); }
-    let mut command = Command::new(&argv[0]);
-    command.args(&argv[1..]).current_dir(host.0).env_clear()
+    let Some(program) = host.resolve_external(
+        &argv[0],
+        search_path,
+    )? else {
+        if errors.len() + argv[0].len() + 24 > LIMIT {
+            return Err("bash_output_limit");
+        }
+        errors.push_str(&format!("{}: command not found\n", argv[0]));
+        return Ok((String::new(), 127));
+    };
+    let mut command = Command::new(&program);
+    command.arg0(&argv[0]).args(&argv[1..]).current_dir(host.0).env_clear()
         .env("PATH", "/opt/node/bin:/usr/bin:/bin")
         .env("HOME", "/tmp")
         .env("LANG", "C.UTF-8");

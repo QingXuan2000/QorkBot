@@ -63,6 +63,23 @@ impl Host for MissingCommands {
     }
 }
 
+struct LookupHost;
+impl Host for LookupHost {
+    fn read(&self, _: &str) -> Result<String, &'static str> {
+        Err("read_denied")
+    }
+    fn glob(&self, _: &str) -> Result<Vec<String>, &'static str> {
+        Err("glob_denied")
+    }
+    fn resolve_external(&self, name: &str, path: &str) -> Result<Option<String>, &'static str> {
+        let first = path.split(':').find(|directory| matches!(*directory, "/bin" | "/usr/bin"));
+        Ok((name == "grep").then(|| match first {
+            Some("/usr/bin") => "/usr/bin/grep".to_owned(),
+            _ => "/bin/grep".to_owned(),
+        }))
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn compare_gnu_bash() {
@@ -303,6 +320,35 @@ fn compare_gnu_unset_function_options() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn compare_gnu_command_v_lookup() {
+    let host = LookupHost;
+    for script in [
+        "command -v echo",
+        "f(){ :; }; command -v f",
+        "command -v echo f grep missing; echo status:$?",
+        "command -pv echo",
+        "command -pv grep",
+        "command -V echo",
+        "command -V missing",
+        "command -v missing",
+    ] {
+        let oracle = std::process::Command::new("/bin/bash")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("LANG", "C.UTF-8")
+            .args(["--noprofile", "--norc", "-c", script])
+            .output()
+            .unwrap();
+        assert_eq!(
+            execute(script, &host),
+            Ok((String::from_utf8(oracle.stdout).unwrap(), oracle.status.code().unwrap() as u8)),
+            "{script}"
+        );
+    }
+}
+
 #[test]
 fn closed_and_bounded() {
     for (script, err) in [
@@ -325,6 +371,7 @@ fn closed_and_bounded() {
         ("printf '%.65537s' x", "bash_resource_limit"),
         ("read -x value", "bash_unsupported_syntax"),
         ("pwd -Z", "bash_unsupported_syntax"),
+        ("command grep", "bash_unsupported_syntax"),
         ("mapfile -C callback rows", "bash_unsupported_syntax"),
         ("readarray -t bad-name", "bash_unsupported_syntax"),
     ] {
