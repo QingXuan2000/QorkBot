@@ -183,7 +183,7 @@ fn printf_escape(input: &str, for_b: bool) -> Result<(String, usize, bool)> {
 
 fn is_shell_builtin(name: &str) -> bool {
     matches!(name, ":" | "true" | "false" | "exit" | "return" | "break" | "continue"
-        | "echo" | "printf" | "read" | "cat" | "wc" | "test" | "[" | "unset" | "shift"
+        | "echo" | "printf" | "read" | "cat" | "wc" | "pwd" | "test" | "[" | "unset" | "shift"
         | "set" | "export" | "shopt" | "local" | "getopts" | "mapfile" | "readarray")
 }
 
@@ -1491,6 +1491,32 @@ impl Run<'_> {
         s.status = match name.as_str() {
             ":" | "true" => 0,
             "false" => 1,
+            "pwd" => {
+                let mut options = true;
+                for argument in a {
+                    if options && argument == "--" {
+                        options = false;
+                        continue;
+                    }
+                    if options && argument.starts_with('-') && argument.len() > 1 {
+                        for option in argument[1..].chars() {
+                            if !matches!(option, 'L' | 'P') {
+                                return Err(UNSUPPORTED);
+                            }
+                        }
+                        continue;
+                    }
+                    return Err(UNSUPPORTED);
+                }
+                let environment = self.host.environment();
+                let host_pwd = environment.get("PWD").ok_or("bash_pwd_unavailable")?;
+                // QorkBot does not implement `cd`, so the logical and physical
+                // directory is the fixed workspace root supplied by the Host.
+                let cwd = s.vars.get("PWD").filter(|cwd| *cwd == host_pwd).unwrap_or(host_pwd);
+                push(out, cwd)?;
+                push(out, "\n")?;
+                0
+            }
             "exit" => {
                 s.exit = true;
                 match a.as_slice() {

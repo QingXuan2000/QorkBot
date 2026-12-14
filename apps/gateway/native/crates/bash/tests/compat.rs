@@ -37,6 +37,19 @@ impl Host for Files {
     }
 }
 
+struct WorkingDirectory(String);
+impl Host for WorkingDirectory {
+    fn read(&self, _: &str) -> Result<String, &'static str> {
+        Err("read_denied")
+    }
+    fn glob(&self, _: &str) -> Result<Vec<String>, &'static str> {
+        Err("glob_denied")
+    }
+    fn environment(&self) -> std::collections::BTreeMap<String, String> {
+        std::collections::BTreeMap::from([("PWD".into(), self.0.clone())])
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn compare_gnu_bash() {
@@ -227,6 +240,30 @@ fn compare_gnu_bash() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn compare_gnu_pwd() {
+    let cwd = std::env::current_dir().unwrap();
+    let pwd = cwd.to_str().unwrap();
+    let host = WorkingDirectory(pwd.to_owned());
+    for script in ["pwd", "pwd -L", "pwd -P", "pwd -LP", "pwd --"] {
+        let oracle = std::process::Command::new("/bin/bash")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("LANG", "C.UTF-8")
+            .current_dir(&cwd)
+            .args(["--noprofile", "--norc", "-c", script])
+            .output()
+            .unwrap();
+        assert!(oracle.stderr.is_empty(), "{script}");
+        assert_eq!(
+            execute(script, &host),
+            Ok((String::from_utf8(oracle.stdout).unwrap(), oracle.status.code().unwrap() as u8)),
+            "{script}"
+        );
+    }
+}
+
 #[test]
 fn closed_and_bounded() {
     for (script, err) in [
@@ -248,6 +285,7 @@ fn closed_and_bounded() {
         ("printf '%65537s' x", "bash_resource_limit"),
         ("printf '%.65537s' x", "bash_resource_limit"),
         ("read -x value", "bash_unsupported_syntax"),
+        ("pwd -Z", "bash_unsupported_syntax"),
         ("mapfile -C callback rows", "bash_unsupported_syntax"),
         ("readarray -t bad-name", "bash_unsupported_syntax"),
     ] {

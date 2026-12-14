@@ -153,6 +153,17 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(result).toMatchObject({ stdout: 'substitution-continued\nparent-continued\n', stderr: '', exitCode: 1 });
   }, 30000);
 
+  integration('prints the fixed workspace directory through the Native Host', async () => {
+    const { executor, toolCallId } = await bashFixture('pwd; pwd -P; pwd -LP; pwd --', 'process');
+    const result = await executor.execute({ toolCallId });
+    if (result.toolName !== 'bash') throw new Error('Expected Bash execution result');
+    expect(result).toMatchObject({
+      stdout: '/workspace/bot\n/workspace/bot\n/workspace/bot\n/workspace/bot\n',
+      stderr: '',
+      exitCode: 0,
+    });
+  }, 30000);
+
   integration('limits overlay output without returning partial results', async () => {
     const {executor,toolCallId} = await bashFixture('yes long', 'process');
     await expect(executor.execute({toolCallId})).rejects.toThrow('bash_output_limit');
