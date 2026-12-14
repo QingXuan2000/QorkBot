@@ -501,6 +501,20 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(result).toMatchObject({ stdout: 'function\nvariable:unset\nstatus:127\n', exitCode: 0 });
   }, 30000);
 
+  integration('exposes OMP-compatible BASH_ARGC and BASH_ARGV call frames under extdebug', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      `set -- root; shopt -s extdebug; outer(){ printf 'outer:%s:%s\\n' "\${BASH_ARGC[*]}" "\${BASH_ARGV[*]}"; inner a b; source arg-frame.sh c d; }; inner(){ printf 'inner:%s:%s\\n' "\${BASH_ARGC[*]}" "\${BASH_ARGV[*]}"; }; outer x 'two words'`,
+      'process');
+    writeFileSync(join(workspace!, 'arg-frame.sh'), `printf 'source:%s:%s\\n' "\${BASH_ARGC[*]}" "\${BASH_ARGV[*]}"\n`);
+    const result = await executor.execute({ toolCallId });
+    expect(result).toMatchObject({
+      stdout: 'outer:2 1:two words x root\ninner:2 2 1:b a two words x root\nsource:2 2 1:d c two words x root\n',
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
   integration('resolves command -v and external commands from the shell PATH', async () => {
     const { executor, toolCallId } = await bashFixture(
       'command -v node; command -v echo; command -v missing; echo command-status:$?; command -V missing; echo verbose-status:$?; type -t node; type -P node; PATH=/workspace/bot; node --version; echo restricted-status:$?; PATH=/opt/node/bin:/usr/bin:/bin; node --version', 'process');

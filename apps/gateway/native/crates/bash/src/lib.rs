@@ -160,6 +160,10 @@ struct State {
     function_body_first_lines: BTreeMap<String, u32>,
     source_frames: Vec<String>,
     function_frames: Vec<Option<String>>,
+    // OMP's call stack stores arguments per frame for BASH_ARGC/BASH_ARGV.
+    // Keep the same invocation-local model and expose it only under extdebug.
+    argument_frames: Vec<Option<Vec<String>>>,
+    argument_base: Option<Vec<String>>,
     call_lines: Vec<u32>,
     line_source: Vec<u8>,
     line_base: u32,
@@ -190,6 +194,7 @@ struct State {
     nounset: bool,
     errexit: bool,
     inherit_errexit: bool,
+    extdebug: bool,
     nocasematch: bool,
     getopts: getopts::Cursor,
     cwd: String,
@@ -1304,6 +1309,19 @@ impl Run<'_> {
         if name == "BASH_LINENO" {
             return s.call_lines.iter().rev().map(u32::to_string).collect();
         }
+        if name == "BASH_ARGC" {
+            if !s.extdebug { return Vec::new(); }
+            return s.argument_frames.iter().rev().filter_map(Option::as_ref)
+                .map(|args| args.len().to_string())
+                .chain(std::iter::once(s.argument_base.as_ref().unwrap_or(&s.args).len().to_string())).collect();
+        }
+        if name == "BASH_ARGV" {
+            if !s.extdebug { return Vec::new(); }
+            return s.argument_frames.iter().rev()
+                .filter_map(Option::as_ref)
+                .flat_map(|args| args.iter().rev().cloned())
+                .chain(s.argument_base.as_ref().unwrap_or(&s.args).iter().rev().cloned()).collect();
+        }
         if name == "PIPESTATUS" {
             return s.pipe_statuses.iter().map(u8::to_string).collect();
         }
@@ -1314,7 +1332,7 @@ impl Run<'_> {
         match name {
             "BASH_SOURCE" => !s.source_frames.is_empty(),
             "FUNCNAME" => s.function_frames.iter().any(Option::is_some),
-            "BASH_LINENO" | "PIPESTATUS" => true,
+            "BASH_LINENO" | "PIPESTATUS" | "BASH_ARGC" | "BASH_ARGV" => true,
             _ => s.arrays.contains_key(name),
         }
     }
@@ -1517,7 +1535,7 @@ impl Run<'_> {
                     match x.index() {
                         Some(Subscript::Expr(index)) => {
                             let index = self.array_index(s, index)?;
-                            let value = if matches!(variable, "BASH_SOURCE" | "FUNCNAME" | "BASH_LINENO" | "PIPESTATUS") {
+                            let value = if matches!(variable, "BASH_SOURCE" | "FUNCNAME" | "BASH_LINENO" | "BASH_ARGC" | "BASH_ARGV" | "PIPESTATUS") {
                                 self.array_values(s, variable).get(index).cloned()
                             } else {
                                 s.arrays.get(variable).and_then(|a| a.get(index)).and_then(Clone::clone)
@@ -1532,7 +1550,7 @@ impl Run<'_> {
                         None => {
                             let value = if variable == "LINENO" {
                                 Some(s.current_line.to_string())
-                            } else if matches!(variable, "BASH_SOURCE" | "FUNCNAME" | "BASH_LINENO" | "PIPESTATUS") {
+                            } else if matches!(variable, "BASH_SOURCE" | "FUNCNAME" | "BASH_LINENO" | "BASH_ARGC" | "BASH_ARGV" | "PIPESTATUS") {
                                 self.array_values(s, variable).first().cloned()
                             } else {
                                 s.arrays.get(variable).and_then(|a| a.first()).and_then(Clone::clone)
@@ -1546,7 +1564,7 @@ impl Run<'_> {
                     ParamName::Var(n) => {
                         if x.index().is_some() { array_reference_is_set.then(|| array_values.join(" ")) }
                         else if text(n)? == "LINENO" { Some(s.current_line.to_string()) }
-                        else if matches!(text(n)?, "BASH_SOURCE" | "FUNCNAME" | "BASH_LINENO" | "PIPESTATUS") { array_values.first().cloned() }
+                        else if matches!(text(n)?, "BASH_SOURCE" | "FUNCNAME" | "BASH_LINENO" | "BASH_ARGC" | "BASH_ARGV" | "PIPESTATUS") { array_values.first().cloned() }
                         else { s.vars.get(text(n)?).cloned().or_else(|| array_values.first().cloned()) }
                     }
                     ParamName::Positional(0) if x.index().is_none() => Some("bash".to_owned()),
@@ -2038,6 +2056,8 @@ impl Run<'_> {
             let old_loop_control = std::mem::replace(&mut s.loop_control, None);
             s.source_frames.push(s.function_sources.get(name).cloned().unwrap_or_else(|| "bash".to_owned()));
             s.function_frames.push(Some(name.clone()));
+            if s.extdebug && s.argument_base.is_none() { s.argument_base = Some(old_args.clone()); }
+            s.argument_frames.push(s.extdebug.then(|| args.to_vec()));
             s.call_lines.push(caller_line);
             s.locals.push(BTreeMap::new());
             let result = (|| {
@@ -2071,6 +2091,7 @@ impl Run<'_> {
             s.loop_control = old_loop_control;
             s.source_frames.pop();
             s.function_frames.pop();
+            s.argument_frames.pop();
             s.call_lines.pop();
             s.line_source = previous_line_source;
             s.line_base = previous_line_base;
@@ -2266,6 +2287,7 @@ impl Run<'_> {
                     }
                 };
                 let previous_returning = std::mem::replace(&mut s.returning, false);
+                let caller_args = s.args.clone();
                 let previous_args = if source_args.is_empty() {
                     None
                 } else {
@@ -2281,6 +2303,8 @@ impl Run<'_> {
                 let previous_current_line = s.current_line;
                 s.source_frames.push(path.to_owned());
                 s.function_frames.push(None);
+                if s.extdebug && s.argument_base.is_none() { s.argument_base = Some(caller_args); }
+                s.argument_frames.push(s.extdebug.then(|| source_args.iter().map(|arg| (*arg).to_owned()).collect()));
                 s.call_lines.push(caller_line);
                 let result = (|| {
                     for unit in &program.commands {
@@ -2292,6 +2316,7 @@ impl Run<'_> {
                 })();
                 s.source_frames.pop();
                 s.function_frames.pop();
+                s.argument_frames.pop();
                 s.call_lines.pop();
                 s.source_depth -= 1;
                 s.line_source = previous_line_source;
@@ -3190,7 +3215,7 @@ impl Run<'_> {
                     Some((mode, options)) if *mode == "-p" => ("-p", options),
                     _ => return Err(UNSUPPORTED),
                 };
-                const SUPPORTED: &[&str] = &["dotglob", "extglob", "failglob", "globstar", "inherit_errexit", "nocaseglob", "nocasematch", "nullglob", "sourcepath"];
+                const SUPPORTED: &[&str] = &["dotglob", "extdebug", "extglob", "failglob", "globstar", "inherit_errexit", "nocaseglob", "nocasematch", "nullglob", "sourcepath"];
                 let listed: Vec<&str> = if mode == "-p" && options.is_empty() {
                     SUPPORTED.to_vec()
                 } else {
@@ -3200,6 +3225,7 @@ impl Run<'_> {
                 for option in listed.iter() {
                     let state = match *option {
                         "extglob" => &mut s.extglob,
+                        "extdebug" => &mut s.extdebug,
                         "sourcepath" => &mut s.sourcepath,
                         "nullglob" => &mut s.nullglob,
                         "failglob" => &mut s.failglob,

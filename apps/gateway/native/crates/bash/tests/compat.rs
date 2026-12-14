@@ -194,6 +194,15 @@ fn funcname_tracks_nested_function_and_source_frames() {
 }
 
 #[test]
+fn extdebug_records_source_arguments_in_the_dynamic_argument_stack() {
+    let host = SourceFile("printf 'source:%s:%s\\n' \"${BASH_ARGC[*]}\" \"${BASH_ARGV[*]}\"\n");
+    assert_eq!(
+        execute("shopt -s extdebug; source init.sh one 'two words'", &host).unwrap(),
+        ("source:2 0:two words one\n".into(), 0),
+    );
+}
+
+#[test]
 fn bash_lineno_tracks_nested_function_and_source_call_sites() {
     use std::{fs, time::{SystemTime, UNIX_EPOCH}};
 
@@ -452,6 +461,8 @@ fn compare_gnu_bash() {
         r#"set -o nounset; value=; echo "${missing:-fallback}:$value"; set +o nounset; echo "$missing""#,
         r#"set -u; items=(); echo count:${#items[@]}; items[0]=value; unset 'items[1]'; echo hole-length:${#items[1]}"#,
         r##"f(){ printf '%s:%s\n' "$1" "$#"; }; f 'a b' c"##,
+        r#"set -- root; shopt -s extdebug; outer(){ printf 'outer:%s:%s\n' "${BASH_ARGC[*]}" "${BASH_ARGV[*]}"; inner a b; }; inner(){ printf 'inner:%s:%s\n' "${BASH_ARGC[*]}" "${BASH_ARGV[*]}"; }; outer x 'two words'"#,
+        r#"f(){ printf 'disabled:<%s>:<%s>\n' "${BASH_ARGC[*]}" "${BASH_ARGV[*]}"; }; f one two"#,
         r#"f(){ shift; printf '%s:%s:%s\n' "$#" "$1" "$2"; }; f first 'two words' last"#,
         r#"f(){ shift -- 2; printf '<%s>\n' "$@"; }; f one two three four"#,
         r#"f(){ shift 0; printf '%s:%s\n' "$#" "$1"; }; f one two"#,
