@@ -584,11 +584,23 @@ fn compare_gnu_bash() {
 #[test]
 fn lists_supported_set_options_in_bash_formats() {
     assert_eq!(execute("set -o", &NoIo).unwrap(), (
-        "braceexpand    \ton\nerrexit        \toff\nnoglob         \toff\nnounset        \toff\npipefail       \toff\n".into(), 0,
+        "braceexpand    \ton\nerrexit        \toff\nnoglob         \toff\nnoclobber      \toff\nnounset        \toff\npipefail       \toff\n".into(), 0,
     ));
     assert_eq!(execute("set +o", &NoIo).unwrap(), (
-        "set -o braceexpand\nset +o errexit\nset +o noglob\nset +o nounset\nset +o pipefail\n".into(), 0,
+        "set -o braceexpand\nset +o errexit\nset +o noglob\nset +o noclobber\nset +o nounset\nset +o pipefail\n".into(), 0,
     ));
+}
+
+#[test]
+fn set_noclobber_option_and_short_flag_follow_bash() {
+    assert_eq!(
+        execute("set -C; [[ $- == *C* ]]; a=$?; set +o noclobber; [[ $- == *C* ]]; b=$?; echo $a:$b", &NoIo),
+        Ok(("0:1\n".into(), 0)),
+    );
+    assert_eq!(
+        execute("set -o noclobber; [[ $- == *C* ]]; echo $?; set +o noclobber; [[ $- == *C* ]]; echo $?", &NoIo),
+        Ok(("0\n1\n".into(), 0)),
+    );
 }
 
 #[cfg(target_os = "linux")]

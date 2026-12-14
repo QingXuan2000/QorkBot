@@ -931,18 +931,37 @@ impl qorkbot_bash::Host for BashWorkspace<'_> {
     }
 
     fn redirect(&self, path: &str, append: bool) -> Result<Box<dyn Write>, &'static str> {
+        self.redirect_with_options(path, append, false, false)
+    }
+
+    fn redirect_with_options(
+        &self,
+        path: &str,
+        append: bool,
+        noclobber: bool,
+        force: bool,
+    ) -> Result<Box<dyn Write>, &'static str> {
         if !self.2 {
             return Err("bash_write_redirect_denied");
         }
+        let exclusive = noclobber && !append && !force;
         let flags = libc::O_WRONLY
             | libc::O_CREAT
             | libc::O_NONBLOCK
             | if append {
                 libc::O_APPEND
+            } else if exclusive {
+                libc::O_EXCL
             } else {
                 libc::O_TRUNC
             };
-        let fd = open_workspace_entry(self.0, path, flags).map_err(|_| "bash_write_failed")?;
+        let fd = open_workspace_entry(self.0, path, flags).map_err(|error| {
+            if exclusive && error.kind() == std::io::ErrorKind::AlreadyExists {
+                "bash_noclobber"
+            } else {
+                "bash_write_failed"
+            }
+        })?;
         let file = std::fs::File::from(fd);
         if !file.metadata().is_ok_and(|m| m.is_file()) {
             return Err("not_a_regular_file");

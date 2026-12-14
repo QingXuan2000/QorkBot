@@ -62,6 +62,18 @@ pub trait Host {
     fn redirect(&self, _path: &str, _append: bool) -> Result<Box<dyn std::io::Write>> {
         Err("bash_write_redirect_denied")
     }
+    fn redirect_with_options(
+        &self,
+        path: &str,
+        append: bool,
+        noclobber: bool,
+        force: bool,
+    ) -> Result<Box<dyn std::io::Write>> {
+        if noclobber && !append && !force {
+            return Err("bash_noclobber_unsupported");
+        }
+        self.redirect(path, append)
+    }
     fn environment(&self) -> BTreeMap<String, String> {
         BTreeMap::new()
     }
@@ -167,6 +179,7 @@ struct State {
     nocaseglob: bool,
     globstar: bool,
     noglob: bool,
+    noclobber: bool,
     braceexpand: bool,
     pipefail: bool,
     nounset: bool,
@@ -969,7 +982,7 @@ impl Run<'_> {
             if r.fd().is_some() {
                 return Err(UNSUPPORTED);
             }
-            if matches!(r.op(), RedirOp::Out | RedirOp::Append) {
+            if matches!(r.op(), RedirOp::Out | RedirOp::Append | RedirOp::Clobber) {
                 let RedirTarget::Word(w) = r.target() else {
                     return Err(UNSUPPORTED);
                 };
@@ -978,7 +991,22 @@ impl Run<'_> {
                     return Err(UNSUPPORTED);
                 }
                 let path = self.workspace_path(s, &path)?;
-                redirect = Some(self.host.redirect(&path, r.op() == RedirOp::Append)?);
+                let opened = self.host.redirect_with_options(
+                    &path,
+                    r.op() == RedirOp::Append,
+                    s.noclobber,
+                    r.op() == RedirOp::Clobber,
+                );
+                match opened {
+                    Ok(file) => redirect = Some(file),
+                    Err("bash_noclobber") => {
+                        self.host.diagnostic("bash: cannot overwrite existing file\n")?;
+                        s.status = 1;
+                        self.depth -= 1;
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                }
             } else {
                 let data = match (r.op(), r.target()) {
                     (RedirOp::In, RedirTarget::Word(w)) => {
@@ -1508,6 +1536,7 @@ impl Run<'_> {
                         if s.errexit { flags.push('e'); }
                         if s.nounset { flags.push('u'); }
                         if s.noglob { flags.push('f'); }
+                        if s.noclobber { flags.push('C'); }
                         Some(flags)
                     },
                     _ => return Err(UNSUPPORTED),
@@ -2994,12 +3023,13 @@ impl Run<'_> {
             }
             "set" => {
                 if a.as_slice() == ["-o"] || a.as_slice() == ["+o"] {
-                    const OPTIONS: &[&str] = &["braceexpand", "errexit", "noglob", "nounset", "pipefail"];
+                    const OPTIONS: &[&str] = &["braceexpand", "errexit", "noglob", "noclobber", "nounset", "pipefail"];
                     for name in OPTIONS {
                         let enabled = match *name {
                             "braceexpand" => s.braceexpand,
                             "errexit" => s.errexit,
                             "noglob" => s.noglob,
+                            "noclobber" => s.noclobber,
                             "nounset" => s.nounset,
                             "pipefail" => s.pipefail,
                             _ => unreachable!(),
@@ -3042,6 +3072,7 @@ impl Run<'_> {
                                 'e' => "errexit",
                                 'u' => "nounset",
                                 'f' => "noglob",
+                                'C' => "noclobber",
                                 'B' => "braceexpand",
                                 _ => return Err(UNSUPPORTED),
                             };
@@ -3055,6 +3086,7 @@ impl Run<'_> {
                         "errexit" => s.errexit = enabled,
                         "nounset" => s.nounset = enabled,
                         "noglob" => s.noglob = enabled,
+                        "noclobber" => s.noclobber = enabled,
                         "braceexpand" => s.braceexpand = enabled,
                         "pipefail" => s.pipefail = enabled,
                         _ => return Err(UNSUPPORTED),

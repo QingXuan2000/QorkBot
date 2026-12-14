@@ -93,6 +93,32 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(workerPool!.activeCount).toBe(0);
   }, 30000);
 
+  integration('prevents noclobber overwrites in the Sandbox', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      'set -C; echo blocked > hello.txt; echo status:$?', 'process');
+    expect(await executor.execute({ toolCallId })).toMatchObject({
+      stdout: 'status:1\n',
+      stderr: 'bash: cannot overwrite existing file\n',
+      exitCode: 0,
+    });
+    expect(readFileSync(join(workspace!, 'hello.txt'), 'utf8')).toEqual('Registry-backed isolated read\n');
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
+  integration('allows >| to override noclobber inside the Sandbox overlay', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      'set -o noclobber; echo initial > created.txt; echo forced >| created.txt; cat created.txt; [[ $- == *C* ]]; echo flag:$?', 'process');
+    const result = await executor.execute({ toolCallId });
+    expect(result).toMatchObject({
+      stdout: 'forced\nflag:0\n',
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(existsSync(join(workspace!, 'created.txt'))).toBe(false);
+    expect(readFileSync(join(workspace!, 'hello.txt'), 'utf8')).toEqual('Registry-backed isolated read\n');
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
   integration('checks overlay toolchain availability and discards overwrites', async () => {
     const {executor,toolCallId} = await bashFixture(
       'set -e; git --version; node --version; npm --version; chmod u+w hello.txt; echo changed >hello.txt; cat hello.txt', 'gnu');
