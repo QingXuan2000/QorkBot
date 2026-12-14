@@ -6,6 +6,7 @@ pub mod bash {
 }
 
 mod glob;
+mod getopts;
 mod omp_pattern;
 mod printf_float;
 use bash::syntax::*;
@@ -82,6 +83,7 @@ struct State<'a> {
     loop_control: Option<LoopControl>,
     stdin_offset: usize,
     extglob: bool,
+    getopts: getopts::Cursor,
 }
 struct Run<'h> {
     host: &'h dyn Host,
@@ -1873,6 +1875,58 @@ impl Run<'_> {
                 if values.len() > MAX_ARRAY_ELEMENTS { return Err(RESOURCE); }
                 s.args = values.iter().map(|value| (*value).to_owned()).collect();
                 0
+            }
+            "getopts" => {
+                let arguments = if a.first() == Some(&"--") { &a[1..] } else { &a[..] };
+                if arguments.len() < 2 || arguments.first().is_some_and(|arg| arg.starts_with('-')) {
+                    return Err(UNSUPPORTED);
+                }
+                let spec = arguments[0];
+                let target = arguments[1];
+                let target_bytes = target.as_bytes();
+                if target_bytes.is_empty()
+                    || !(target_bytes[0] == b'_' || target_bytes[0].is_ascii_alphabetic())
+                    || !target_bytes[1..].iter().all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric()) {
+                    return Err(UNSUPPORTED);
+                }
+                let silent = spec.starts_with(':');
+                let spec = if silent { &spec[1..] } else { spec };
+                let operands = if arguments.len() > 2 {
+                    arguments[2..].iter().map(|value| (*value).to_owned()).collect::<Vec<_>>()
+                } else {
+                    s.args.clone()
+                };
+                let (found, optind) = getopts::scan(spec, &operands, s.vars.get("OPTIND").map(String::as_str), &mut s.getopts);
+                s.vars.insert("OPTIND".to_owned(), optind);
+                match found {
+                    getopts::Found::End => {
+                        s.vars.insert(target.to_owned(), "?".to_owned());
+                        s.vars.remove("OPTARG");
+                        1
+                    }
+                    getopts::Found::Invalid(letter) => {
+                        s.vars.insert(target.to_owned(), "?".to_owned());
+                        if silent { s.vars.insert("OPTARG".to_owned(), char::from(letter).to_string()); }
+                        else { s.vars.remove("OPTARG"); }
+                        0
+                    }
+                    getopts::Found::Missing(letter) => {
+                        if silent {
+                            s.vars.insert(target.to_owned(), ":".to_owned());
+                            s.vars.insert("OPTARG".to_owned(), char::from(letter).to_string());
+                        } else {
+                            s.vars.insert(target.to_owned(), "?".to_owned());
+                            s.vars.remove("OPTARG");
+                        }
+                        0
+                    }
+                    getopts::Found::Opt(letter, argument) => {
+                        s.vars.insert(target.to_owned(), char::from(letter).to_string());
+                        if let Some(argument) = argument { s.vars.insert("OPTARG".to_owned(), argument); }
+                        else { s.vars.remove("OPTARG"); }
+                        0
+                    }
+                }
             }
             "shopt" => match a.as_slice() {
                 ["-s", "extglob"] => {
