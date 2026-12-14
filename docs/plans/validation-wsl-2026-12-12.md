@@ -70,6 +70,10 @@ The active WSL2 kernel (`6.18.58.1-microsoft-standard-WSL2`) successfully format
 
 Added a fail-closed Gateway verifier for the root-owned project quota manifest emitted by deploy/linux/provision-workspace-quota.sh. It binds Bot ID to the canonical workspace path digest, verifies ext4/project ID/inheritance and byte/inode limits, and checks temporary-growth headroom. NativeMutationExecutor runs this gate before workspace usage scanning, control-plane capacity protection, or Execution creation. The Gateway package check passed; focused verifier and mutation-executor tests passed (2 files, 6 tests), including rejection without scanning or mutation. The WSL Bot workspace remains on /dev/sdd without project quota and was not altered. No real Gateway verification against a provisioned Bot workspace was established in this round; mutation capability remains disabled pending target filesystem provisioning and runtime validation.
 
+### Real ext4 provisioner-to-Gateway verification — 2026-12-14
+
+Installed the Ubuntu quota-tools package in the WSL test environment. On a disposable ext4 image mounted with project quotas, the repository provisioner configured Bot `quota-e2e` with project ID 1234, a 16 MiB hard byte limit and 64 hard inodes. Real `repquota`, `lsattr` and project-scoped `statfs` reported the matching limits. The Gateway TypeScript verifier returned true for 1 KiB required headroom and false for a 32 MiB request. The image, mount and registry were removed by the probe cleanup. This validates the provisioner-to-verifier path on a disposable image; the Bot workspace filesystem `/dev/sdd` is still not provisioned.
+
 ## Still required
 
 - Every Gateway restart crash point and Manual Review re-entry remain open. Targeted real-entry tests now cover the five owned statuses (`running`, `awaiting_approval`, `cancelling`, `recovering`, `manual_review`); remaining Launch Coordination, revocation-race, and resource-closure failure cases are listed below.
