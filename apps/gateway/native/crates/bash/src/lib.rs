@@ -493,6 +493,44 @@ fn read_all_fields(line: &str, ifs: &str, raw: bool) -> Vec<String> {
     }
     fields
 }
+fn split_shell_fields(value: &str, ifs: &str) -> Vec<String> {
+    if value.is_empty() {
+        return Vec::new();
+    }
+    if ifs.is_empty() {
+        return vec![value.to_owned()];
+    }
+    let is_ifs_whitespace = |character: char| {
+        matches!(character, ' ' | '\t' | '\n') && ifs.contains(character)
+    };
+    let mut fields = Vec::new();
+    let mut field = String::new();
+    let mut have = false;
+    let mut pending_whitespace = false;
+    for character in value.chars() {
+        if is_ifs_whitespace(character) {
+            if have {
+                pending_whitespace = true;
+            }
+        } else if ifs.contains(character) {
+            fields.push(std::mem::take(&mut field));
+            have = false;
+            pending_whitespace = false;
+        } else {
+            if pending_whitespace {
+                fields.push(std::mem::take(&mut field));
+                pending_whitespace = false;
+            }
+            field.push(character);
+            have = true;
+        }
+    }
+    if pending_whitespace || have {
+        fields.push(field);
+    }
+    fields
+}
+
 fn push(out: &mut String, s: &str) -> Result<()> {
     if out.len() + s.len() > LIMIT {
         return Err(RESOURCE);
@@ -1542,16 +1580,16 @@ impl Run<'_> {
                     glob |= !quoted;
                 }
                 if split {
-                    for piece in v.split_inclusive([' ', '\t', '\n']) {
-                        let t = piece.trim_end_matches([' ', '\t', '\n']);
-                        if !t.is_empty() {
-                            push(fields.last_mut().unwrap(), t)?;
-                            keep = true
+                    let ifs = s.vars.get("IFS").map_or(" \t\n", String::as_str);
+                    for (index, field) in split_shell_fields(&v, ifs).into_iter().enumerate() {
+                        self.charge(field.len())?;
+                        if index == 0 {
+                            push(fields.last_mut().unwrap(), &field)?;
+                        } else {
+                            fields.push(field);
                         }
-                        if t != piece && keep {
-                            fields.push(String::new());
-                            keep = false
-                        }
+                        keep = true;
+                        if fields.len() > MAX_ARRAY_ELEMENTS { return Err(RESOURCE); }
                     }
                 } else {
                     push(fields.last_mut().unwrap(), &v)?;

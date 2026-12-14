@@ -7691,3 +7691,5 @@ GW-09 参数语义增量：$0 与 ${#0} 现映射到固定调用名 bash，与 b
 GW-09 参数语义增量：特殊参数 $- 现按 invocation-local 状态返回已启用的 e/u 标志，对应 OMP ParamRef::Flags；未实现的启动器、交互和作业控制标志不伪报。GNU Bash 选项开关差分、Native Sandbox E2E、Native release/Engine smoke 与 pnpm check 均通过；Shell 其他选项与发布门仍未完成。
 
 GW-09 参数展开增量：按 OMP OpIr::PrefixNames 实现 ${!prefix*} / ${!prefix@}，从 invocation-local 标量与索引数组表筛选变量名；star 形式使用当前 IFS 首字符连接，双引号 at 形式保留多字段展开。名称按字典序输出以保持可复现。GNU Bash 差分、Native Sandbox E2E、Native release/Engine smoke 与 pnpm check 均通过；关联数组与完整 Bash 变量属性模型仍未支持。
+
+GW-09 Shell word-splitting 增量：按 OMP 19.4.9 bash/vm/expand.rs::Fields::split_with 实现未引用参数/命令替换的 IFS 拆分；空白 IFS 字符合并并吸收非空白分隔符两侧空白，非空白分隔符保留中间空字段，空 IFS 禁止拆分。GNU Bash 差分覆盖连续/前后分隔符、混合空白分隔符和空 IFS，Gateway→Native Sandbox E2E 覆盖逗号分隔及空字段。Native release 构建、Engine smoke 与 pnpm check 均通过；GW-09 仍在进行。
