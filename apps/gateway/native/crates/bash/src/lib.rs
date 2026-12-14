@@ -3037,10 +3037,17 @@ impl Run<'_> {
             "shopt" => {
                 let (mode, options) = match a.split_first() {
                     Some((mode, options)) if matches!(*mode, "-s" | "-u" | "-q") && !options.is_empty() => (*mode, options),
+                    Some((mode, options)) if *mode == "-p" => ("-p", options),
                     _ => return Err(UNSUPPORTED),
                 };
+                const SUPPORTED: &[&str] = &["dotglob", "extglob", "failglob", "globstar", "inherit_errexit", "nocaseglob", "nocasematch", "nullglob", "sourcepath"];
+                let listed: Vec<&str> = if mode == "-p" && options.is_empty() {
+                    SUPPORTED.to_vec()
+                } else {
+                    options.to_vec()
+                };
                 let mut enabled = true;
-                for option in options {
+                for option in listed.iter() {
                     let state = match *option {
                         "extglob" => &mut s.extglob,
                         "sourcepath" => &mut s.sourcepath,
@@ -3057,10 +3064,14 @@ impl Run<'_> {
                         "-s" => *state = true,
                         "-u" => *state = false,
                         "-q" => enabled &= *state,
+                        "-p" => {
+                            push(out, &format!("shopt -{} {}\n", if *state { 's' } else { 'u' }, option))?;
+                            enabled &= *state;
+                        }
                         _ => unreachable!(),
                     }
                 }
-                if mode == "-q" { u8::from(!enabled) } else { 0 }
+                if matches!(mode, "-q" | "-p") { u8::from(!enabled) } else { 0 }
             },
             "local" => {
                 if s.locals.is_empty() || a.is_empty() {
