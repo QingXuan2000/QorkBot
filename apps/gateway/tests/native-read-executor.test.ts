@@ -273,6 +273,18 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(workerPool!.activeCount).toBe(0);
   }, 30000);
 
+  integration('exposes OMP-compatible LINENO in commands, functions and subshells', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      `printf 'top:%s\\n' "$LINENO"\nf(){ printf 'function:%s length:%s fallback:%s\\n' "$LINENO" "\${#LINENO}" "\${LINENO:-missing}"; }\nf\n( printf 'subshell:%s\\n' "$LINENO" )`,
+      'process');
+    expect(await executor.execute({ toolCallId })).toMatchObject({
+      stdout: 'top:1\nfunction:2 length:1 fallback:2\nsubshell:4\n',
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
   integration('searches the workspace PATH when Bash sourcepath is enabled', async () => {
     const { executor, toolCallId } = await bashFixture(
       'PATH=/workspace/bot/scripts:/usr/bin:/bin; source path-init.sh; echo sourced:$PATH_SOURCE; source -p /workspace/bot/scripts path-init.sh; echo explicit:$PATH_SOURCE; source -p /etc path-init.sh; echo outside:$?; shopt -q sourcepath; echo default:$?; shopt -u sourcepath; source path-init.sh; echo disabled:$?; shopt -s sourcepath; source path-init.sh; echo enabled:$?:$PATH_SOURCE',

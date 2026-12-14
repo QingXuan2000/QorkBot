@@ -223,6 +223,25 @@ fn bash_lineno_tracks_nested_function_and_source_call_sites() {
     fs::remove_dir_all(workspace).unwrap();
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn compare_gnu_lineno_in_top_level_functions_and_subshells() {
+    use std::process::Command;
+
+    let script = "printf 'top:%s\\n' \"$LINENO\"\nf(){ printf 'function:%s length:%s fallback:%s\\n' \"$LINENO\" \"${#LINENO}\" \"${LINENO:-missing}\"; }\nf\n( printf 'subshell:%s\\n' \"$LINENO\" )";
+    let oracle = Command::new("/bin/bash")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args(["--noprofile", "--norc", "-c", script])
+        .output()
+        .unwrap();
+    assert!(oracle.stderr.is_empty(), "{}", String::from_utf8_lossy(&oracle.stderr));
+    assert_eq!(
+        execute(script, &NoIo),
+        Ok((String::from_utf8(oracle.stdout).unwrap(), oracle.status.code().unwrap() as u8)),
+    );
+}
+
 #[test]
 fn source_searches_workspace_path_when_sourcepath_is_enabled() {
     use std::{fs, time::{SystemTime, UNIX_EPOCH}};

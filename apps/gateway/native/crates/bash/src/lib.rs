@@ -154,7 +154,7 @@ struct State {
     // Dynamic source stack exposed by BASH_SOURCE, with defining source
     // retained for functions after a sourced file returns.
     function_sources: BTreeMap<String, String>,
-    function_line_offsets: BTreeMap<String, u32>,
+    function_body_first_lines: BTreeMap<String, u32>,
     source_frames: Vec<String>,
     function_frames: Vec<Option<String>>,
     call_lines: Vec<u32>,
@@ -1105,18 +1105,26 @@ impl Run<'_> {
                 s.loop_depth -= 1;
             }
             CommandKind::FuncDef(f) => {
-                let body_span = f.body().span();
-                let body_offset = (body_span.lo as usize).min(s.line_source.len());
-                let definition_body_line = s.line_base.saturating_add(
-                    s.line_source[..body_offset].iter().filter(|&&byte| byte == b'\n').count() as u32,
-                );
+                let first_body_command = match f.body().kind() {
+                    CommandKind::Brace(list) => list.items().iter().next()
+                        .and_then(|item| item.and_or().first().stages().iter().next()),
+                    _ => None,
+                };
+                let first_body_line = first_body_command
+                    .map(|command| {
+                        let offset = (command.span().lo as usize).min(s.line_source.len());
+                        s.line_base.saturating_add(
+                            s.line_source[..offset].iter().filter(|&&byte| byte == b'\n').count() as u32,
+                        )
+                    })
+                    .unwrap_or(s.current_line);
                 let body = print(f.body(), PrintStyle::DeclareF);
                 let body = String::from_utf8(body).map_err(|_| "bash_invalid_utf8")?;
                 let name = text(f.name())?.to_owned();
                 let source = s.source_frames.last().cloned().unwrap_or_else(|| "bash".to_owned());
                 s.funcs.insert(name.clone(), body);
                 s.function_sources.insert(name.clone(), source);
-                s.function_line_offsets.insert(name, definition_body_line.saturating_sub(1));
+                s.function_body_first_lines.insert(name, first_body_line.saturating_sub(1));
                 s.status = 0;
             }
             CommandKind::If(x) => {
@@ -1341,6 +1349,7 @@ impl Run<'_> {
             ParamName::Special(Special::Star) if param.index().is_none() => Some(vec![s.args.join(" ")]),
             ParamName::Var(name) => {
                 let name = text(name)?;
+                if name == "LINENO" && param.index().is_some() { return Err(UNSUPPORTED); }
                 match param.index() {
                     Some(Subscript::At) => {
                         if s.nounset && !Self::dynamic_array_is_set(s, name) { return Err("bash_unbound_variable"); }
@@ -1497,6 +1506,7 @@ impl Run<'_> {
             Part::Param(x) if !x.indirect() => {
                 let name = x.name();
                 let variable = match name { ParamName::Var(n) => Some(text(n)?), _ => None };
+                if variable == Some("LINENO") && x.index().is_some() { return Err(UNSUPPORTED); }
                 let mut array_reference_is_set = false;
                 let array_values = if let Some(variable) = variable {
                     match x.index() {
@@ -1515,7 +1525,9 @@ impl Run<'_> {
                             self.array_values(s, variable)
                         }
                         None => {
-                            let value = if matches!(variable, "BASH_SOURCE" | "FUNCNAME" | "BASH_LINENO" | "PIPESTATUS") {
+                            let value = if variable == "LINENO" {
+                                Some(s.current_line.to_string())
+                            } else if matches!(variable, "BASH_SOURCE" | "FUNCNAME" | "BASH_LINENO" | "PIPESTATUS") {
                                 self.array_values(s, variable).first().cloned()
                             } else {
                                 s.arrays.get(variable).and_then(|a| a.first()).and_then(Clone::clone)
@@ -1528,6 +1540,7 @@ impl Run<'_> {
                 let val = match name {
                     ParamName::Var(n) => {
                         if x.index().is_some() { array_reference_is_set.then(|| array_values.join(" ")) }
+                        else if text(n)? == "LINENO" { Some(s.current_line.to_string()) }
                         else if matches!(text(n)?, "BASH_SOURCE" | "FUNCNAME" | "BASH_LINENO" | "PIPESTATUS") { array_values.first().cloned() }
                         else { s.vars.get(text(n)?).cloned().or_else(|| array_values.first().cloned()) }
                     }
@@ -2025,9 +2038,11 @@ impl Run<'_> {
             let result = (|| {
                 let program = parse_all(body.as_bytes(), Features::EXTGLOB)
                     .map_err(|_| "bash_parse_error")?;
+                let rendered_first_line = program.commands.first().map(|unit| unit.line).unwrap_or(1);
+                let line_base = s.function_body_first_lines.get(name).copied().unwrap_or(0);
                 for unit in &program.commands {
                     set_line_context(s, unit.span.slice(body.as_bytes()),
-                        s.function_line_offsets.get(name).copied().unwrap_or(0).saturating_add(unit.line));
+                        line_base.saturating_add(unit.line.saturating_sub(rendered_first_line)));
                     self.list(s, unit.list(), stdin, out)?;
                     if s.exit || s.returning || s.loop_control.is_some() { break; }
                 }
@@ -2929,7 +2944,7 @@ impl Run<'_> {
                             }
                             s.funcs.remove(*target);
                             s.function_sources.remove(*target);
-                            s.function_line_offsets.remove(*target);
+                            s.function_body_first_lines.remove(*target);
                             continue;
                         }
                         if let Some((name, subscript)) = target.split_once('[') {
