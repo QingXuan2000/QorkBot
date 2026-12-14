@@ -278,11 +278,11 @@ describe('Native read execution through Registry and Receipt adoption', () => {
 
   integration('runs mapfile callbacks in the current Native Sandbox Bash invocation', async () => {
     const { executor, toolCallId } = await bashFixture(
-      "callback(){ if [ \"$1\" = 0 ]; then read -r next; fi; printf 'cb:%s:%s:%s\\n' \"$1\" \"$2\" \"$next\"; }; mapfile -C callback -c1 -t rows <<< $'one\\ntwo\\nthree'; printf 'rows:<%s>\\n' \"${rows[@]}\"",
+      "callback(){ if [ \"$1\" = 0 ]; then read -r next; fi; printf 'cb:%s:%s:%s\\n' \"$1\" \"$2\" \"$next\"; }; mapfile -C callback -c1 -t rows <<< $'one\\ntwo\\nthree'; printf 'rows:<%s>\\n' \"${rows[@]}\"; mapfile -u0 -t fdrows <<< $'fd-zero\\nworks'; printf 'fd0:%s:%s\\n' \"${fdrows[0]}\" \"${fdrows[1]}\"",
       'process');
     const result = await executor.execute({ toolCallId });
     expect(result).toMatchObject({
-      stdout: 'cb:0:one:two\ncb:1:three:two\nrows:<one>\nrows:<three>\n',
+      stdout: 'cb:0:one:two\ncb:1:three:two\nrows:<one>\nrows:<three>\nfd0:fd-zero:works\n',
       stderr: '',
       exitCode: 0,
     });

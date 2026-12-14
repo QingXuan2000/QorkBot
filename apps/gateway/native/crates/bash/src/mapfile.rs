@@ -39,10 +39,10 @@ pub fn parse(args: &[&str]) -> Result<Options> {
         }
         let mut chars = flags.char_indices().peekable();
         while let Some((at, flag)) = chars.next() {
-            let needs_value = matches!(flag, 'd' | 'n' | 'O' | 's' | 'C' | 'c');
+            let needs_value = matches!(flag, 'd' | 'n' | 'O' | 's' | 'C' | 'c' | 'u');
             match flag {
                 't' => chop = true,
-                'd' | 'n' | 'O' | 's' | 'C' | 'c' => {
+                'd' | 'n' | 'O' | 's' | 'C' | 'c' | 'u' => {
                     let inline = flags
                         .get(at + flag.len_utf8()..)
                         .filter(|value| !value.is_empty());
@@ -71,6 +71,11 @@ pub fn parse(args: &[&str]) -> Result<Options> {
                             'c' => {
                                 quantum = parse_quantum(value)?;
                             }
+                            'u' => {
+                                if value.parse::<u32>().ok() != Some(0) {
+                                    return Err(UNSUPPORTED);
+                                }
+                            }
                             _ => unreachable!(),
                         }
                     }
@@ -78,7 +83,6 @@ pub fn parse(args: &[&str]) -> Result<Options> {
                         break;
                     }
                 }
-                'u' => return Err(UNSUPPORTED),
                 _ => return Err(UNSUPPORTED),
             }
         }

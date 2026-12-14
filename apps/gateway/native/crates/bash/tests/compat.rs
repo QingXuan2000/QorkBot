@@ -456,6 +456,8 @@ fn compare_gnu_bash() {
         r#"rows=(zero tail); mapfile -n 1 -t -O 1 rows <<< $'one\ntwo'; printf '<%s>\n' "${rows[@]}""#,
         r#"mapfile -s 1 -t rows <<< $'skip\nfirst\nsecond'; printf '<%s>\n' "${rows[@]}""#,
         r#"mapfile -d : -t rows <<< 'one:two'; printf '<%s>\n' "${rows[@]}""#,
+        r#"mapfile -u 0 -t rows <<< $'one\ntwo'; printf '<%s>\n' "${rows[@]}""#,
+        r#"mapfile -u00 -t rows <<< 'zero descriptor'; printf '%s\n' "${rows[0]}""#,
         r#"callback(){ printf 'cb:%s:%s:%s\n' "$1" "$2" "${rows[0]-missing}"; }; mapfile -C callback -c 1 -t rows <<< $'one\ntwo'; printf 'rows:%s:%s\n' "${rows[0]}" "${rows[1]}""#,
         r#"total=0; callback(){ total=$((total+1)); }; mapfile -C callback -c1 rows <<< $'one\ntwo'; echo callback-count:$total"#,
         r#"callback(){ if [ "$1" = 0 ]; then read -r next; fi; printf 'cb:%s:%s:%s\n' "$1" "$2" "$next"; }; mapfile -C callback -c1 -t rows <<< $'one\ntwo\nthree'; printf 'rows:<%s>\n' "${rows[@]}""#,
@@ -772,6 +774,7 @@ fn closed_and_bounded() {
         ("pwd -Z", "bash_unsupported_syntax"),
         ("command grep", "bash_unsupported_syntax"),
         ("readarray -t bad-name", "bash_unsupported_syntax"),
+        ("mapfile -u 1 rows", "bash_unsupported_syntax"),
     ] {
         assert_eq!(execute(script, &NoIo), Err(err), "{script}");
     }
