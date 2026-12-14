@@ -360,6 +360,8 @@ fn compare_gnu_bash() {
         r#"VALUE=ready; echo "${VALUE?required}" "${VALUE:?required}""#,
         r#"value='hello world'; lower=ready; upper=LOUD; echo ${value@Q}:${lower@U}:${upper@L}:${lower@u}"#,
         r#"value=heLLo; echo ${value^}:${value^^}:${value,}:${value,,}:${value~}:${value~~}"#,
+        r#"value=abz; echo ${value^^[ab]}:${value,,[bz]}:${value~[a]}:${value~~[a-z]}"#,
+        r#"caseform=heLLo; echo ${caseform^^[hL]}:${caseform,,[L]}"#,
     ] {
         let oracle = std::process::Command::new("/bin/bash")
             .env_clear()

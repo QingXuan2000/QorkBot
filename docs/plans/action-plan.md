@@ -7679,3 +7679,4 @@ GW-09 参数展开增量：按 OMP `expand.rs::indirect` 实现标量 `${!name}`
 GW-09 参数展开增量：按 OMP `expand.rs::OpIr::Error` 实现 `${name?word}` 与 `${name:?word}`。前者仅对 unset 报错，后者对 unset 或空值报错；消息扩展沿用当前 evaluator，诊断走 Host，错误以稳定 `bash_parameter_error` 返回。聚焦用例、GNU Bash 有效值差分及真实 Gateway Native Sandbox E2E 通过；其余 Bash 参数展开和诊断格式边界仍待补齐。
 GW-09 参数转换增量：参考 OMP 参数转换与 `bash/vm/quote.rs`，加入 `${name@Q}`、`@U`、`@L`、`@u`。`@Q` 复用项目已有的 OMP-derived shell quoting helper 并使用 Bash 单引号表示法，控制字符仍采用 ANSI-C quoting；大小写转换由 Unicode 字符映射执行。GNU Bash 差分及真实 Native Sandbox E2E 覆盖安全引号和大小写用法；数组转换、区域设置精确兼容和其他转换仍未支持。
 GW-09 参数大小写增量：按 OMP `ParamOp::Case` 增加 `${name^}`、`${name^^}`、`${name,}`、`${name,,}`、`${name~}`、`${name~~}`，支持标量首字符或整串 Unicode 大小写转换/切换。GNU Bash 差分和真实 Native Sandbox E2E 通过；模式选择、数组目标和 locale 精确行为仍未支持。
+GW-09 参数大小写增量：扩展上述大小写运算符以接受逐字符 glob pattern，并复用既有 OMP-derived matcher、引号语义及 matcher 预算；支持的 extglob 状态沿用 `shopt`。GNU Bash 差分覆盖字符类、首字符和整串选择；Native Sandbox E2E 随后验证，数组目标及 locale 精确行为仍未支持。

@@ -1258,29 +1258,39 @@ impl Run<'_> {
                         }
                     }
                     ParamOp::Case { mode, all, pat } => {
-                        if x.index().is_some() || pat.is_some() { return Err(UNSUPPORTED); }
+                        if x.index().is_some() { return Err(UNSUPPORTED); }
                         let value = val.unwrap_or_default();
-                        let mut chars = value.chars();
-                        let Some(first) = chars.next() else { return Ok(value) };
+                        let pattern = pat.map(|pattern| self.pattern_scalar(s, pattern)).transpose()?;
+                        let characters: Vec<char> = value.chars().collect();
+                        if pattern.as_ref().is_some_and(|pattern|
+                            pattern.len().saturating_mul(characters.len().max(1)) > 2_000_000) {
+                            return Err(RESOURCE);
+                        }
                         let convert = |character: char| -> String {
                             match mode {
                                 CaseMode::Upper => character.to_uppercase().collect(),
                                 CaseMode::Lower => character.to_lowercase().collect(),
                                 CaseMode::Toggle => {
-                                    let original = character.to_string();
-                                    let upper: String = character.to_uppercase().collect();
-                                    let lower: String = character.to_lowercase().collect();
-                                    if upper == lower { original }
-                                    else if upper == original { lower }
-                                    else { upper }
+                                    if character.is_uppercase() {
+                                        character.to_lowercase().collect()
+                                    } else {
+                                        character.to_uppercase().collect()
+                                    }
                                 }
                             }
                         };
-                        if all {
-                            Ok(std::iter::once(convert(first)).chain(chars.map(convert)).collect())
-                        } else {
-                            Ok(convert(first) + chars.as_str())
+                        let mut result = String::with_capacity(value.len());
+                        for (index, character) in characters.into_iter().enumerate() {
+                            let selected = (all || index == 0) && match &pattern {
+                                Some(pattern) => glob::pattern_matches(
+                                    pattern.as_bytes(), character.encode_utf8(&mut [0; 4]).as_bytes(), s.extglob,
+                                ).ok_or(RESOURCE)?,
+                                None => true,
+                            };
+                            if selected { push(&mut result, &convert(character))?; }
+                            else { push(&mut result, &character.to_string())?; }
                         }
+                        Ok(result)
                     }
                     ParamOp::Default { colon, word } => match val {
                         Some(v) if !colon || !v.is_empty() => Ok(v),
