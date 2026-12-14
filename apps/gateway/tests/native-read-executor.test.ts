@@ -173,6 +173,20 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(workerPool!.activeCount).toBe(0);
   }, 30000);
 
+  integration('exposes BASH_SOURCE across sourced scripts and retained functions', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      'echo main:${BASH_SOURCE[0]}:${#BASH_SOURCE[@]}; source init.sh; helper',
+      'process');
+    writeFileSync(join(workspace!, 'init.sh'), 'echo source:${BASH_SOURCE[0]}:${BASH_SOURCE[1]}:${#BASH_SOURCE[@]}; helper() { echo function:${BASH_SOURCE[0]}:${BASH_SOURCE[1]}:${#BASH_SOURCE[@]}; }; helper\n');
+    const result = await executor.execute({ toolCallId });
+    expect(result).toMatchObject({
+      stdout: 'main::0\nsource:init.sh::1\nfunction:init.sh:init.sh:2\nfunction:init.sh::1\n',
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
   integration('searches the workspace PATH when Bash sourcepath is enabled', async () => {
     const { executor, toolCallId } = await bashFixture(
       'PATH=/workspace/bot/scripts:/usr/bin:/bin; source path-init.sh; echo sourced:$PATH_SOURCE; source -p /workspace/bot/scripts path-init.sh; echo explicit:$PATH_SOURCE; source -p /etc path-init.sh; echo outside:$?; shopt -q sourcepath; echo default:$?; shopt -u sourcepath; source path-init.sh; echo disabled:$?; shopt -s sourcepath; source path-init.sh; echo enabled:$?:$PATH_SOURCE',

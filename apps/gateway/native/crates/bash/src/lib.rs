@@ -139,6 +139,10 @@ struct State {
     // Store function source rather than borrowed AST nodes so a function
     // loaded with `source` can outlive the temporary parse tree.
     funcs: BTreeMap<String, String>,
+    // Dynamic source stack exposed by BASH_SOURCE, with defining source
+    // retained for functions after a sourced file returns.
+    function_sources: BTreeMap<String, String>,
+    source_frames: Vec<String>,
     args: Vec<String>,
     locals: Vec<BTreeMap<String, SavedBinding>>,
     status: u8,
@@ -992,7 +996,10 @@ impl Run<'_> {
             CommandKind::FuncDef(f) => {
                 let body = print(f.body(), PrintStyle::Compact);
                 let body = String::from_utf8(body).map_err(|_| "bash_invalid_utf8")?;
-                s.funcs.insert(text(f.name())?.into(), body);
+                let name = text(f.name())?.to_owned();
+                let source = s.source_frames.last().cloned().unwrap_or_else(|| "bash".to_owned());
+                s.funcs.insert(name.clone(), body);
+                s.function_sources.insert(name, source);
                 s.status = 0;
             }
             CommandKind::If(x) => {
@@ -1155,6 +1162,9 @@ impl Run<'_> {
     }
 
     fn array_values<'a>(&self, s: &State, name: &str) -> Vec<String> {
+        if name == "BASH_SOURCE" {
+            return s.source_frames.iter().rev().cloned().collect();
+        }
         s.arrays.get(name).map(|array| array.iter().flatten().cloned().collect()).unwrap_or_default()
     }
     fn prefixed_variable_names(&self, s: &State, prefix: &str) -> Vec<String> {
@@ -1195,12 +1205,12 @@ impl Run<'_> {
                 let name = text(name)?;
                 match param.index() {
                     Some(Subscript::At) => {
-                        if s.nounset && !s.arrays.contains_key(name) { return Err("bash_unbound_variable"); }
+                        if s.nounset && name != "BASH_SOURCE" && !s.arrays.contains_key(name) { return Err("bash_unbound_variable"); }
                         Some(self.array_values(s, name))
                     }
                     Some(Subscript::Star) => {
-                        if s.nounset && !s.arrays.contains_key(name) { return Err("bash_unbound_variable"); }
-                        Some(vec![self.array_values(s, name).join(" ")])
+                        if s.nounset && name != "BASH_SOURCE" && !s.arrays.contains_key(name) { return Err("bash_unbound_variable"); }
+                        Some(vec![self.array_values(s, name).join(&Self::ifs_first_character(s))])
                     }
                     _ => None,
                 }
@@ -1354,16 +1364,24 @@ impl Run<'_> {
                     match x.index() {
                         Some(Subscript::Expr(index)) => {
                             let index = self.array_index(s, index)?;
-                            let value = s.arrays.get(variable).and_then(|a| a.get(index)).and_then(Clone::clone);
+                            let value = if variable == "BASH_SOURCE" {
+                                self.array_values(s, variable).get(index).cloned()
+                            } else {
+                                s.arrays.get(variable).and_then(|a| a.get(index)).and_then(Clone::clone)
+                            };
                             array_reference_is_set = value.is_some();
                             value.into_iter().collect()
                         }
                         Some(Subscript::At | Subscript::Star) => {
-                            array_reference_is_set = s.arrays.contains_key(variable);
+                            array_reference_is_set = variable == "BASH_SOURCE" || s.arrays.contains_key(variable);
                             self.array_values(s, variable)
                         }
                         None => {
-                            let value = s.arrays.get(variable).and_then(|a| a.first()).and_then(Clone::clone);
+                            let value = if variable == "BASH_SOURCE" {
+                                self.array_values(s, variable).first().cloned()
+                            } else {
+                                s.arrays.get(variable).and_then(|a| a.first()).and_then(Clone::clone)
+                            };
                             array_reference_is_set = value.is_some();
                             value.into_iter().collect()
                         }
@@ -1372,6 +1390,7 @@ impl Run<'_> {
                 let val = match name {
                     ParamName::Var(n) => {
                         if x.index().is_some() { array_reference_is_set.then(|| array_values.join(" ")) }
+                        else if text(n)? == "BASH_SOURCE" { array_values.first().cloned() }
                         else { s.vars.get(text(n)?).cloned().or_else(|| array_values.first().cloned()) }
                     }
                     ParamName::Positional(0) if x.index().is_none() => Some("bash".to_owned()),
@@ -1856,6 +1875,7 @@ impl Run<'_> {
             let old_returning = std::mem::replace(&mut s.returning, false);
             let old_loop_depth = std::mem::replace(&mut s.loop_depth, 0);
             let old_loop_control = std::mem::replace(&mut s.loop_control, None);
+            s.source_frames.push(s.function_sources.get(name).cloned().unwrap_or_else(|| "bash".to_owned()));
             s.locals.push(BTreeMap::new());
             let result = (|| {
                 let program = parse_all(body.as_bytes(), Features::EXTGLOB)
@@ -1882,6 +1902,7 @@ impl Run<'_> {
             s.returning = old_returning;
             s.loop_depth = old_loop_depth;
             s.loop_control = old_loop_control;
+            s.source_frames.pop();
             result?;
             return Ok(());
         }
@@ -2071,6 +2092,7 @@ impl Run<'_> {
                     ))
                 };
                 s.source_depth += 1;
+                s.source_frames.push(path.to_owned());
                 let result = (|| {
                     for unit in &program.commands {
                         self.list(s, unit.list(), stdin, out)?;
@@ -2078,6 +2100,7 @@ impl Run<'_> {
                     }
                     Ok(())
                 })();
+                s.source_frames.pop();
                 s.source_depth -= 1;
                 s.returning = previous_returning;
                 if let Some(previous_args) = previous_args {
@@ -2732,6 +2755,7 @@ impl Run<'_> {
                                 return Err(UNSUPPORTED);
                             }
                             s.funcs.remove(*target);
+                            s.function_sources.remove(*target);
                             continue;
                         }
                         if let Some((name, subscript)) = target.split_once('[') {
@@ -2784,6 +2808,7 @@ impl Run<'_> {
                             s.exported.remove(*target);
                             if !unset_variables && !removed_variable {
                                 s.funcs.remove(*target);
+                                s.function_sources.remove(*target);
                             }
                         }
                     }

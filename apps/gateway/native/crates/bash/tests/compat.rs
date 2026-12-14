@@ -76,6 +76,38 @@ fn source_runs_in_current_shell_and_keeps_functions() {
 }
 
 #[test]
+fn bash_source_tracks_source_and_function_frames() {
+    use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+
+    let source = "echo source:${BASH_SOURCE[0]}:${BASH_SOURCE[1]}:${#BASH_SOURCE[@]}; helper() { echo function:${BASH_SOURCE[0]}:${BASH_SOURCE[1]}:${BASH_SOURCE[2]}:${#BASH_SOURCE[@]}; }; helper\n";
+    let host = SourceFile(
+        source,
+    );
+    let script = "echo main:${BASH_SOURCE[0]}:${#BASH_SOURCE[@]}; source init.sh; helper";
+    let workspace = std::env::temp_dir().join(format!(
+        "qorkbot-bash-source-{}",
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),
+    ));
+    fs::create_dir_all(&workspace).unwrap();
+    fs::write(workspace.join("init.sh"), source).unwrap();
+    let oracle = std::process::Command::new("/bin/bash")
+        .env_clear()
+        .args(["--noprofile", "--norc", "-c", script])
+        .current_dir(&workspace)
+        .output()
+        .unwrap();
+    assert_eq!(oracle.status.code(), Some(0));
+    assert_eq!(
+        execute(script, &host).unwrap(),
+        (
+            String::from_utf8(oracle.stdout).unwrap(),
+            oracle.status.code().unwrap() as u8,
+        ),
+    );
+    fs::remove_dir_all(workspace).unwrap();
+}
+
+#[test]
 fn source_searches_workspace_path_when_sourcepath_is_enabled() {
     use std::{fs, time::{SystemTime, UNIX_EPOCH}};
 
