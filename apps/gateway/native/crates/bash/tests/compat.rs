@@ -296,6 +296,25 @@ fn workspace_file_conditions() {
     );
 }
 
+#[test]
+fn exported_and_temporary_variables_reach_external_commands() {
+    use std::collections::BTreeMap;
+
+    struct EnvHost;
+    impl Host for EnvHost {
+        fn read(&self, _: &str) -> Result<String, &'static str> { Err("read_denied") }
+        fn glob(&self, _: &str) -> Result<Vec<String>, &'static str> { Err("glob_denied") }
+        fn external_with_env(&self, argv: &[String], _: &str, env: &BTreeMap<String, String>) -> Result<(String, u8), &'static str> {
+            assert_eq!(argv, ["capture"]);
+            Ok((format!("{}|{}\n", env.get("QORKBOT_EXPORTED").map(String::as_str).unwrap_or("-"),
+                env.get("QORKBOT_TEMP").map(String::as_str).unwrap_or("-")), 0))
+        }
+    }
+
+    let script = "export QORKBOT_EXPORTED=base; QORKBOT_TEMP=once capture; capture; export -n QORKBOT_EXPORTED; capture";
+    assert_eq!(execute(script, &EnvHost), Ok(("base|once\nbase|-\n-|-\n".into(), 0)));
+}
+
 // Test double with a single fixed executable. Production uses the denying host.
 #[cfg(target_os = "linux")]
 #[test]

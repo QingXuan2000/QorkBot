@@ -14,7 +14,7 @@ use bash::syntax::*;
 use grep_matcher::{Captures, Matcher};
 use grep_regex::RegexMatcher;
 pub use glob::{has_extglob, pathname_matches};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 type Result<T> = std::result::Result<T, &'static str>;
 const LIMIT: usize = 65536;
@@ -38,8 +38,16 @@ pub trait Host {
     fn redirect(&self, _path: &str, _append: bool) -> Result<Box<dyn std::io::Write>> {
         Err("bash_write_redirect_denied")
     }
+    fn environment(&self) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
     fn external(&self, _argv: &[String], _stdin: &str) -> Result<(String, u8)> {
         Err("bash_external_process_denied")
+    }
+    fn external_with_env(
+        &self, argv: &[String], stdin: &str, _environment: &BTreeMap<String, String>,
+    ) -> Result<(String, u8)> {
+        self.external(argv, stdin)
     }
 }
 
@@ -55,6 +63,7 @@ pub enum FileTest {
 struct SavedBinding {
     scalar: Option<String>,
     array: Option<Vec<Option<String>>>,
+    exported: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -73,6 +82,7 @@ enum LoopAction {
 #[derive(Clone, Default)]
 struct State<'a> {
     vars: BTreeMap<String, String>,
+    exported: BTreeSet<String>,
     arrays: BTreeMap<String, Vec<Option<String>>>,
     funcs: BTreeMap<String, Command<'a>>,
     args: Vec<String>,
@@ -165,6 +175,12 @@ fn printf_escape(input: &str, for_b: bool) -> Result<(String, usize, bool)> {
         _ => return Ok(("\\".to_owned(), 0, false)),
     };
     Ok((value, used, false))
+}
+
+fn is_shell_builtin(name: &str) -> bool {
+    matches!(name, ":" | "true" | "false" | "exit" | "return" | "break" | "continue"
+        | "echo" | "printf" | "read" | "cat" | "wc" | "test" | "[" | "unset" | "shift"
+        | "set" | "export" | "shopt" | "local" | "getopts" | "mapfile" | "readarray")
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {
@@ -462,6 +478,20 @@ pub fn execute(source: &str, host: &dyn Host) -> Result<(String, u8)> {
         substitution_status: None,
     };
     let mut state = State::default();
+    let environment = host.environment();
+    let mut environment_bytes = 0usize;
+    for (name, value) in environment {
+        let bytes = name.as_bytes();
+        if bytes.is_empty() || !(bytes[0] == b'_' || bytes[0].is_ascii_alphabetic())
+            || !bytes[1..].iter().all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric())
+            || value.contains('\0') {
+            return Err(UNSUPPORTED);
+        }
+        environment_bytes = environment_bytes.saturating_add(name.len()).saturating_add(value.len());
+        if environment_bytes > LIMIT { return Err(RESOURCE); }
+        state.exported.insert(name.clone());
+        state.vars.insert(name, value);
+    }
     let mut out = String::new();
     for unit in &prog.commands {
         run.list(&mut state, unit.list(), "", &mut out)?;
@@ -1298,11 +1328,21 @@ impl Run<'_> {
         stdin: &str,
         out: &mut String,
     ) -> Result<()> {
-        if x.assigns().len() > 0 && x.words().len() > 0 {
-            return Err(UNSUPPORTED);
-        }
         self.substitution_status = None;
+        let mut prefix_assignments = BTreeMap::new();
         for a in x.assigns().iter() {
+            if !x.words().is_empty() {
+                if a.index().is_some() || a.append() { return Err(UNSUPPORTED); }
+                let name = text(a.name())?.to_owned();
+                let bytes = name.as_bytes();
+                if bytes.is_empty() || !(bytes[0] == b'_' || bytes[0].is_ascii_alphabetic())
+                    || !bytes[1..].iter().all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric()) {
+                    return Err(UNSUPPORTED);
+                }
+                let AssignValue::Scalar(word) = a.value() else { return Err(UNSUPPORTED) };
+                prefix_assignments.insert(name, self.scalar(s, word)?);
+                continue;
+            }
             let name = text(a.name())?.to_owned();
             match a.value() {
                 AssignValue::Scalar(w) => {
@@ -1361,6 +1401,7 @@ impl Run<'_> {
             return Ok(());
         };
         if let Some(&body) = s.funcs.get(name) {
+            if !prefix_assignments.is_empty() { return Err(UNSUPPORTED); }
             let old_args = std::mem::replace(&mut s.args, args.to_vec());
             let old_returning = std::mem::replace(&mut s.returning, false);
             let old_loop_depth = std::mem::replace(&mut s.loop_depth, 0);
@@ -1375,8 +1416,9 @@ impl Run<'_> {
                     s.vars.insert(name.clone(), value);
                 }
                 if let Some(value) = saved.array {
-                    s.arrays.insert(name, value);
+                    s.arrays.insert(name.clone(), value);
                 }
+                if saved.exported { s.exported.insert(name); } else { s.exported.remove(&name); }
             }
             s.args = old_args;
             s.returning = old_returning;
@@ -1386,6 +1428,7 @@ impl Run<'_> {
             return Ok(());
         }
         let a: Vec<_> = args.iter().map(String::as_str).collect();
+        if !prefix_assignments.is_empty() && is_shell_builtin(&name) { return Err(UNSUPPORTED); }
         s.status = match name.as_str() {
             ":" | "true" => 0,
             "false" => 1,
@@ -1847,6 +1890,7 @@ impl Run<'_> {
                     } else {
                         s.vars.remove(target);
                         s.arrays.remove(target);
+                        s.exported.remove(target);
                     }
                 }
                 0
@@ -1865,6 +1909,28 @@ impl Run<'_> {
                     s.args.drain(..count);
                     0
                 }
+            }
+            "export" => {
+                let (remove, declarations) = if a.first() == Some(&"-n") {
+                    (true, &a[1..])
+                } else if a.first() == Some(&"--") {
+                    (false, &a[1..])
+                } else { (false, &a[..]) };
+                if declarations.is_empty() { return Err(UNSUPPORTED); }
+                for declaration in declarations {
+                    let (name, value) = declaration.split_once('=').map_or((*declaration, None), |(name, value)| (name, Some(value)));
+                    let bytes = name.as_bytes();
+                    if bytes.is_empty() || !(bytes[0] == b'_' || bytes[0].is_ascii_alphabetic())
+                        || !bytes[1..].iter().all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric()) {
+                        return Err(UNSUPPORTED);
+                    }
+                    if let Some(value) = value {
+                        s.arrays.remove(name);
+                        s.vars.insert(name.to_owned(), value.to_owned());
+                    }
+                    if remove { s.exported.remove(name); } else { s.exported.insert(name.to_owned()); }
+                }
+                0
             }
             "set" => {
                 let Some((option, values)) = a.split_first() else {
@@ -1966,6 +2032,7 @@ impl Run<'_> {
                         let saved = SavedBinding {
                             scalar: s.vars.remove(name),
                             array: s.arrays.remove(name),
+                            exported: s.exported.contains(name),
                         };
                         s.locals.last_mut().unwrap().insert(name.to_owned(), saved);
                     } else {
@@ -2122,7 +2189,13 @@ impl Run<'_> {
             }
             _ => {
                 let start = s.stdin_offset.min(stdin.len());
-                let (data, status) = self.host.external(&argv, &stdin[start..])?;
+                let mut environment: BTreeMap<String, String> = s.exported.iter()
+                    .filter_map(|name| s.vars.get(name).map(|value| (name.clone(), value.clone())))
+                    .collect();
+                environment.extend(prefix_assignments);
+                let environment_bytes: usize = environment.iter().map(|(name, value)| name.len() + value.len()).sum();
+                if environment_bytes > LIMIT { return Err(RESOURCE); }
+                let (data, status) = self.host.external_with_env(&argv, &stdin[start..], &environment)?;
                 s.stdin_offset = stdin.len();
                 push(out, &data)?;
                 status

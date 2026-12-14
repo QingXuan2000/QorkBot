@@ -5,7 +5,7 @@ use qorkbot_engine::{
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -798,6 +798,15 @@ fn workspace_glob_with_extglob(
 struct BashWorkspace<'a>(&'a str, u64, Option<std::cell::RefCell<String>>);
 
 impl qorkbot_bash::Host for BashWorkspace<'_> {
+    fn environment(&self) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("PATH".to_owned(), "/opt/node/bin:/usr/bin:/bin".to_owned()),
+            ("HOME".to_owned(), "/tmp".to_owned()),
+            ("LANG".to_owned(), "C.UTF-8".to_owned()),
+            ("PWD".to_owned(), self.0.to_owned()),
+        ])
+    }
+
     fn checkpoint(&self) -> Result<(), &'static str> {
         if self.2.is_some() {
             bash_process::check_control()?;
@@ -831,8 +840,14 @@ impl qorkbot_bash::Host for BashWorkspace<'_> {
         Ok(Box::new(file))
     }
     fn external(&self, argv: &[String], input: &str) -> Result<(String, u8), &'static str> {
+        self.external_with_env(argv, input, &BTreeMap::new())
+    }
+
+    fn external_with_env(
+        &self, argv: &[String], input: &str, environment: &BTreeMap<String, String>,
+    ) -> Result<(String, u8), &'static str> {
         let errors = self.2.as_ref().ok_or("bash_external_process_denied")?;
-        bash_process::run(self, argv, input, &mut errors.borrow_mut())
+        bash_process::run(self, argv, input, environment, &mut errors.borrow_mut())
     }
     fn read(&self, path: &str) -> Result<String, &'static str> {
         read_text(self.0, path, MAX_READ_BYTES)

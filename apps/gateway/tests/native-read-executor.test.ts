@@ -101,6 +101,18 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(readFileSync(join(workspace!, 'hello.txt'),'utf8')).toEqual('Registry-backed isolated read\n');
   }, 30000);
 
+  integration('passes exported and command-scoped variables into sandboxed child processes', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      'export QORKBOT_EXPORTED=base; QORKBOT_TEMP=once /usr/bin/env; echo after:${QORKBOT_TEMP-unset}', 'process');
+    const result = await executor.execute({ toolCallId });
+    if (result.toolName !== 'bash') throw new Error('Expected Bash execution result');
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain('QORKBOT_EXPORTED=base\n');
+    expect(result.stdout).toContain('QORKBOT_TEMP=once\n');
+    expect(result.stdout).toContain('after:unset\n');
+    expect(result.stdout).not.toMatch(/(?:^|\n)(?:HOME|PATH|LANG|PWD)=.*(?:WIN|Windows|Users)/);
+  }, 30000);
+
   integration('limits overlay output without returning partial results', async () => {
     const {executor,toolCallId} = await bashFixture('yes long', 'process');
     await expect(executor.execute({toolCallId})).rejects.toThrow('bash_output_limit');
