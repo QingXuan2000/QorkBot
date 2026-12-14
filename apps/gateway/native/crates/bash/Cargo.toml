@@ -1,0 +1,12 @@
+[package]
+name = "qorkbot-bash"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+grep-matcher.workspace = true
+grep-regex.workspace = true
+
+

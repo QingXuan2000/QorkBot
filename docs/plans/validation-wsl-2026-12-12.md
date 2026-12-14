@@ -82,6 +82,10 @@ The self-authored evaluator now supports OMP-informed printf -v assignments to s
 
 The evaluator now implements `[[ -v name ]]` for scalar variables and indexed arrays, including empty-but-set scalars, arithmetic array indexes, holes in sparse arrays, and the `[@]`/`[*]` non-empty checks. It matches GNU Bash behavior that an array name itself is not set for `-v`. GNU Bash differential tests passed; the real Gateway → Worker → Supervisor → Native Engine Sandbox test also passed after rebuilding the release engine. Numeric arithmetic indices use the evaluator's bounded arithmetic engine. Other special/indirect parameter forms remain unsupported.
 
+### Bash regular-expression conditionals — 2026-12-14
+
+Added `[[ string =~ regex ]]` using the Native workspace's generic `grep-regex` and `grep-matcher` Rust crates directly, without invoking the Grep tool. Quoted regex source portions are escaped as literals; unquoted regex syntax and expanded pattern variables remain active. Successful matches populate `BASH_REMATCH`; misses replace it with an empty array. GNU Bash differential cases passed for alternation, classes, quantifiers, variable patterns, quoted literal portions, UTF-8 and capture reset. The real Gateway → Worker → Supervisor → Native Engine Sandbox E2E passed, including capture groups and reset after a miss. The Native release workspace built with `--locked`. Invalid regexes return the evaluator's explicit unsupported error, and POSIX/GNU ERE edge compatibility remains open.
+
 ## Still required
 
 - Every Gateway restart crash point and Manual Review re-entry remain open. Targeted real-entry tests now cover the five owned statuses (`running`, `awaiting_approval`, `cancelling`, `recovering`, `manual_review`); remaining Launch Coordination, revocation-race, and resource-closure failure cases are listed below.

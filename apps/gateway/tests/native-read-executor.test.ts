@@ -231,7 +231,7 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     writeFileSync(join(workspace, 'nested', 'alpha.txt'), 'nested alpha\n');
     store = await GatewayStore.open(dataDirectory);
     const script = `shopt -s extglob\nprintf '<%s>\\n' @(alpha|beta).txt\nprintf '<%s>\\n' *.@(txt|log)\nprintf '<%s>\\n' @(.hidden|alpha).txt\nprintf '<%s>\\n' '@(alpha|beta).txt'\nprintf -v stored '%s:%04d' answer 7\nprintf 'stored:<%s>\\n' "$stored"\nitems=(one two)\nprintf -v 'items[1]' '%s' changed\nprintf '<%s>\\n' "\${items[@]}"\nprintf -v items '%s' replaced\nprintf '<%s>\\n' "\${items[@]}"\nx=\n[[ -v x ]] && echo scalar-set\n[[ -v missing ]] || echo scalar-unset\nitems=([2]=value)\nindex=2\n[[ -v items[index] ]] && echo array-index-set\n[[ -v items[1] ]] || echo array-hole\n[[ -v items[@] ]] && echo array-values\n[[ -v items ]] || echo array-name-unset`;
-    const actualScript = `${script}\necho -e 'A\\x42\\u0043\\0101'\necho -en 'left\\cright'; printf '|after\\n'`;
+    const actualScript = `${script}\n[[ abc123 =~ ^[a-z]+[0-9]+$ ]] && echo regex-match\npattern='^[0-9]{2}$'; [[ 42 =~ $pattern ]] && echo regex-variable\n[[ a.b =~ "." ]] && echo quoted-regex-match\n[[ foobar =~ (foo)(bar) ]] && printf 'captures:<%s>\\n' "\${BASH_REMATCH[@]}"\n[[ missing =~ (value) ]]; echo captures-after-miss:\${#BASH_REMATCH[@]}\necho -e 'A\\x42\\u0043\\0101'\necho -en 'left\\cright'; printf '|after\\n'`;
     const { runId, toolCallId } = seedReadScenario('bash', actualScript);
     workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000,
       receiptSpoolDirectory: join(dataDirectory, 'execution', 'receipts') });
@@ -242,7 +242,7 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     });
 
     if (result.toolName !== 'bash') throw new Error(`Expected a Bash result, received ${result.toolName}.`);
-    expect(result).toMatchObject({ stdout: '<alpha.txt>\n<beta.txt>\n<alpha.txt>\n<beta.txt>\n<gamma.log>\n<hello.txt>\n<.hidden.txt>\n<alpha.txt>\n<@(alpha|beta).txt>\nstored:<answer:0007>\n<one>\n<changed>\n<replaced>\n<changed>\nscalar-set\nscalar-unset\narray-index-set\narray-hole\narray-values\narray-name-unset\nABCA\nleft|after\n',
+    expect(result).toMatchObject({ stdout: '<alpha.txt>\n<beta.txt>\n<alpha.txt>\n<beta.txt>\n<gamma.log>\n<hello.txt>\n<.hidden.txt>\n<alpha.txt>\n<@(alpha|beta).txt>\nstored:<answer:0007>\n<one>\n<changed>\n<replaced>\n<changed>\nscalar-set\nscalar-unset\narray-index-set\narray-hole\narray-values\narray-name-unset\nregex-match\nregex-variable\nquoted-regex-match\ncaptures:<foobar>\ncaptures:<foo>\ncaptures:<bar>\ncaptures-after-miss:0\nABCA\nleft|after\n',
       stderr: '', exitCode: 0 });
     expect(reference.status, reference.stderr).toBe(0);
     expect(result.stdout).toBe(reference.stdout);

@@ -9,6 +9,8 @@ mod glob;
 mod omp_pattern;
 mod printf_float;
 use bash::syntax::*;
+use grep_matcher::{Captures, Matcher};
+use grep_regex::RegexMatcher;
 pub use glob::{has_extglob, pathname_matches};
 use std::collections::BTreeMap;
 
@@ -524,6 +526,28 @@ impl Run<'_> {
             }
             Cond::Binary { op, lhs, rhs } => {
                 let left = self.scalar(state, lhs)?;
+                if op == b"=~" {
+                    let pattern = self.regex_scalar(state, rhs)?;
+                    if pattern.len() > 8192 || pattern.len().saturating_mul(left.len().max(1)) > 2_000_000 {
+                        return Err(RESOURCE);
+                    }
+                    let matcher = RegexMatcher::new(&pattern).map_err(|_| UNSUPPORTED)?;
+                    let mut captures = matcher.new_captures().map_err(|_| RESOURCE)?;
+                    if matcher.captures(left.as_bytes(), &mut captures).map_err(|_| RESOURCE)? {
+                        let values = (0..captures.len())
+                            .map(|index| captures.get(index)
+                                .map(|matched| String::from_utf8_lossy(&left.as_bytes()[matched.start()..matched.end()]).into_owned())
+                                .unwrap_or_default())
+                            .map(Some)
+                            .collect();
+                        state.vars.remove("BASH_REMATCH");
+                        state.arrays.insert("BASH_REMATCH".into(), values);
+                        return Ok(true);
+                    }
+                    state.vars.remove("BASH_REMATCH");
+                    state.arrays.insert("BASH_REMATCH".into(), Vec::new());
+                    return Ok(false);
+                }
                 if matches!(op, b"=" | b"==" | b"!=") {
                     let right = self.pattern_scalar(state, rhs)?;
                     let matched = glob::pattern_matches(right.as_bytes(), left.as_bytes(), true).ok_or(RESOURCE)?;
@@ -904,6 +928,37 @@ impl Run<'_> {
             }
         }
         self.charge(result.len())?;
+        Ok(result)
+    }
+
+    fn regex_scalar<'a>(&mut self, s: &mut State<'a>, word: Word<'a>) -> Result<String> {
+        fn quote(value: &str, out: &mut String) -> Result<()> {
+            for character in value.chars() {
+                if matches!(character, '\\' | '.' | '^' | '$' | '|' | '?' | '*' | '+' | '(' | ')' | '[' | ']' | '{' | '}') {
+                    push(out, "\\")?;
+                }
+                let mut buffer = [0; 4];
+                push(out, character.encode_utf8(&mut buffer))?;
+            }
+            Ok(())
+        }
+        let mut result = String::new();
+        for item in word.parts().iter() {
+            let part = item.get();
+            match part {
+                Part::Lit(raw) => push(&mut result, text(raw)?)?,
+                Part::Escaped(raw) | Part::SQuote(raw) => quote(text(raw)?, &mut result)?,
+                Part::AnsiC(raw) => quote(text(&ansi_decode(raw))?, &mut result)?,
+                Part::DQuote(parts) | Part::Locale(parts) => {
+                    for nested in parts.iter() {
+                        quote(&self.part(s, nested.get())?, &mut result)?;
+                    }
+                }
+                Part::DroppedQuote => {}
+                _ => push(&mut result, &self.part(s, part)?)?,
+            }
+            if result.len() > 8192 { return Err(RESOURCE); }
+        }
         Ok(result)
     }
 
