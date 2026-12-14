@@ -757,3 +757,44 @@ fn compare_gnu_noglob() {
         Ok((String::from_utf8(oracle.stdout).unwrap(), oracle.status.code().unwrap() as u8))
     );
 }
+
+
+struct DotglobHost;
+impl Host for DotglobHost {
+    fn read(&self, _: &str) -> Result<String, &'static str> { Err("read_denied") }
+    fn glob(&self, _: &str) -> Result<Vec<String>, &'static str> {
+        Ok(vec!["visible.txt".into()])
+    }
+    fn glob_dotglob(&self, _: &str) -> Result<Vec<String>, &'static str> {
+        Ok(vec![".hidden".into(), "visible.txt".into()])
+    }
+    fn environment(&self) -> std::collections::BTreeMap<String, String> {
+        std::collections::BTreeMap::from([("PWD".into(), "/workspace/bot".into())])
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn compare_gnu_dotglob() {
+    use std::{fs, process::Command, time::SystemTime};
+
+    let unique = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let workspace = std::env::temp_dir().join(format!("qorkbot-dotglob-{unique}"));
+    fs::create_dir(&workspace).unwrap();
+    fs::write(workspace.join(".hidden"), "hidden").unwrap();
+    fs::write(workspace.join("visible.txt"), "visible").unwrap();
+    let script = "printf 'default:<%s>\n' *; shopt -s dotglob; printf 'dot:<%s>\n' *; shopt -q dotglob; echo enabled:$?; shopt -u dotglob; printf 'reset:<%s>\n' *";
+    let oracle = Command::new("/bin/bash")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args(["--noprofile", "--norc", "-c", script])
+        .current_dir(&workspace)
+        .output()
+        .unwrap();
+    assert!(oracle.stderr.is_empty(), "{}", String::from_utf8_lossy(&oracle.stderr));
+    assert_eq!(
+        execute(script, &DotglobHost),
+        Ok((String::from_utf8(oracle.stdout).unwrap(), oracle.status.code().unwrap() as u8))
+    );
+    fs::remove_dir_all(workspace).unwrap();
+}

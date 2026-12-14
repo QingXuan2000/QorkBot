@@ -795,6 +795,26 @@ fn workspace_glob_with_extglob(
     Ok(matches)
 }
 
+fn workspace_glob_for_shell(
+    workspace_root: &str,
+    pattern: &str,
+    extglob: bool,
+    dotglob: bool,
+) -> Result<Vec<String>, &'static str> {
+    let mut hits = workspace_glob_with_extglob(workspace_root, pattern, extglob)?;
+    if !dotglob {
+        hits.retain(|path| {
+            path.split('/')
+                .zip(pattern.split('/'))
+                .all(|(name, part)| !name.starts_with('.') || part.starts_with('.'))
+        });
+    }
+    if hits.iter().map(String::len).sum::<usize>() > 65536 {
+        return Err("glob_limit_exceeded");
+    }
+    Ok(hits)
+}
+
 fn resolve_workspace_executable(
     workspace_root: &str,
     name: &str,
@@ -1012,24 +1032,19 @@ impl qorkbot_bash::Host for BashWorkspace<'_> {
     }
 
     fn glob(&self, pattern: &str) -> Result<Vec<String>, &'static str> {
-        let mut hits = workspace_glob(self.0, pattern)?;
-        hits.retain(|path| {
-            path.split('/')
-                .zip(pattern.split('/'))
-                .all(|(name, part)| !name.starts_with('.') || part.starts_with('.'))
-        });
-        if hits.iter().map(String::len).sum::<usize>() > 65536 {
-            return Err("glob_limit_exceeded");
-        }
-        Ok(hits)
+        workspace_glob_for_shell(self.0, pattern, false, false)
     }
 
     fn glob_extglob(&self, pattern: &str) -> Result<Vec<String>, &'static str> {
-        let hits = workspace_glob_with_extglob(self.0, pattern, true)?;
-        if hits.iter().map(String::len).sum::<usize>() > 65536 {
-            return Err("glob_limit_exceeded");
-        }
-        Ok(hits)
+        workspace_glob_for_shell(self.0, pattern, true, false)
+    }
+
+    fn glob_dotglob(&self, pattern: &str) -> Result<Vec<String>, &'static str> {
+        workspace_glob_for_shell(self.0, pattern, false, true)
+    }
+
+    fn glob_extglob_dotglob(&self, pattern: &str) -> Result<Vec<String>, &'static str> {
+        workspace_glob_for_shell(self.0, pattern, true, true)
     }
 }
 

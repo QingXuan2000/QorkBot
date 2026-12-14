@@ -207,6 +207,20 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(workerPool!.activeCount).toBe(0);
   }, 30000);
 
+  integration('applies shopt dotglob through the Native Sandbox glob host', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      "printf 'default:<%s>\\n' *; shopt -s dotglob; printf 'dot:<%s>\\n' *; shopt -u dotglob; printf 'reset:<%s>\\n' *",
+      'process');
+    writeFileSync(join(workspace!, '.qorkbot-dotglob-hidden'), 'hidden', { mode: 0o400 });
+    const result = await executor.execute({ toolCallId });
+    expect(result).toMatchObject({
+      stdout: 'default:<hello.txt>\ndot:<.qorkbot-dotglob-hidden>\ndot:<hello.txt>\nreset:<hello.txt>\n',
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
   integration('unsets functions separately from variables in the Native Bash engine', async () => {
     const { executor, toolCallId } = await bashFixture(
       'f(){ echo function; }; f=shadow; unset -v f; f; echo variable:${f-unset}; unset -f f; f; echo status:$?', 'process');

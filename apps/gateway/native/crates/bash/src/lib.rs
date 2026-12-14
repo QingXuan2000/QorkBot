@@ -36,6 +36,12 @@ pub trait Host {
     fn glob_extglob(&self, pattern: &str) -> Result<Vec<String>> {
         self.glob(pattern)
     }
+    fn glob_dotglob(&self, pattern: &str) -> Result<Vec<String>> {
+        self.glob(pattern)
+    }
+    fn glob_extglob_dotglob(&self, pattern: &str) -> Result<Vec<String>> {
+        self.glob_extglob(pattern)
+    }
     fn redirect(&self, _path: &str, _append: bool) -> Result<Box<dyn std::io::Write>> {
         Err("bash_write_redirect_denied")
     }
@@ -129,6 +135,7 @@ struct State {
     extglob: bool,
     nullglob: bool,
     failglob: bool,
+    dotglob: bool,
     noglob: bool,
     braceexpand: bool,
     pipefail: bool,
@@ -1629,10 +1636,11 @@ impl Run<'_> {
             if glob && !s.noglob && glob::has_meta(field.as_bytes(), s.extglob) {
                 self.tick()?;
                 let pattern = self.workspace_path(s, &field)?;
-                let hits = if s.extglob && glob::has_extglob(field.as_bytes()) {
-                    self.host.glob_extglob(&pattern)?
-                } else {
-                    self.host.glob(&pattern)?
+                let hits = match (s.extglob && glob::has_extglob(field.as_bytes()), s.dotglob) {
+                    (true, true) => self.host.glob_extglob_dotglob(&pattern)?,
+                    (true, false) => self.host.glob_extglob(&pattern)?,
+                    (false, true) => self.host.glob_dotglob(&pattern)?,
+                    (false, false) => self.host.glob(&pattern)?,
                 };
                 if !hits.is_empty() {
                     self.charge(hits.iter().map(String::len).sum())?;
@@ -2783,6 +2791,7 @@ impl Run<'_> {
                         "extglob" => &mut s.extglob,
                         "nullglob" => &mut s.nullglob,
                         "failglob" => &mut s.failglob,
+                        "dotglob" => &mut s.dotglob,
                         _ => return Err(UNSUPPORTED),
                     };
                     match mode {
