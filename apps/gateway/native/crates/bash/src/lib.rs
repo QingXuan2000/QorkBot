@@ -923,10 +923,10 @@ impl Run<'_> {
             if r.fd().is_some() {
                 return Err(UNSUPPORTED);
             }
-            let RedirTarget::Word(w) = r.target() else {
-                return Err(UNSUPPORTED);
-            };
             if matches!(r.op(), RedirOp::Out | RedirOp::Append) {
+                let RedirTarget::Word(w) = r.target() else {
+                    return Err(UNSUPPORTED);
+                };
                 let path = self.scalar(s, w)?;
                 if glob::has_meta(path.as_bytes(), false) {
                     return Err(UNSUPPORTED);
@@ -934,8 +934,8 @@ impl Run<'_> {
                 let path = self.workspace_path(s, &path)?;
                 redirect = Some(self.host.redirect(&path, r.op() == RedirOp::Append)?);
             } else {
-                data = match r.op() {
-                    RedirOp::In => {
+                data = match (r.op(), r.target()) {
+                    (RedirOp::In, RedirTarget::Word(w)) => {
                         let path = self.scalar(s, w)?;
                         if glob::has_meta(path.as_bytes(), false) {
                             return Err(UNSUPPORTED);
@@ -943,7 +943,20 @@ impl Run<'_> {
                         let path = self.workspace_path(s, &path)?;
                         self.host.read(&path)?
                     }
-                    RedirOp::HereString => self.scalar(s, w)? + "\n",
+                    (RedirOp::HereString, RedirTarget::Word(w)) => self.scalar(s, w)? + "\n",
+                    (RedirOp::HereDoc { .. }, RedirTarget::HereDoc(document)) => {
+                        if document.quoted() {
+                            text(document.text())?.to_owned()
+                        } else {
+                            let (tree, root) = parse_text(
+                                document.text(),
+                                Features::NONE,
+                                TextMode::HereDoc,
+                            )
+                            .map_err(|_| "bash_parse_error")?;
+                            self.scalar(s, Word::at(&tree, root))?
+                        }
+                    }
                     _ => return Err("bash_write_redirect_denied"),
                 };
                 self.charge(data.len())?;

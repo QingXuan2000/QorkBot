@@ -76,6 +76,53 @@ fn source_runs_in_current_shell_and_keeps_functions() {
 }
 
 #[test]
+fn here_documents_expand_into_invocation_stdin() {
+    let host = NoIo;
+    assert_eq!(
+        execute(
+            "value=world; read line <<EOF\nhello $value $(printf there)\nEOF\necho \"$line\"",
+            &host,
+        )
+        .unwrap(),
+        ("hello world there\n".into(), 0),
+    );
+    assert_eq!(
+        execute(
+            "value=world; read -r line <<'EOF'\n$value \\\"quoted\\\"\nEOF\necho \"$line\"",
+            &host,
+        )
+        .unwrap(),
+        ("$value \\\"quoted\\\"\n".into(), 0),
+    );
+    assert_eq!(
+        execute("read line <<-EOF\n\tstripped\n\tEOF\necho \"$line\"", &host).unwrap(),
+        ("stripped\n".into(), 0),
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn compare_gnu_here_document_expansion_and_tab_stripping() {
+    use std::process::Command;
+
+    for script in [
+        "value=world; read line <<EOF\nhello $value $(printf there)\nEOF\necho \"$line\"",
+        "read -r literal <<'EOF'\n$value \\\"quoted\\\"\nEOF\necho \"$literal\"",
+        "read line <<-EOF\n\tstripped\n\tEOF\necho \"$line\"",
+    ] {
+        let oracle = Command::new("bash").arg("-c").arg(script).output().unwrap();
+        assert!(oracle.stderr.is_empty(), "{}", String::from_utf8_lossy(&oracle.stderr));
+        assert_eq!(
+            execute(script, &NoIo),
+            Ok((
+                String::from_utf8(oracle.stdout).unwrap(),
+                oracle.status.code().unwrap() as u8,
+            )),
+        );
+    }
+}
+
+#[test]
 fn bash_source_tracks_source_and_function_frames() {
     use std::{fs, time::{SystemTime, UNIX_EPOCH}};
 

@@ -263,6 +263,19 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(workerPool!.activeCount).toBe(0);
   }, 30000);
 
+  integration('expands here-documents through the Native Sandbox Bash host', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      "value=world; read line <<EOF\nhello $value $(printf there)\nEOF\necho \"$line\"; read -r literal <<'EOF'\n$value\nEOF\necho \"$literal\"",
+      'process');
+    const result = await executor.execute({ toolCallId });
+    expect(result).toMatchObject({
+      stdout: 'hello world there\n$value\n',
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
   integration('aborts Native Bash expansion when failglob finds no workspace match', async () => {
     const { executor, toolCallId } = await bashFixture(
       'shopt -s failglob; echo __qorkbot_missing_glob_7f64d9*; echo unreachable',
