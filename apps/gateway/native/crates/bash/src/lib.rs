@@ -1637,14 +1637,14 @@ impl Run<'_> {
                 }
             }
             "source" | "." => {
-                let path = match a.as_slice() {
-                    [path] if !path.starts_with('-') => *path,
-                    [] => {
+                let operands = if a.first() == Some(&"--") { &a[1..] } else { a.as_slice() };
+                let (path, source_args) = match operands.split_first() {
+                    Some((path, rest)) => (*path, rest),
+                    None => {
                         self.host.diagnostic(&format!("{name}: filename argument required\n"))?;
                         s.status = 2;
                         return Ok(());
                     }
-                    _ => return Err(UNSUPPORTED),
                 };
                 if s.source_depth >= 24 {
                     return Err(RESOURCE);
@@ -1681,6 +1681,14 @@ impl Run<'_> {
                     }
                 };
                 let previous_returning = std::mem::replace(&mut s.returning, false);
+                let previous_args = if source_args.is_empty() {
+                    None
+                } else {
+                    Some(std::mem::replace(
+                        &mut s.args,
+                        source_args.iter().map(|arg| (*arg).to_owned()).collect(),
+                    ))
+                };
                 s.source_depth += 1;
                 let result = (|| {
                     for unit in &program.commands {
@@ -1691,6 +1699,9 @@ impl Run<'_> {
                 })();
                 s.source_depth -= 1;
                 s.returning = previous_returning;
+                if let Some(previous_args) = previous_args {
+                    s.args = previous_args;
+                }
                 result?;
                 s.status
             }

@@ -164,6 +164,15 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     });
   }, 30000);
 
+  integration('sources workspace scripts in the Native Bash shell and restores caller arguments', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      'set -- caller; source -- init.sh argument; status=$?; helper next; echo after:$status:$1', 'process');
+    writeFileSync(join(workspace!, 'init.sh'), 'echo sourced:$1; helper() { echo helper:$VALUE:$1; }; VALUE=loaded; return 7; echo unreachable\n');
+    const result = await executor.execute({ toolCallId });
+    expect(result).toMatchObject({ stdout: 'sourced:argument\nhelper:loaded:next\nafter:7:caller\n', stderr: '', exitCode: 0 });
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
   integration('unsets functions separately from variables in the Native Bash engine', async () => {
     const { executor, toolCallId } = await bashFixture(
       'f(){ echo function; }; f=shadow; unset -v f; f; echo variable:${f-unset}; unset -f f; f; echo status:$?', 'process');

@@ -58,6 +58,16 @@ fn source_runs_in_current_shell_and_keeps_functions() {
     let host = SourceFile("VALUE=loaded\nhelper() { echo $VALUE:$1; }\n");
     assert_eq!(execute("source init.sh; helper arg", &host).unwrap(), ("loaded:arg\n".into(), 0));
     assert_eq!(execute(". init.sh; echo $VALUE", &host).unwrap(), ("loaded\n".into(), 0));
+
+    let returning = SourceFile("echo source:$1; return 7; echo unreachable\n");
+    assert_eq!(
+        execute(
+            "set -- caller; source -- init.sh sourced; status=$?; echo $status:$1",
+            &returning,
+        )
+        .unwrap(),
+        ("source:sourced\n7:caller\n".into(), 0),
+    );
 }
 
 struct WorkingDirectory(String);
