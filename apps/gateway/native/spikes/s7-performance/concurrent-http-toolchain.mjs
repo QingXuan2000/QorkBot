@@ -312,6 +312,7 @@ function makeAdapter() {
   });
 }
 async function sample(base, keys, lane, tool, wave) {
+  activeTool = tool;
   const botId = 's7-http-bot-' + lane;
   const previousDrainGeneration = queueDrainGenerations.get(botId) ?? 0;
   const started = process.hrtime.bigint();
