@@ -1936,49 +1936,97 @@ impl Run<'_> {
                 u8::from(!yes)
             }
             "unset" => {
-                for target in a {
-                    if let Some((name, subscript)) = target.split_once('[') {
-                        let Some(subscript) = subscript.strip_suffix(']') else {
-                            return Err(UNSUPPORTED);
-                        };
-                        let bytes = name.as_bytes();
-                        let valid = !bytes.is_empty()
-                            && (bytes[0] == b'_' || bytes[0].is_ascii_alphabetic())
-                            && bytes[1..]
-                                .iter()
-                                .all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric());
-                        if !valid {
-                            return Err(UNSUPPORTED);
+                let mut unset_functions = false;
+                let mut unset_variables = false;
+                let mut index = 0;
+                let mut scan_options = true;
+                while let Some(argument) = a.get(index) {
+                    if scan_options && *argument == "--" {
+                        scan_options = false;
+                        index += 1;
+                        continue;
+                    }
+                    if scan_options && argument.starts_with('-') && argument.len() > 1 {
+                        for option in argument[1..].chars() {
+                            match option {
+                                'f' => unset_functions = true,
+                                'v' => unset_variables = true,
+                                _ => return Err(UNSUPPORTED),
+                            }
                         }
-                        if subscript == "@" || subscript == "*" {
-                            if s.vars.contains_key(name) {
+                        index += 1;
+                        continue;
+                    }
+                    break;
+                }
+                if unset_functions && unset_variables {
+                    1
+                } else {
+                    for target in &a[index..] {
+                        if unset_functions {
+                            let bytes = target.as_bytes();
+                            if bytes.is_empty() || !(bytes[0] == b'_' || bytes[0].is_ascii_alphabetic())
+                                || !bytes[1..].iter().all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric()) {
                                 return Err(UNSUPPORTED);
                             }
-                            if let Some(array) = s.arrays.get_mut(name) {
-                                array.clear();
-                            }
+                            s.funcs.remove(*target);
                             continue;
                         }
-                        let index = subscript.parse::<usize>().map_err(|_| UNSUPPORTED)?;
-                        if index >= MAX_ARRAY_ELEMENTS {
-                            return Err(RESOURCE);
-                        }
-                        if let Some(array) = s.arrays.get_mut(name) {
-                            if let Some(value) = array.get_mut(index) {
-                                *value = None;
+                        if let Some((name, subscript)) = target.split_once('[') {
+                            let Some(subscript) = subscript.strip_suffix(']') else {
+                                return Err(UNSUPPORTED);
+                            };
+                            let bytes = name.as_bytes();
+                            let valid = !bytes.is_empty()
+                                && (bytes[0] == b'_' || bytes[0].is_ascii_alphabetic())
+                                && bytes[1..]
+                                    .iter()
+                                    .all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric());
+                            if !valid {
+                                return Err(UNSUPPORTED);
                             }
-                        } else if index == 0 && s.vars.remove(name).is_some() {
-                            // Bash treats scalar[0] as the scalar itself.
-                        } else if s.vars.contains_key(name) {
-                            return Err(UNSUPPORTED);
+                            if subscript == "@" || subscript == "*" {
+                                if s.vars.contains_key(name) {
+                                    return Err(UNSUPPORTED);
+                                }
+                                if let Some(array) = s.arrays.get_mut(name) {
+                                    array.clear();
+                                }
+                                continue;
+                            }
+                            let index = subscript.parse::<usize>().map_err(|_| UNSUPPORTED)?;
+                            if index >= MAX_ARRAY_ELEMENTS {
+                                return Err(RESOURCE);
+                            }
+                            if let Some(array) = s.arrays.get_mut(name) {
+                                if let Some(value) = array.get_mut(index) {
+                                    *value = None;
+                                }
+                            } else if index == 0 && s.vars.remove(name).is_some() {
+                                // Bash treats scalar[0] as the scalar itself.
+                            } else if s.vars.contains_key(name) {
+                                return Err(UNSUPPORTED);
+                            }
+                        } else {
+                            let bytes = target.as_bytes();
+                            if bytes.is_empty()
+                                || !(bytes[0] == b'_' || bytes[0].is_ascii_alphabetic())
+                                || !bytes[1..]
+                                    .iter()
+                                    .all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric())
+                            {
+                                return Err(UNSUPPORTED);
+                            }
+                            let removed_variable = s.vars.remove(*target).is_some()
+                                || s.arrays.remove(*target).is_some();
+                            s.exported.remove(*target);
+                            if !unset_variables && !removed_variable {
+                                s.funcs.remove(*target);
+                            }
                         }
-                    } else {
-                        s.vars.remove(target);
-                        s.arrays.remove(target);
-                        s.exported.remove(target);
                     }
+                    0
                 }
-                0
             }
             "shift" => {
                 // OMP's vars::shift uses the same positional-parameter drain and bounds rule.

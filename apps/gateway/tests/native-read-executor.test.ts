@@ -164,6 +164,14 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     });
   }, 30000);
 
+  integration('unsets functions separately from variables in the Native Bash engine', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      'f(){ echo function; }; f=shadow; unset -v f; f; echo variable:${f-unset}; unset -f f; f; echo status:$?', 'process');
+    const result = await executor.execute({ toolCallId });
+    if (result.toolName !== 'bash') throw new Error('Expected Bash execution result');
+    expect(result).toMatchObject({ stdout: 'function\nvariable:unset\nstatus:127\n', exitCode: 0 });
+  }, 30000);
+
   integration('limits overlay output without returning partial results', async () => {
     const {executor,toolCallId} = await bashFixture('yes long', 'process');
     await expect(executor.execute({toolCallId})).rejects.toThrow('bash_output_limit');

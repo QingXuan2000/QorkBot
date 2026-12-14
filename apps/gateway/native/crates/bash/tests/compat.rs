@@ -50,6 +50,19 @@ impl Host for WorkingDirectory {
     }
 }
 
+struct MissingCommands;
+impl Host for MissingCommands {
+    fn read(&self, _: &str) -> Result<String, &'static str> {
+        Err("read_denied")
+    }
+    fn glob(&self, _: &str) -> Result<Vec<String>, &'static str> {
+        Err("glob_denied")
+    }
+    fn external(&self, _: &[String], _: &str) -> Result<(String, u8), &'static str> {
+        Ok((String::new(), 127))
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn compare_gnu_bash() {
@@ -256,6 +269,32 @@ fn compare_gnu_pwd() {
             .output()
             .unwrap();
         assert!(oracle.stderr.is_empty(), "{script}");
+        assert_eq!(
+            execute(script, &host),
+            Ok((String::from_utf8(oracle.stdout).unwrap(), oracle.status.code().unwrap() as u8)),
+            "{script}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn compare_gnu_unset_function_options() {
+    let host = MissingCommands;
+    for script in [
+        "f(){ echo function; }; f=variable; unset -v f; f; echo variable:${f-unset}",
+        "f(){ echo function; }; f=variable; unset -f f; echo variable:$f; if f; then echo present; else echo removed; fi",
+        "f(){ echo function; }; unset f; if f; then echo present; else echo removed; fi",
+        "f(){ :; }; x=value; unset -fv f x; echo status:$?; echo $x; if f; then echo present; else echo removed; fi",
+        "x=one; unset -- x; echo ${x-unset}",
+    ] {
+        let oracle = std::process::Command::new("/bin/bash")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("LANG", "C.UTF-8")
+            .args(["--noprofile", "--norc", "-c", script])
+            .output()
+            .unwrap();
         assert_eq!(
             execute(script, &host),
             Ok((String::from_utf8(oracle.stdout).unwrap(), oracle.status.code().unwrap() as u8)),
