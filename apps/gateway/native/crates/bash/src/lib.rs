@@ -514,6 +514,7 @@ impl Run<'_> {
                 match op {
                     b"-n" => Ok(!value.is_empty()),
                     b"-z" => Ok(value.is_empty()),
+                    b"-v" => Self::variable_is_set(state, &value),
                     b"-e" => self.host.file_test(&value, FileTest::Exists),
                     b"-f" => self.host.file_test(&value, FileTest::RegularFile),
                     b"-d" => self.host.file_test(&value, FileTest::Directory),
@@ -549,6 +550,38 @@ impl Run<'_> {
             }
         }
     }
+
+    fn is_valid_variable_name(name: &str) -> bool {
+        let bytes = name.as_bytes();
+        !bytes.is_empty()
+            && (bytes[0] == b'_' || bytes[0].is_ascii_alphabetic())
+            && bytes[1..].iter().all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric())
+    }
+
+    fn variable_is_set(state: &mut State<'_>, target: &str) -> Result<bool> {
+        if let Some(open) = target.find('[') {
+            if !target.ends_with(']') || target[open + 1..target.len() - 1].contains('[') {
+                return Err(UNSUPPORTED);
+            }
+            let name = &target[..open];
+            let subscript = &target[open + 1..target.len() - 1];
+            if !Self::is_valid_variable_name(name) || subscript.is_empty() {
+                return Err(UNSUPPORTED);
+            }
+            let Some(array) = state.arrays.get(name) else { return Ok(false) };
+            if matches!(subscript, "@" | "*") {
+                return Ok(array.iter().any(Option::is_some));
+            }
+            let index = arithmetic::evaluate(subscript, &mut state.vars)?;
+            let Ok(index) = usize::try_from(index) else { return Ok(false) };
+            return Ok(array.get(index).is_some_and(Option::is_some));
+        }
+        if !Self::is_valid_variable_name(target) {
+            return Err(UNSUPPORTED);
+        }
+        Ok(state.vars.contains_key(target))
+    }
+
     fn list<'a>(
         &mut self,
         s: &mut State<'a>,

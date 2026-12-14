@@ -78,6 +78,10 @@ Installed the Ubuntu quota-tools package in the WSL test environment. On a dispo
 
 The self-authored evaluator now supports OMP-informed printf -v assignments to scalar names, numeric indexed-array elements and an existing array's element zero while preserving other elements. GNU Bash differential cases passed, and a real Gateway-to-Native Sandbox E2E compared the formatted scalar and array results against /bin/bash. Offline Native Rust workspace tests passed 100 tests. This does not close the remaining Bash compatibility or performance work.
 
+### Bash conditional variable-existence test — 2026-12-14
+
+The evaluator now implements `[[ -v name ]]` for scalar variables and indexed arrays, including empty-but-set scalars, arithmetic array indexes, holes in sparse arrays, and the `[@]`/`[*]` non-empty checks. It matches GNU Bash behavior that an array name itself is not set for `-v`. GNU Bash differential tests passed; the real Gateway → Worker → Supervisor → Native Engine Sandbox test also passed after rebuilding the release engine. Numeric arithmetic indices use the evaluator's bounded arithmetic engine. Other special/indirect parameter forms remain unsupported.
+
 ## Still required
 
 - Every Gateway restart crash point and Manual Review re-entry remain open. Targeted real-entry tests now cover the five owned statuses (`running`, `awaiting_approval`, `cancelling`, `recovering`, `manual_review`); remaining Launch Coordination, revocation-race, and resource-closure failure cases are listed below.

@@ -65,6 +65,8 @@ fn compare_gnu_bash() {
         "shopt -s extglob\nx=foobar; echo ${x#@(foo|bar)}",
         "shopt -s extglob\nshopt -q extglob && echo enabled\nshopt -u extglob\nshopt -q extglob || echo disabled",
         "[[ -n value && 2 -lt 3 ]] && echo condition",
+        r#"empty=; [[ -v empty ]] && echo scalar-set; [[ -v missing ]] || echo scalar-unset"#,
+        r#"items=([2]=value); index=2; [[ -v items[index] ]] && echo element-set; [[ -v items[1] ]] || echo element-hole; [[ -v items[@] ]] && echo array-values; [[ -v items ]] || echo array-name-unset"#,
         "[[ abc == a* ]] && echo pattern",
         "[[ alpha == [[:alpha:]]* ]] && echo posix-class",
         "[[ 中 == ? ]] && echo utf8-character",
