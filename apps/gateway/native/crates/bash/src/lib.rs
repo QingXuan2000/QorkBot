@@ -2976,44 +2976,47 @@ impl Run<'_> {
                 let mut exact = false;
                 let mut names_index = 0;
                 while let Some(option) = a.get(names_index) {
-                    match *option {
-                        "-r" => raw = true,
-                        // The Bash Tool supplies finite, non-TTY stdin. OMP read
-                        // applies these terminal features only to a TTY.
-                        "-s" | "-e" | "-E" => {}
-                        "-i" => {
-                            names_index += 1;
-                            let _initial_text = a.get(names_index).ok_or(UNSUPPORTED)?;
-                        }
-                        "-d" | "-n" | "-N" => {
-                            let flag = *option;
-                            names_index += 1;
-                            let value = *a.get(names_index).ok_or(UNSUPPORTED)?;
-                            if flag == "-d" {
-                                delimiter = Some(value.chars().next().unwrap_or('\0'));
+                    if *option == "--" {
+                        names_index += 1;
+                        break;
+                    }
+                    if *option == "-" || !option.starts_with('-') { break; }
+                    let bytes = option.as_bytes();
+                    if bytes.len() < 2 { break; }
+                    names_index += 1;
+                    let mut option_index = 1;
+                    while option_index < bytes.len() {
+                        let flag = bytes[option_index];
+                        if matches!(flag, b'a' | b'd' | b'i' | b'n' | b'N' | b'p') {
+                            let value = if option_index + 1 < bytes.len() {
+                                std::str::from_utf8(&bytes[option_index + 1..]).map_err(|_| UNSUPPORTED)?
                             } else {
-                                let count = value.parse::<usize>().map_err(|_| UNSUPPORTED)?;
-                                if count > LIMIT { return Err(RESOURCE); }
-                                char_limit = Some(count);
-                                exact |= flag == "-N";
+                                let value = a.get(names_index).ok_or(UNSUPPORTED)?;
+                                names_index += 1;
+                                *value
+                            };
+                            match flag {
+                                b'a' => array_name = Some(value),
+                                b'd' => delimiter = Some(value.chars().next().unwrap_or('\0')),
+                                b'i' | b'p' => { let _ = value; }
+                                b'n' | b'N' => {
+                                    let count = value.parse::<usize>().map_err(|_| UNSUPPORTED)?;
+                                    if count > LIMIT { return Err(RESOURCE); }
+                                    char_limit = Some(count);
+                                    exact |= flag == b'N';
+                                }
+                                _ => unreachable!(),
                             }
-                        }
-                        "-a" => {
-                            names_index += 1;
-                            array_name = Some(*a.get(names_index).ok_or(UNSUPPORTED)?);
-                        }
-                        "-p" => {
-                            names_index += 1;
-                            let _ = a.get(names_index).ok_or(UNSUPPORTED)?;
-                        }
-                        "--" => {
-                            names_index += 1;
                             break;
                         }
-                        option if option.starts_with('-') => return Err(UNSUPPORTED),
-                        _ => break,
+                        match flag {
+                            b'r' => raw = true,
+                            // OMP only applies these flags to interactive TTY input.
+                            b's' | b'e' | b'E' => {}
+                            _ => return Err(UNSUPPORTED),
+                        }
+                        option_index += 1;
                     }
-                    names_index += 1;
                 }
                 let names = &a[names_index..];
                 if array_name.is_some() && !names.is_empty() {

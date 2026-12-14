@@ -280,11 +280,11 @@ describe('Native read execution through Registry and Receipt adoption', () => {
 
   integration('matches OMP non-TTY read behavior for silent and readline options', async () => {
     const { executor, toolCallId } = await bashFixture(
-      `read -s silent <<< 'silent input'; read -e line <<< 'edit input'; read -E line2 <<< 'edit E input'; read -i initial line3 <<< 'actual input'; printf '<%s>|<%s>|<%s>|<%s>\n' "$silent" "$line" "$line2" "$line3"`,
+      `read -rse raw <<< 'a\\ b'; read -Ei seed edited <<< 'line'; read -iattached inline <<< 'attached text'; printf '<%s>|<%s>|<%s>\n' "$raw" "$edited" "$inline"`,
       'process');
     const result = await executor.execute({ toolCallId });
     expect(result).toMatchObject({
-      stdout: '<silent input>|<edit input>|<edit E input>|<actual input>\n',
+      stdout: '<a\\ b>|<line>|<attached text>\n',
       stderr: '',
       exitCode: 0,
     });
