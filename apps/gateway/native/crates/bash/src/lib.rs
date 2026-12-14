@@ -1207,6 +1207,7 @@ impl Run<'_> {
                         if x.index().is_some() { array_reference_is_set.then(|| array_values.join(" ")) }
                         else { s.vars.get(text(n)?).cloned().or_else(|| array_values.first().cloned()) }
                     }
+                    ParamName::Positional(0) if x.index().is_none() => Some("bash".to_owned()),
                     ParamName::Positional(i) if i > 0 && x.index().is_none() => s.args.get(i as usize - 1).cloned(),
                     ParamName::Special(Special::At | Special::Star) => Some(s.args.join(" ")),
                     ParamName::Special(Special::Status) => Some(s.status.to_string()),

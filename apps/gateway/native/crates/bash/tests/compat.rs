@@ -387,6 +387,26 @@ fn compare_gnu_bash() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn compare_gnu_zero_parameter_uses_gateway_bash_name() {
+    let script = "echo zero:$0:${#0}";
+    let oracle = std::process::Command::new("/bin/bash")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args(["--noprofile", "--norc", "-c", script, "bash"])
+        .output()
+        .unwrap();
+    assert!(oracle.stderr.is_empty());
+    assert_eq!(
+        execute(script, &NoIo),
+        Ok((
+            String::from_utf8(oracle.stdout).unwrap(),
+            oracle.status.code().unwrap() as u8
+        ))
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn compare_gnu_pwd() {
     let cwd = std::env::current_dir().unwrap();
     let pwd = cwd.to_str().unwrap();

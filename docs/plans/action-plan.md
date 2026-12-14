@@ -7685,3 +7685,5 @@ GW-09 参数大小写增量：`${array[index]^^pattern}` 等转换现复用当�
 GW-09 Shell builtin 增量：参考 OMP 19.4.9 `builtins/vars.rs::let_`，接入 invocation-local 算术 evaluator，实现 `let [--] expression...`、逐表达式变量写回和“最后表达式为零则状态为 1”的 Bash 状态规则。GNU Bash 差分、Gateway→Worker→Supervisor→Native Sandbox E2E、Native release 构建/Engine smoke 与 `pnpm check` 均通过；复杂算术语法仍受自研 evaluator 子集约束，GW-09 与发布验收继续进行。
 
 GW-09 条件测试增量：按 OMP 19.4.9 `builtins/test.rs` 将 `test -v name` / `[ -v name ]` 接入自研 Shell State，检查已设置标量、数组索引元素和位置参数；索引表达式使用现有有界算术 evaluator。GNU Bash 差分、真实 Native Sandbox E2E、Native release/Engine smoke 与 `pnpm check` 均通过；整体 Shell 兼容与发布验收继续进行。
+
+GW-09 参数语义增量：$0 与 ${#0} 现映射到固定调用名 bash，与 bash -c SCRIPT bash 的命令名行为一致，避免 Gateway 的内联 Bash 请求表现为未支持参数。GNU Bash 差分、真实 Native Sandbox E2E、Native release/Engine smoke 与 `pnpm check` 均通过；完整 Bash 参数语义仍在推进。
