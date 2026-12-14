@@ -6,13 +6,27 @@
 mod class;
 mod strmatch;
 
-pub(crate) fn matches(
+#[cfg(test)]
+fn matches(
     pattern: &[u32],
     value: &[u32],
     extglob: bool,
     work_limit: usize,
 ) -> Option<bool> {
-    let flags = if extglob { strmatch::EXTMATCH } else { 0 };
+    matches_with_options(pattern, value, extglob, false, work_limit)
+}
+
+pub(crate) fn matches_with_options(
+    pattern: &[u32],
+    value: &[u32],
+    extglob: bool,
+    nocase: bool,
+    work_limit: usize,
+) -> Option<bool> {
+    let mut flags = if extglob { strmatch::EXTMATCH } else { 0 };
+    if nocase {
+        flags |= strmatch::CASEFOLD;
+    }
     strmatch::strmatch_bounded(pattern, value, flags, work_limit)
 }
 
@@ -49,7 +63,7 @@ pub(crate) fn matches_pathname_with_options(
 
 #[cfg(test)]
 mod tests {
-    use super::{matches, matches_pathname, matches_pathname_with_options};
+    use super::{matches, matches_pathname, matches_pathname_with_options, matches_with_options};
 
     fn units(text: &str) -> Vec<u32> {
         text.chars().map(u32::from).collect()
@@ -72,6 +86,13 @@ mod tests {
         let pattern = units("@(foo|bar)");
         assert_eq!(matches(&pattern, &units("bar"), false, 10_000), Some(false));
         assert_eq!(matches(&pattern, &units("bar"), true, 10_000), Some(true));
+    }
+
+    #[test]
+    fn nocasematch_folds_patterns_without_changing_default_matching() {
+        let pattern = units("@(Hello|world)");
+        assert_eq!(matches(&pattern, &units("hello"), true, 10_000), Some(false));
+        assert_eq!(matches_with_options(&pattern, &units("hello"), true, true, 10_000), Some(true));
     }
 
     #[test]

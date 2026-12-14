@@ -928,3 +928,36 @@ fn compare_gnu_leading_tilde_expansion() {
     );
     fs::remove_dir_all(workspace).unwrap();
 }
+
+struct NocasematchHost;
+impl Host for NocasematchHost {
+    fn read(&self, _: &str) -> Result<String, &'static str> { Err("read_denied") }
+    fn glob(&self, _: &str) -> Result<Vec<String>, &'static str> { Err("glob_denied") }
+    fn environment(&self) -> std::collections::BTreeMap<String, String> {
+        std::collections::BTreeMap::from([("PWD".into(), "/workspace/bot".into())])
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn compare_gnu_nocasematch() {
+    use std::{fs, process::Command, time::SystemTime};
+
+    let unique = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let workspace = std::env::temp_dir().join(format!("qorkbot-nocasematch-{unique}"));
+    fs::create_dir(&workspace).unwrap();
+    let script = "value=abcABC; shopt -s nocasematch; if [[ AbC == aBc ]]; then echo equal; fi; if [[ AbC =~ a.c ]]; then echo regex; fi; case aBc in ABC) echo case;; esac; echo replace:${value/ABC/X}; shopt -q nocasematch; echo enabled:$?; shopt -u nocasematch; if [[ AbC == aBc ]]; then echo wrong; else echo reset; fi";
+    let oracle = Command::new("/bin/bash")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args(["--noprofile", "--norc", "-c", script])
+        .current_dir(&workspace)
+        .output()
+        .unwrap();
+    assert!(oracle.stderr.is_empty(), "{}", String::from_utf8_lossy(&oracle.stderr));
+    assert_eq!(
+        execute(script, &NocasematchHost),
+        Ok((String::from_utf8(oracle.stdout).unwrap(), oracle.status.code().unwrap() as u8))
+    );
+    fs::remove_dir_all(workspace).unwrap();
+}

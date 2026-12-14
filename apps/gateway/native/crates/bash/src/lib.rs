@@ -13,7 +13,6 @@ mod omp_pattern;
 mod printf_float;
 use bash::syntax::*;
 use grep_matcher::{Captures, Matcher};
-use grep_regex::RegexMatcher;
 pub use glob::{has_extglob, pathname_matches, pathname_matches_with_options};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -161,6 +160,7 @@ struct State {
     pipefail: bool,
     nounset: bool,
     errexit: bool,
+    nocasematch: bool,
     getopts: getopts::Cursor,
     cwd: String,
 }
@@ -710,7 +710,10 @@ impl Run<'_> {
                     if pattern.len() > 8192 || pattern.len().saturating_mul(left.len().max(1)) > 2_000_000 {
                         return Err(RESOURCE);
                     }
-                    let matcher = RegexMatcher::new(&pattern).map_err(|_| UNSUPPORTED)?;
+                    let matcher = grep_regex::RegexMatcherBuilder::new()
+                        .case_insensitive(state.nocasematch)
+                        .build(&pattern)
+                        .map_err(|_| UNSUPPORTED)?;
                     let mut captures = matcher.new_captures().map_err(|_| RESOURCE)?;
                     if matcher.captures(left.as_bytes(), &mut captures).map_err(|_| RESOURCE)? {
                         let values = (0..captures.len())
@@ -729,7 +732,9 @@ impl Run<'_> {
                 }
                 if matches!(op, b"=" | b"==" | b"!=") {
                     let right = self.pattern_scalar(state, rhs)?;
-                    let matched = glob::pattern_matches(right.as_bytes(), left.as_bytes(), true).ok_or(RESOURCE)?;
+                    let matched = glob::pattern_matches_with_options(
+                        right.as_bytes(), left.as_bytes(), true, state.nocasematch,
+                    ).ok_or(RESOURCE)?;
                     return Ok(if op == b"!=" { !matched } else { matched });
                 }
                 let right = self.scalar(state, rhs)?;
@@ -941,7 +946,9 @@ impl Run<'_> {
                         if found { return Ok(true); }
                         let value = self.pattern_scalar(s, pattern)?;
                         self.charge(value.len())?;
-                        Ok(glob::pattern_matches(value.as_bytes(), subject.as_bytes(), s.extglob).ok_or(RESOURCE)?)
+                        Ok(glob::pattern_matches_with_options(
+                            value.as_bytes(), subject.as_bytes(), s.extglob, s.nocasematch,
+                        ).ok_or(RESOURCE)?)
                     })?;
                     if !matched { continue; }
                     matched_any = true;
@@ -1511,7 +1518,9 @@ impl Run<'_> {
                                         let slice = &subject[boundaries[start]..boundaries[end]];
                                         budget = budget.saturating_add(pattern.len().saturating_mul(slice.len()));
                                         if budget > 2_000_000 { return Err(RESOURCE); }
-                                        if glob::pattern_matches(pattern.as_bytes(), slice.as_bytes(), s.extglob).ok_or(RESOURCE)? {
+                                        if glob::pattern_matches_with_options(
+                                            pattern.as_bytes(), slice.as_bytes(), s.extglob, s.nocasematch,
+                                        ).ok_or(RESOURCE)? {
                                             found = Some(end);
                                             break;
                                         }
@@ -2833,6 +2842,7 @@ impl Run<'_> {
                         "failglob" => &mut s.failglob,
                         "dotglob" => &mut s.dotglob,
                         "nocaseglob" => &mut s.nocaseglob,
+                        "nocasematch" => &mut s.nocasematch,
                         "globstar" => &mut s.globstar,
                         _ => return Err(UNSUPPORTED),
                     };

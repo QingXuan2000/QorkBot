@@ -265,6 +265,19 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(workerPool!.activeCount).toBe(0);
   }, 30000);
 
+  integration('applies shopt nocasematch to shell patterns, regex and parameter replacement', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      'value=abcABC; shopt -s nocasematch; if [[ AbC == aBc ]]; then echo equal; fi; if [[ AbC =~ a.c ]]; then echo regex; fi; case aBc in ABC) echo case;; esac; echo replace:${value/ABC/X}; shopt -q nocasematch; echo enabled:$?; shopt -u nocasematch; if [[ AbC == aBc ]]; then echo wrong; else echo reset; fi',
+      'process');
+    const result = await executor.execute({ toolCallId });
+    expect(result).toMatchObject({
+      stdout: 'equal\nregex\ncase\nreplace:XABC\nenabled:0\nreset\n',
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
   integration('unsets functions separately from variables in the Native Bash engine', async () => {
     const { executor, toolCallId } = await bashFixture(
       'f(){ echo function; }; f=shadow; unset -v f; f; echo variable:${f-unset}; unset -f f; f; echo status:$?', 'process');
