@@ -363,6 +363,7 @@ fn compare_gnu_bash() {
         r#"value=abz; echo ${value^^[ab]}:${value,,[bz]}:${value~[a]}:${value~~[a-z]}"#,
         r#"caseform=heLLo; echo ${caseform^^[hL]}:${caseform,,[L]}"#,
         r#"items=(heLLo world); echo ${items[0]^^[hL]}:${items[1]^}"#,
+        r#"empty=; items=(first); set -- positional; test -v empty; scalar=$?; test -v 'items[0]'; array=$?; test -v 'items[1]'; hole=$?; test -v 0 && test -v 1; positional=$?; echo testv:$scalar:$array:$hole:$positional"#,
         r#"counter=1; let -- 'counter++' 'counter=counter+2'; let 'counter==4'; status=$?; echo let:$counter:$status; let 'counter==0'; echo false-status:$?"#,
     ] {
         let oracle = std::process::Command::new("/bin/bash")

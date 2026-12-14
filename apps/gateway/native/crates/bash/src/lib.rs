@@ -2395,6 +2395,21 @@ impl Run<'_> {
                     ["-f", path] => self.host.file_test(&self.workspace_path(s, path)?, FileTest::RegularFile)?,
                     ["-d", path] => self.host.file_test(&self.workspace_path(s, path)?, FileTest::Directory)?,
                     ["-s", path] => self.host.file_test(&self.workspace_path(s, path)?, FileTest::NonEmpty)?,
+                    ["-v", target] => {
+                        if let Ok(index) = target.parse::<usize>() {
+                            index <= s.args.len()
+                        } else if target.contains('[') {
+                            Self::variable_is_set(s, target)?
+                        } else if !Self::is_valid_variable_name(target) {
+                            return Err(UNSUPPORTED);
+                        } else if s.vars.contains_key(*target) {
+                            true
+                        } else {
+                            s.arrays.get(*target)
+                                .and_then(|array| array.first())
+                                .is_some_and(Option::is_some)
+                        }
+                    }
                     [l, "=" | "==", r] => l == r,
                     [l, "!=", r] => l != r,
                     [l, op, r] => {

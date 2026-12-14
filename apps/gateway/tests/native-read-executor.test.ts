@@ -166,10 +166,10 @@ describe('Native read execution through Registry and Receipt adoption', () => {
 
   integration('sources workspace scripts in the Native Bash shell and restores caller arguments', async () => {
     const { executor, toolCallId } = await bashFixture(
-      'set -- caller; source -- init.sh argument; status=$?; helper next; eval \'DYNAMIC=loaded; dynamic() { echo eval:$DYNAMIC:$1; }\'; dynamic value; reference=DYNAMIC; echo indirect:${!reference}; echo checked:${DYNAMIC:?required}; spaced=\'hello world\'; echo transforms:${DYNAMIC@U}:${DYNAMIC@L}:${DYNAMIC@u}:${spaced@Q}; caseform=heLLo; echo caseforms:${caseform^}:${caseform^^}:${caseform,}:${caseform,,}:${caseform~}:${caseform~~}:${caseform^^[hL]}:${caseform,,[L]}; items=(heLLo world); echo indexedcase:${items[0]^^[hL]}:${items[1]^}; let -- \'steps=1\' \'steps++\'; let \'steps==2\'; echo let:$steps:$?; echo after:$status:$1', 'process');
+      'set -- caller; source -- init.sh argument; status=$?; helper next; eval \'DYNAMIC=loaded; dynamic() { echo eval:$DYNAMIC:$1; }\'; dynamic value; reference=DYNAMIC; echo indirect:${!reference}; echo checked:${DYNAMIC:?required}; spaced=\'hello world\'; echo transforms:${DYNAMIC@U}:${DYNAMIC@L}:${DYNAMIC@u}:${spaced@Q}; caseform=heLLo; echo caseforms:${caseform^}:${caseform^^}:${caseform,}:${caseform,,}:${caseform~}:${caseform~~}:${caseform^^[hL]}:${caseform,,[L]}; items=(heLLo world); echo indexedcase:${items[0]^^[hL]}:${items[1]^}; let -- \'steps=1\' \'steps++\'; let \'steps==2\'; echo let:$steps:$?; empty=; arr=(first); test -v empty && test -v "arr[0]" && ! test -v "arr[1]"; echo testv:$?; echo after:$status:$1', 'process');
     writeFileSync(join(workspace!, 'init.sh'), 'echo sourced:$1; helper() { echo helper:$VALUE:$1; }; VALUE=loaded; return 7; echo unreachable\n');
     const result = await executor.execute({ toolCallId });
-    expect(result).toMatchObject({ stdout: 'sourced:argument\nhelper:loaded:next\neval:loaded:value\nindirect:loaded\nchecked:loaded\ntransforms:LOADED:loaded:Loaded:\'hello world\'\ncaseforms:HeLLo:HELLO:heLLo:hello:HeLLo:HEllO:HeLLo:hello\nindexedcase:HeLLo:World\nlet:2:0\nafter:7:caller\n', stderr: '', exitCode: 0 });
+    expect(result).toMatchObject({ stdout: 'sourced:argument\nhelper:loaded:next\neval:loaded:value\nindirect:loaded\nchecked:loaded\ntransforms:LOADED:loaded:Loaded:\'hello world\'\ncaseforms:HeLLo:HELLO:heLLo:hello:HeLLo:HEllO:HeLLo:hello\nindexedcase:HeLLo:World\nlet:2:0\ntestv:0\nafter:7:caller\n', stderr: '', exitCode: 0 });
     expect(workerPool!.activeCount).toBe(0);
   }, 30000);
 
