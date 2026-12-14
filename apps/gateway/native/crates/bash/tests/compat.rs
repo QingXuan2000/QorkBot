@@ -929,6 +929,31 @@ fn compare_gnu_leading_tilde_expansion() {
     fs::remove_dir_all(workspace).unwrap();
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn compare_gnu_assignment_tilde_expansion() {
+    use std::{fs, process::Command, time::SystemTime};
+
+    let unique = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let workspace = std::env::temp_dir().join(format!("qorkbot-assignment-tilde-{unique}"));
+    fs::create_dir(&workspace).unwrap();
+    let script = "FILE=~/file.txt; PATH=~/bin:~/sbin; printf 'file:<%s>\\n' \"$FILE\"; printf 'path:<%s>\\n' \"$PATH\"; USER=tester; MIXED=~\"$USER\"; printf 'mixed:<%s>\\n' \"$MIXED\"";
+    let oracle = Command::new("/bin/bash")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", "/workspace/bot")
+        .args(["--noprofile", "--norc", "-c", script])
+        .current_dir(&workspace)
+        .output()
+        .unwrap();
+    assert!(oracle.stderr.is_empty(), "{}", String::from_utf8_lossy(&oracle.stderr));
+    assert_eq!(
+        execute(script, &TildeHost),
+        Ok((String::from_utf8(oracle.stdout).unwrap(), oracle.status.code().unwrap() as u8))
+    );
+    fs::remove_dir_all(workspace).unwrap();
+}
+
 struct NocasematchHost;
 impl Host for NocasematchHost {
     fn read(&self, _: &str) -> Result<String, &'static str> { Err("read_denied") }

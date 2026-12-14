@@ -278,6 +278,19 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     expect(workerPool!.activeCount).toBe(0);
   }, 30000);
 
+  integration('expands simple assignment tilde prefixes through the Sandbox home', async () => {
+    const { executor, toolCallId } = await bashFixture(
+      "FILE=~/hello.txt; PATH=~/bin:~/sbin; printf 'file:<%s>\\n' \"$FILE\"; cat \"$FILE\"; printf 'path:<%s>\\n' \"$PATH\"; USER=tester; MIXED=~\"$USER\"; printf 'mixed:<%s>\\n' \"$MIXED\"",
+      'process');
+    const result = await executor.execute({ toolCallId });
+    expect(result).toMatchObject({
+      stdout: 'file:</workspace/bot/hello.txt>\nRegistry-backed isolated read\npath:</workspace/bot/bin:/workspace/bot/sbin>\nmixed:<~tester>\n',
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(workerPool!.activeCount).toBe(0);
+  }, 30000);
+
   integration('unsets functions separately from variables in the Native Bash engine', async () => {
     const { executor, toolCallId } = await bashFixture(
       'f(){ echo function; }; f=shadow; unset -v f; f; echo variable:${f-unset}; unset -f f; f; echo status:$?', 'process');

@@ -1091,6 +1091,53 @@ impl Run<'_> {
         Ok(v)
     }
 
+    fn assignment_scalar<'a>(&mut self, s: &mut State, w: Word<'a>) -> Result<String> {
+        let parts: Vec<_> = w.parts().iter().map(|part| part.get()).collect();
+        let mut value = String::new();
+        let mut tilde_candidate = true;
+        for (part_index, part) in parts.iter().enumerate() {
+            if let Part::Lit(raw) = part {
+                let literal = text(raw)?;
+                let bytes = literal.as_bytes();
+                let mut cursor = 0;
+                let mut index = 0;
+                while index < bytes.len() {
+                    if bytes[index] == b'~' && tilde_candidate {
+                        let end = bytes[index + 1..]
+                            .iter()
+                            .position(|byte| matches!(*byte, b'/' | b':'))
+                            .map(|offset| index + 1 + offset)
+                            .or_else(|| (part_index + 1 == parts.len()).then_some(bytes.len()));
+                        if let Some(end) = end {
+                            if end != index + 1 {
+                                return Err(UNSUPPORTED);
+                            }
+                            let home = s.vars.get("HOME").ok_or(UNSUPPORTED)?;
+                            if home.is_empty() {
+                                return Err(UNSUPPORTED);
+                            }
+                            self.workspace_path(s, home)?;
+                            push(&mut value, text(&bytes[cursor..index])?)?;
+                            push(&mut value, home)?;
+                            cursor = end;
+                            index = end;
+                            tilde_candidate = false;
+                            continue;
+                        }
+                    }
+                    tilde_candidate = bytes[index] == b':';
+                    index += 1;
+                }
+                push(&mut value, text(&bytes[cursor..])?)?;
+            } else {
+                push(&mut value, &self.part(s, *part)?)?;
+                tilde_candidate = false;
+            }
+        }
+        self.charge(value.len())?;
+        Ok(value)
+    }
+
     fn array_index<'a>(&mut self, s: &mut State, w: Word<'a>) -> Result<usize> {
         let expression = self.scalar(s, w)?;
         let index = arithmetic::evaluate_with_options(&expression, &mut s.vars, s.nounset)?;
@@ -1734,13 +1781,13 @@ impl Run<'_> {
                     return Err(UNSUPPORTED);
                 }
                 let AssignValue::Scalar(word) = a.value() else { return Err(UNSUPPORTED) };
-                prefix_assignments.insert(name, self.scalar(s, word)?);
+                prefix_assignments.insert(name, self.assignment_scalar(s, word)?);
                 continue;
             }
             let name = text(a.name())?.to_owned();
             match a.value() {
                 AssignValue::Scalar(w) => {
-                    let value = self.scalar(s, w)?;
+                    let value = self.assignment_scalar(s, w)?;
                     if let Some(index) = a.index() {
                         let index = self.array_index(s, index)?;
                         let array = s.arrays.entry(name.clone()).or_default();
