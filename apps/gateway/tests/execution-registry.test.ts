@@ -332,6 +332,8 @@ describe('durable Execution Anchor and Launch Authorization', () => {
     expect(store!.read((db) => db.prepare(`SELECT status,logical_result,current_execution_id,selected_execution_id
       FROM tool_calls WHERE id=?`).get(toolCallId)))
       .toEqual({ status: 'succeeded', logical_result: '{"files":["README.md"]}', current_execution_id: null, selected_execution_id: 'execution-adopt' });
+    expect(store!.read((db) => db.prepare(`SELECT result FROM execution_instances WHERE id='execution-adopt'`).get()?.result))
+      .toBeNull();
     expect(store!.read((db) => db.prepare(`SELECT adopted_at FROM execution_receipts WHERE execution_id='execution-adopt'`).get()?.adopted_at))
       .toBe(now + 14);
 
