@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { GatewayStore } from '../store/sqlite-store.js';
 import type { CanonicalModelAdapter, ProviderStateContinuation } from './service.js';
 import { ModelGatewayService } from './service.js';
+import { parseModelInvocationSnapshot } from './model-invocation-storage.js';
 
 import { ModelRequestSchema, type JsonValue, type ModelRequest as QmpRequest, type ModelUsage as QmpUsage } from './protocol/index.js';
 import { ContextBuilder, type ContextSnapshot } from './context-builder.js';
@@ -273,7 +274,7 @@ export class ModelInvocationService {
     }
     const stored = this.store.read((db) => db.prepare('SELECT request_snapshot FROM model_invocations WHERE id=? AND run_id=?').get(String(result.invocationId), runId)?.request_snapshot);
     if (typeof stored !== 'string') throw new Error('Prepared Model Invocation snapshot is missing after commit.');
-    const envelope = JSON.parse(stored) as Row;
+    const envelope = parseModelInvocationSnapshot(stored);
     const request = ModelRequestSchema.parse(envelope.request);
     return { invocationId: String(result.invocationId), request, botId: result.botId, contextVersion: Number(result.contextVersion),
       adapter: this.adapters!.resolve(route.protocol, route.credentialRef, route.baseUrl), tools };

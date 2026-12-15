@@ -1,5 +1,6 @@
 import { permittedToolNames } from './permitted-tools.js';
 import { createHash, randomUUID } from 'node:crypto';
+import { deflateSync, inflateSync } from 'node:zlib';
 import { z } from 'zod';
 import type { StorageWriteCommandProcessor } from '../store/storage-write-processor.js';
 import { JsonValueSchema, ModelRequestSchema, ModelUsageSchema } from './protocol/index.js';
@@ -9,6 +10,49 @@ import type { ProviderStateStore } from './provider-state-store.js';
 type Row = Record<string, unknown>;
 type HistoryMessageReference = { kind: 'message'; id: string; digest: string } | { kind: 'inline'; message: Row; digest: string };
 type StoredContextSnapshot = ContextSnapshot & { historyMessageRefs?: unknown };
+const REQUEST_SNAPSHOT_COMPRESSION_THRESHOLD_BYTES = 4_096;
+const MAX_REQUEST_SNAPSHOT_BYTES = 8 * 1024 * 1024;
+
+export function serializeModelInvocationSnapshot(value: unknown): string {
+  const serialized = JSON.stringify(value);
+  const bytes = Buffer.from(serialized, 'utf8');
+  if (bytes.byteLength <= REQUEST_SNAPSHOT_COMPRESSION_THRESHOLD_BYTES) return serialized;
+  const compressed = deflateSync(bytes);
+  const envelope = JSON.stringify({
+    kind: 'compressed_model_invocation_snapshot', version: 1, encoding: 'deflate-base64',
+    byteLength: bytes.byteLength, sha256: createHash('sha256').update(bytes).digest('hex'),
+    data: compressed.toString('base64'),
+  });
+  return Buffer.byteLength(envelope, 'utf8') < bytes.byteLength * 0.9 ? envelope : serialized;
+}
+
+export function parseModelInvocationSnapshot(serialized: string): Row {
+  const parsed = JSON.parse(serialized) as unknown;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+    || (parsed as Row).kind !== 'compressed_model_invocation_snapshot') {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Model Invocation snapshot is invalid.');
+    return parsed as Row;
+  }
+  const envelope = parsed as Row;
+  if (envelope.version !== 1 || envelope.encoding !== 'deflate-base64'
+    || !Number.isSafeInteger(envelope.byteLength) || Number(envelope.byteLength) < 0
+    || Number(envelope.byteLength) > MAX_REQUEST_SNAPSHOT_BYTES
+    || typeof envelope.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(envelope.sha256)
+    || typeof envelope.data !== 'string' || envelope.data.length > MAX_REQUEST_SNAPSHOT_BYTES * 2) {
+    throw new Error('Compressed Model Invocation snapshot metadata is invalid.');
+  }
+  const compressed = Buffer.from(envelope.data, 'base64');
+  if (compressed.toString('base64') !== envelope.data) throw new Error('Compressed Model Invocation snapshot encoding is invalid.');
+  let bytes: Buffer;
+  try { bytes = inflateSync(compressed, { maxOutputLength: MAX_REQUEST_SNAPSHOT_BYTES }); }
+  catch (error) { throw new Error('Compressed Model Invocation snapshot cannot be inflated.', { cause: error }); }
+  if (bytes.byteLength !== envelope.byteLength || createHash('sha256').update(bytes).digest('hex') !== envelope.sha256) {
+    throw new Error('Compressed Model Invocation snapshot digest does not match.');
+  }
+  const value = JSON.parse(bytes.toString('utf8')) as unknown;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Decompressed Model Invocation snapshot is invalid.');
+  return value as Row;
+}
 const failureSchema = z.strictObject({ category: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/), code: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/), upstreamStatus: z.number().int().min(100).max(599).optional(), retryAfterMs: z.number().int().nonnegative().optional() });
 const baseInvocationSchema = z.strictObject({ runId: z.string().min(1), invocationId: z.string().min(1), now: z.number().int().nonnegative() });
 const dispatchSchema = baseInvocationSchema.extend({ deadlineMs: z.number().int().positive() });
@@ -196,8 +240,9 @@ export function registerModelInvocationStorageCommands(processor: StorageWriteCo
     }
     const ordinal = Number(db.prepare('SELECT COALESCE(MAX(ordinal),0)+1 AS n FROM model_invocations WHERE run_id=?').get(input.runId)?.n);
     const requestDigest = sha256(request);
+    const requestSnapshot = serializeModelInvocationSnapshot({ protocolVersion: request.protocolVersion, route, request });
     db.prepare("INSERT INTO model_invocations(id,run_id,ordinal,provider,model,status,transport_status,usage_status,request_digest,request_snapshot,created_at) VALUES (?,?,?,?,?,'prepared','not_dispatched','not_reported',?,?,?)")
-      .run(invocationId,input.runId,ordinal,route.protocol,request.model,requestDigest,JSON.stringify({protocolVersion:request.protocolVersion,route,request}),input.now);
+      .run(invocationId,input.runId,ordinal,route.protocol,request.model,requestDigest,requestSnapshot,input.now);
     // The invocation snapshot already contains this exact first-attempt request and digest.
     // Keep an explicit reference so attempt audit rows remain resolvable without a second copy.
     db.prepare(`INSERT INTO model_attempts(id,invocation_id,attempt_number,channel_id,channel_revision,channel_model_id,upstream_model_id,status,transport_status,request_digest,request_snapshot,reserved_micros,created_at)

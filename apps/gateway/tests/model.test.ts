@@ -17,7 +17,7 @@ import { RecoveryGate } from '../src/modules/recovery/recovery-gate.js';
 import { BudgetReconciliationService } from '../src/modules/ops/budget-reconciliation.js';
 import { StorageWriteCommandProcessor } from '../src/modules/store/storage-write-processor.js';
 import { StorageWriteCommandQueue } from '../src/modules/store/storage-write-command-queue.js';
-import { registerModelInvocationStorageCommands } from '../src/modules/model/model-invocation-storage.js';
+import { parseModelInvocationSnapshot, registerModelInvocationStorageCommands, serializeModelInvocationSnapshot } from '../src/modules/model/model-invocation-storage.js';
 
 let dataDir: string;
 let store: GatewayStore;
@@ -61,6 +61,17 @@ describe('A4 model invocation persistence', () => {
     adapters.register(adapter, 'mock');
     return new ModelInvocationService(store, adapter, undefined, tools, Date.now, reservationMicros, timeoutMs, new ModelRoutingCatalog(store), adapters, pricing, undefined, modelWrites);
   };
+  it('compresses large invocation snapshots losslessly and rejects corrupted data while reading legacy JSON', () => {
+    const snapshot = { protocolVersion: '1', request: { messages: [{ role: 'user', content: 'history-snapshot-'.repeat(3_000) }] } };
+    const serialized = serializeModelInvocationSnapshot(snapshot);
+    expect(Buffer.byteLength(serialized)).toBeLessThan(Buffer.byteLength(JSON.stringify(snapshot)) / 2);
+    expect(JSON.parse(serialized)).toMatchObject({ kind: 'compressed_model_invocation_snapshot', version: 1, encoding: 'deflate-base64' });
+    expect(parseModelInvocationSnapshot(serialized)).toEqual(snapshot);
+    expect(parseModelInvocationSnapshot(JSON.stringify(snapshot))).toEqual(snapshot);
+    const damaged = JSON.parse(serialized) as Record<string, unknown>;
+    damaged.sha256 = '0'.repeat(64);
+    expect(() => parseModelInvocationSnapshot(JSON.stringify(damaged))).toThrow(/digest does not match/i);
+  });
   it('hides mutation tools when the Bot workspace quota is unavailable', async () => {
     store.transaction((db) => {
       db.prepare("UPDATE channel_models SET capabilities=? WHERE channel_id='fixture'")
@@ -156,7 +167,7 @@ describe('A4 model invocation persistence', () => {
     const result = await service.invoke(runId);
     expect(result).toMatchObject({ runId, text: 'partial answer', usageStatus: 'known' });
     expect(store.read((db) => db.prepare("SELECT COUNT(*) AS count FROM storage_commit_ledger WHERE operation='model.invocation.stage_response_chunk'").get()?.count)).toBe(0);
-    const snapshot = JSON.parse(String(store.read((db) =>
+    const snapshot = parseModelInvocationSnapshot(String(store.read((db) =>
       db.prepare('SELECT request_snapshot FROM model_invocations WHERE id=?').get(result.invocationId)?.request_snapshot,
     ))) as { protocolVersion: string; route: unknown; request: { protocolVersion: string; requestId: string; invocationId: string; messages: Array<{ content: unknown[] }> } };
     const canonicalRequest = snapshot.request;
@@ -411,8 +422,8 @@ describe('A4 model invocation persistence', () => {
     expect(await service.invoke(runId)).toMatchObject({text:'turn 2'});
     expect(states[0]).toBeUndefined();
     const requests=store.read((db)=>db.prepare('SELECT request_snapshot FROM model_invocations WHERE run_id=? ORDER BY ordinal').all(runId)) as Array<{request_snapshot:string}>;
-    const firstRequest=JSON.parse(requests[0]!.request_snapshot) as {route:{channelId:string;channelRevision:number;protocol:string;upstreamModelId:string};request:{messages:unknown[]}};
-    const secondRequest=JSON.parse(requests[1]!.request_snapshot) as {route:{channelId:string;channelRevision:number;protocol:string;upstreamModelId:string};request:{messages:unknown[]}};
+    const firstRequest=parseModelInvocationSnapshot(requests[0]!.request_snapshot) as {route:{channelId:string;channelRevision:number;protocol:string;upstreamModelId:string};request:{messages:unknown[]}};
+    const secondRequest=parseModelInvocationSnapshot(requests[1]!.request_snapshot) as {route:{channelId:string;channelRevision:number;protocol:string;upstreamModelId:string};request:{messages:unknown[]}};
     expect(secondRequest.route).toMatchObject({...firstRequest.route,channelRevision:1});
     expect(secondRequest.request.messages.slice(0,firstRequest.request.messages.length)).toEqual(firstRequest.request.messages);
     expect(secondRequest.request.messages).toHaveLength(firstRequest.request.messages.length + 1);
