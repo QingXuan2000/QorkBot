@@ -1,0 +1,2887 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-15T09:51:20.944Z",
+  "host": {
+    "release": "6.18.58.1-microsoft-standard-WSL2",
+    "node": "v26.13.0",
+    "cpuCount": 12,
+    "memoryGiB": 7.719501495361328,
+    "filesystem": "ext4"
+  },
+  "method": {
+    "path": "Gateway HTTP -> Admission -> AgentLoop -> NativeReadExecutor -> Worker/Supervisor/Engine -> Receipt -> Settlement",
+    "concurrency": 4,
+    "warmupWaves": 3,
+    "measuredWaves": 25,
+    "workerPoolSize": 4,
+    "mockedProvider": true,
+    "phaseDiagnostics": true,
+    "completionObserver": "in-process AgentLoop Promise; direct Store state assertion",
+    "engineBinaryFilesystem": "ext4"
+  },
+  "metrics": {
+    "byTool": {
+      "read": {
+        "admissionLatencyMs": {
+          "count": 100,
+          "p50Ms": 20.053398,
+          "p95Ms": 32.235604,
+          "p99Ms": 38.40182,
+          "maxMs": 39.454338,
+          "meanMs": 19.45205857
+        },
+        "nativeExecutorMs": {
+          "count": 100,
+          "p50Ms": 250.40005,
+          "p95Ms": 294.05777,
+          "p99Ms": 305.775674,
+          "maxMs": 309.462351,
+          "meanMs": 236.98637582
+        },
+        "nativeLifecycleMs": {
+          "count": 100,
+          "p50Ms": 116,
+          "p95Ms": 160,
+          "p99Ms": 173,
+          "maxMs": 173,
+          "meanMs": 114.2
+        },
+        "httpEndToEndLatencyMs": {
+          "count": 100,
+          "p50Ms": 503.409713,
+          "p95Ms": 549.635893,
+          "p99Ms": 567.748511,
+          "maxMs": 571.556057,
+          "meanMs": 493.66647887000005
+        }
+      },
+      "glob": {
+        "admissionLatencyMs": {
+          "count": 100,
+          "p50Ms": 18.037925,
+          "p95Ms": 28.11746,
+          "p99Ms": 37.593973,
+          "maxMs": 38.130814,
+          "meanMs": 18.27389761999999
+        },
+        "nativeExecutorMs": {
+          "count": 100,
+          "p50Ms": 249.086237,
+          "p95Ms": 284.823692,
+          "p99Ms": 291.41221,
+          "maxMs": 292.635887,
+          "meanMs": 236.66869453000004
+        },
+        "nativeLifecycleMs": {
+          "count": 100,
+          "p50Ms": 119,
+          "p95Ms": 162,
+          "p99Ms": 170,
+          "maxMs": 175,
+          "meanMs": 118.17
+        },
+        "httpEndToEndLatencyMs": {
+          "count": 100,
+          "p50Ms": 533.389373,
+          "p95Ms": 561.663115,
+          "p99Ms": 569.589019,
+          "maxMs": 571.554221,
+          "meanMs": 516.78208867
+        }
+      },
+      "grep": {
+        "admissionLatencyMs": {
+          "count": 100,
+          "p50Ms": 17.125954,
+          "p95Ms": 26.156026,
+          "p99Ms": 34.402225,
+          "maxMs": 39.897965,
+          "meanMs": 17.49464695
+        },
+        "nativeExecutorMs": {
+          "count": 100,
+          "p50Ms": 232.287294,
+          "p95Ms": 272.673034,
+          "p99Ms": 281.739864,
+          "maxMs": 281.890113,
+          "meanMs": 224.2931654
+        },
+        "nativeLifecycleMs": {
+          "count": 100,
+          "p50Ms": 111,
+          "p95Ms": 154,
+          "p99Ms": 170,
+          "maxMs": 174,
+          "meanMs": 112.37
+        },
+        "httpEndToEndLatencyMs": {
+          "count": 100,
+          "p50Ms": 521.340679,
+          "p95Ms": 571.338415,
+          "p99Ms": 585.627154,
+          "maxMs": 589.413128,
+          "meanMs": 515.6579035500001
+        }
+      }
+    },
+    "queueExcludedNativeExecutorMs": {
+      "read": {
+        "count": 100,
+        "p50Ms": 182.16279600000001,
+        "p95Ms": 222.52567599999998,
+        "p99Ms": 229.183941,
+        "maxMs": 240.41428100000002,
+        "meanMs": 178.72582453000007
+      },
+      "glob": {
+        "count": 100,
+        "p50Ms": 186.591405,
+        "p95Ms": 215.649416,
+        "p99Ms": 219.36397900000003,
+        "maxMs": 238.155278,
+        "meanMs": 178.86189496999992
+      },
+      "grep": {
+        "count": 100,
+        "p50Ms": 176.483677,
+        "p95Ms": 208.32682900000003,
+        "p99Ms": 214.339989,
+        "maxMs": 227.597579,
+        "meanMs": 172.58096213000002
+      }
+    },
+    "criticalTransactionMs": {
+      "overall": {
+        "count": 6388,
+        "p50Ms": 5.588451,
+        "p95Ms": 10.623363,
+        "p99Ms": 15.487283,
+        "maxMs": 104.494802,
+        "meanMs": 5.973337024733892
+      },
+      "byOperation": {
+        "admin.local_administrator.ensure": {
+          "count": 1,
+          "p50Ms": 5.901857,
+          "p95Ms": 5.901857,
+          "p99Ms": 5.901857,
+          "maxMs": 5.901857,
+          "meanMs": 5.901857
+        },
+        "execution.close.with_evidence": {
+          "count": 336,
+          "p50Ms": 7.190743,
+          "p95Ms": 9.794241,
+          "p99Ms": 15.237304,
+          "maxMs": 18.070625,
+          "meanMs": 7.059568836309529
+        },
+        "execution.prepare.authorize": {
+          "count": 336,
+          "p50Ms": 5.761404,
+          "p95Ms": 9.545026,
+          "p99Ms": 13.611208,
+          "maxMs": 19.308856,
+          "meanMs": 6.483568788690477
+        },
+        "execution.prepare.register": {
+          "count": 336,
+          "p50Ms": 5.221118,
+          "p95Ms": 7.794326,
+          "p99Ms": 16.899003,
+          "maxMs": 19.470769,
+          "meanMs": 6.09000612202381
+        },
+        "execution.receipt.import_and_adopt": {
+          "count": 336,
+          "p50Ms": 8.733807,
+          "p95Ms": 13.274808,
+          "p99Ms": 17.585762,
+          "maxMs": 20.809509,
+          "meanMs": 9.09038027678572
+        },
+        "execution.receipt.spool_deleted": {
+          "count": 336,
+          "p50Ms": 5.342509,
+          "p95Ms": 7.547721,
+          "p99Ms": 13.386945,
+          "maxMs": 104.494802,
+          "meanMs": 5.368286377976192
+        },
+        "execution.start.commit": {
+          "count": 336,
+          "p50Ms": 5.666489,
+          "p95Ms": 7.680644,
+          "p99Ms": 15.652097,
+          "maxMs": 24.36928,
+          "meanMs": 6.052308794642857
+        },
+        "model.invocation.commit_response": {
+          "count": 672,
+          "p50Ms": 5.606854,
+          "p95Ms": 9.685728,
+          "p99Ms": 15.671781,
+          "maxMs": 25.669233,
+          "meanMs": 6.197209458333331
+        },
+        "model.invocation.dispatch": {
+          "count": 672,
+          "p50Ms": 3.750588,
+          "p95Ms": 7.613788,
+          "p99Ms": 11.496507,
+          "maxMs": 13.783163,
+          "meanMs": 4.328828674107146
+        },
+        "model.invocation.prepare": {
+          "count": 672,
+          "p50Ms": 7.839606,
+          "p95Ms": 12.201507,
+          "p99Ms": 19.072895,
+          "maxMs": 21.422529,
+          "meanMs": 8.611439565476198
+        },
+        "model.provider.sync": {
+          "count": 1,
+          "p50Ms": 8.082355,
+          "p95Ms": 8.082355,
+          "p99Ms": 8.082355,
+          "maxMs": 8.082355,
+          "meanMs": 8.082355
+        },
+        "model.providers.disable_missing": {
+          "count": 1,
+          "p50Ms": 4.641688,
+          "p95Ms": 4.641688,
+          "p99Ms": 4.641688,
+          "maxMs": 4.641688,
+          "meanMs": 4.641688
+        },
+        "ops.storage.reconcile_run_reservations": {
+          "count": 1,
+          "p50Ms": 14.535029,
+          "p95Ms": 14.535029,
+          "p99Ms": 14.535029,
+          "maxMs": 14.535029,
+          "meanMs": 14.535029
+        },
+        "runtime.admission.admit": {
+          "count": 336,
+          "p50Ms": 5.667052,
+          "p95Ms": 9.421731,
+          "p99Ms": 13.767358,
+          "maxMs": 15.766195,
+          "meanMs": 5.8512400446428545
+        },
+        "runtime.run.claim": {
+          "count": 672,
+          "p50Ms": 5.57009,
+          "p95Ms": 7.623971,
+          "p99Ms": 11.648319,
+          "maxMs": 15.818701,
+          "meanMs": 5.066701736607145
+        },
+        "runtime.run.settle": {
+          "count": 336,
+          "p50Ms": 5.691339,
+          "p95Ms": 9.6136,
+          "p99Ms": 15.610518,
+          "maxMs": 17.517502,
+          "meanMs": 5.91315136011905
+        },
+        "runtime.tool.authorize": {
+          "count": 336,
+          "p50Ms": 3.732267,
+          "p95Ms": 5.515647,
+          "p99Ms": 9.862197,
+          "maxMs": 13.822765,
+          "meanMs": 3.927298187500001
+        },
+        "runtime.tool.evaluate": {
+          "count": 336,
+          "p50Ms": 3.745825,
+          "p95Ms": 5.723639,
+          "p99Ms": 9.672573,
+          "maxMs": 13.786523,
+          "meanMs": 4.110332086309525
+        },
+        "runtime.tool.transition": {
+          "count": 336,
+          "p50Ms": 3.827296,
+          "p95Ms": 7.824788,
+          "p99Ms": 9.878569,
+          "maxMs": 17.306685,
+          "meanMs": 5.11132163988095
+        }
+      }
+    },
+    "writerCommandStages": {
+      "byOperation": {
+        "admin.local_administrator.ensure": {
+          "count": 1,
+          "wallMs": {
+            "count": 1,
+            "p50Ms": 6.692821,
+            "p95Ms": 6.692821,
+            "p99Ms": 6.692821,
+            "maxMs": 6.692821,
+            "meanMs": 6.692821
+          },
+          "transactionMs": {
+            "count": 1,
+            "p50Ms": 5.901857,
+            "p95Ms": 5.901857,
+            "p99Ms": 5.901857,
+            "maxMs": 5.901857,
+            "meanMs": 5.901857
+          },
+          "queuedAndTransportMs": {
+            "count": 1,
+            "p50Ms": 0.7909640000000007,
+            "p95Ms": 0.7909640000000007,
+            "p99Ms": 0.7909640000000007,
+            "maxMs": 0.7909640000000007,
+            "meanMs": 0.7909640000000007
+          }
+        },
+        "execution.close.with_evidence": {
+          "count": 336,
+          "wallMs": {
+            "count": 336,
+            "p50Ms": 19.54167,
+            "p95Ms": 35.535748,
+            "p99Ms": 42.285848,
+            "maxMs": 54.416165,
+            "meanMs": 19.971500431547614
+          },
+          "transactionMs": {
+            "count": 336,
+            "p50Ms": 7.190743,
+            "p95Ms": 9.794241,
+            "p99Ms": 15.237304,
+            "maxMs": 18.070625,
+            "meanMs": 7.059568836309529
+          },
+          "queuedAndTransportMs": {
+            "count": 336,
+            "p50Ms": 12.993038000000002,
+            "p95Ms": 27.988324999999996,
+            "p99Ms": 34.44178,
+            "maxMs": 46.370748,
+            "meanMs": 12.91193159523809
+          }
+        },
+        "execution.prepare.authorize": {
+          "count": 336,
+          "wallMs": {
+            "count": 336,
+            "p50Ms": 11.308818,
+            "p95Ms": 29.051247,
+            "p99Ms": 44.01468,
+            "maxMs": 122.0766,
+            "meanMs": 14.295157886904757
+          },
+          "transactionMs": {
+            "count": 336,
+            "p50Ms": 5.761404,
+            "p95Ms": 9.545026,
+            "p99Ms": 13.611208,
+            "maxMs": 19.308856,
+            "meanMs": 6.483568788690477
+          },
+          "queuedAndTransportMs": {
+            "count": 336,
+            "p50Ms": 5.407132,
+            "p95Ms": 21.321602,
+            "p99Ms": 36.423513,
+            "maxMs": 116.513931,
+            "meanMs": 7.811589098214286
+          }
+        },
+        "execution.prepare.register": {
+          "count": 336,
+          "wallMs": {
+            "count": 336,
+            "p50Ms": 5.937321,
+            "p95Ms": 17.70116,
+            "p99Ms": 26.25184,
+            "maxMs": 30.271719,
+            "meanMs": 8.594364062500004
+          },
+          "transactionMs": {
+            "count": 336,
+            "p50Ms": 5.221118,
+            "p95Ms": 7.794326,
+            "p99Ms": 16.899003,
+            "maxMs": 19.470769,
+            "meanMs": 6.09000612202381
+          },
+          "queuedAndTransportMs": {
+            "count": 336,
+            "p50Ms": 0.7866330000000001,
+            "p95Ms": 7.411703999999999,
+            "p99Ms": 15.087273000000001,
+            "maxMs": 18.914228,
+            "meanMs": 2.5043579404761918
+          }
+        },
+        "execution.receipt.import_and_adopt": {
+          "count": 336,
+          "wallMs": {
+            "count": 336,
+            "p50Ms": 20.997754,
+            "p95Ms": 34.454851,
+            "p99Ms": 40.400375,
+            "maxMs": 48.579446,
+            "meanMs": 20.924898964285696
+          },
+          "transactionMs": {
+            "count": 336,
+            "p50Ms": 8.733807,
+            "p95Ms": 13.274808,
+            "p99Ms": 17.585762,
+            "maxMs": 20.809509,
+            "meanMs": 9.09038027678572
+          },
+          "queuedAndTransportMs": {
+            "count": 336,
+            "p50Ms": 11.898046999999998,
+            "p95Ms": 24.050193999999998,
+            "p99Ms": 30.706670000000003,
+            "maxMs": 38.968076999999994,
+            "meanMs": 11.834518687499994
+          }
+        },
+        "execution.receipt.spool_deleted": {
+          "count": 336,
+          "wallMs": {
+            "count": 336,
+            "p50Ms": 14.067903,
+            "p95Ms": 32.036854,
+            "p99Ms": 40.07381,
+            "maxMs": 105.559722,
+            "meanMs": 15.924504336309512
+          },
+          "transactionMs": {
+            "count": 336,
+            "p50Ms": 5.342509,
+            "p95Ms": 7.547721,
+            "p99Ms": 13.386945,
+            "maxMs": 104.494802,
+            "meanMs": 5.368286377976192
+          },
+          "queuedAndTransportMs": {
+            "count": 336,
+            "p50Ms": 10.382784999999998,
+            "p95Ms": 24.82663,
+            "p99Ms": 32.507861,
+            "maxMs": 38.62343,
+            "meanMs": 10.55621795833333
+          }
+        },
+        "execution.start.commit": {
+          "count": 336,
+          "wallMs": {
+            "count": 336,
+            "p50Ms": 17.447583,
+            "p95Ms": 29.663047,
+            "p99Ms": 37.378121,
+            "maxMs": 49.923154,
+            "meanMs": 16.46297994642858
+          },
+          "transactionMs": {
+            "count": 336,
+            "p50Ms": 5.666489,
+            "p95Ms": 7.680644,
+            "p99Ms": 15.652097,
+            "maxMs": 24.36928,
+            "meanMs": 6.052308794642857
+          },
+          "queuedAndTransportMs": {
+            "count": 336,
+            "p50Ms": 11.687090000000001,
+            "p95Ms": 22.525713000000003,
+            "p99Ms": 30.080432000000002,
+            "maxMs": 34.70926299999999,
+            "meanMs": 10.410671151785712
+          }
+        },
+        "model.invocation.commit_response": {
+          "count": 672,
+          "wallMs": {
+            "count": 672,
+            "p50Ms": 19.462316,
+            "p95Ms": 33.725753,
+            "p99Ms": 37.74174,
+            "maxMs": 43.36231,
+            "meanMs": 20.184827788690495
+          },
+          "transactionMs": {
+            "count": 672,
+            "p50Ms": 5.606854,
+            "p95Ms": 9.685728,
+            "p99Ms": 15.671781,
+            "maxMs": 25.669233,
+            "meanMs": 6.197209458333331
+          },
+          "queuedAndTransportMs": {
+            "count": 672,
+            "p50Ms": 13.185406999999998,
+            "p95Ms": 25.801764,
+            "p99Ms": 31.974024,
+            "maxMs": 37.725513,
+            "meanMs": 13.987618330357154
+          }
+        },
+        "model.invocation.dispatch": {
+          "count": 672,
+          "wallMs": {
+            "count": 672,
+            "p50Ms": 21.448192,
+            "p95Ms": 39.32392,
+            "p99Ms": 47.348665,
+            "maxMs": 57.058233,
+            "meanMs": 22.952340675595234
+          },
+          "transactionMs": {
+            "count": 672,
+            "p50Ms": 3.750588,
+            "p95Ms": 7.613788,
+            "p99Ms": 11.496507,
+            "maxMs": 13.783163,
+            "meanMs": 4.328828674107146
+          },
+          "queuedAndTransportMs": {
+            "count": 672,
+            "p50Ms": 17.589951,
+            "p95Ms": 33.832008,
+            "p99Ms": 43.474518999999994,
+            "maxMs": 47.745742,
+            "meanMs": 18.62351200148809
+          }
+        },
+        "model.invocation.prepare": {
+          "count": 672,
+          "wallMs": {
+            "count": 672,
+            "p50Ms": 24.776916,
+            "p95Ms": 42.840205,
+            "p99Ms": 53.173691,
+            "maxMs": 58.893899,
+            "meanMs": 25.381547235119072
+          },
+          "transactionMs": {
+            "count": 672,
+            "p50Ms": 7.839606,
+            "p95Ms": 12.201507,
+            "p99Ms": 19.072895,
+            "maxMs": 21.422529,
+            "meanMs": 8.611439565476198
+          },
+          "queuedAndTransportMs": {
+            "count": 672,
+            "p50Ms": 17.448253,
+            "p95Ms": 31.215007999999997,
+            "p99Ms": 39.550808,
+            "maxMs": 47.268193,
+            "meanMs": 16.770107669642844
+          }
+        },
+        "model.provider.sync": {
+          "count": 1,
+          "wallMs": {
+            "count": 1,
+            "p50Ms": 28.550503,
+            "p95Ms": 28.550503,
+            "p99Ms": 28.550503,
+            "maxMs": 28.550503,
+            "meanMs": 28.550503
+          },
+          "transactionMs": {
+            "count": 1,
+            "p50Ms": 8.082355,
+            "p95Ms": 8.082355,
+            "p99Ms": 8.082355,
+            "maxMs": 8.082355,
+            "meanMs": 8.082355
+          },
+          "queuedAndTransportMs": {
+            "count": 1,
+            "p50Ms": 20.468148,
+            "p95Ms": 20.468148,
+            "p99Ms": 20.468148,
+            "maxMs": 20.468148,
+            "meanMs": 20.468148
+          }
+        },
+        "model.providers.disable_missing": {
+          "count": 1,
+          "wallMs": {
+            "count": 1,
+            "p50Ms": 5.464421,
+            "p95Ms": 5.464421,
+            "p99Ms": 5.464421,
+            "maxMs": 5.464421,
+            "meanMs": 5.464421
+          },
+          "transactionMs": {
+            "count": 1,
+            "p50Ms": 4.641688,
+            "p95Ms": 4.641688,
+            "p99Ms": 4.641688,
+            "maxMs": 4.641688,
+            "meanMs": 4.641688
+          },
+          "queuedAndTransportMs": {
+            "count": 1,
+            "p50Ms": 0.8227329999999995,
+            "p95Ms": 0.8227329999999995,
+            "p99Ms": 0.8227329999999995,
+            "maxMs": 0.8227329999999995,
+            "meanMs": 0.8227329999999995
+          }
+        },
+        "ops.alert.reconcile": {
+          "count": 2,
+          "wallMs": {
+            "count": 2,
+            "p50Ms": 17.324289,
+            "p95Ms": 68.962134,
+            "p99Ms": 68.962134,
+            "maxMs": 68.962134,
+            "meanMs": 43.14321150000001
+          },
+          "transactionMs": {
+            "count": 2,
+            "p50Ms": 11.358552,
+            "p95Ms": 15.99334,
+            "p99Ms": 15.99334,
+            "maxMs": 15.99334,
+            "meanMs": 13.675946
+          },
+          "queuedAndTransportMs": {
+            "count": 2,
+            "p50Ms": 1.3309490000000004,
+            "p95Ms": 57.603582,
+            "p99Ms": 57.603582,
+            "maxMs": 57.603582,
+            "meanMs": 29.467265500000003
+          }
+        },
+        "ops.event_retention.reconcile": {
+          "count": 1,
+          "wallMs": {
+            "count": 1,
+            "p50Ms": 11.746668,
+            "p95Ms": 11.746668,
+            "p99Ms": 11.746668,
+            "maxMs": 11.746668,
+            "meanMs": 11.746668
+          },
+          "transactionMs": {
+            "count": 1,
+            "p50Ms": 10.120773,
+            "p95Ms": 10.120773,
+            "p99Ms": 10.120773,
+            "maxMs": 10.120773,
+            "meanMs": 10.120773
+          },
+          "queuedAndTransportMs": {
+            "count": 1,
+            "p50Ms": 1.6258949999999999,
+            "p95Ms": 1.6258949999999999,
+            "p99Ms": 1.6258949999999999,
+            "maxMs": 1.6258949999999999,
+            "meanMs": 1.6258949999999999
+          }
+        },
+        "ops.storage.reconcile_run_reservations": {
+          "count": 1,
+          "wallMs": {
+            "count": 1,
+            "p50Ms": 29.222849,
+            "p95Ms": 29.222849,
+            "p99Ms": 29.222849,
+            "maxMs": 29.222849,
+            "meanMs": 29.222849
+          },
+          "transactionMs": {
+            "count": 1,
+            "p50Ms": 14.535029,
+            "p95Ms": 14.535029,
+            "p99Ms": 14.535029,
+            "maxMs": 14.535029,
+            "meanMs": 14.535029
+          },
+          "queuedAndTransportMs": {
+            "count": 1,
+            "p50Ms": 14.68782,
+            "p95Ms": 14.68782,
+            "p99Ms": 14.68782,
+            "maxMs": 14.68782,
+            "meanMs": 14.68782
+          }
+        },
+        "ops.workspace_usage.upsert_batch": {
+          "count": 1,
+          "wallMs": {
+            "count": 1,
+            "p50Ms": 13.418903,
+            "p95Ms": 13.418903,
+            "p99Ms": 13.418903,
+            "maxMs": 13.418903,
+            "meanMs": 13.418903
+          },
+          "transactionMs": {
+            "count": 1,
+            "p50Ms": 5.705291,
+            "p95Ms": 5.705291,
+            "p99Ms": 5.705291,
+            "maxMs": 5.705291,
+            "meanMs": 5.705291
+          },
+          "queuedAndTransportMs": {
+            "count": 1,
+            "p50Ms": 7.713612,
+            "p95Ms": 7.713612,
+            "p99Ms": 7.713612,
+            "maxMs": 7.713612,
+            "meanMs": 7.713612
+          }
+        },
+        "runtime.admission.admit": {
+          "count": 336,
+          "wallMs": {
+            "count": 336,
+            "p50Ms": 15.559177,
+            "p95Ms": 28.166075,
+            "p99Ms": 34.602011,
+            "maxMs": 37.031872,
+            "meanMs": 15.082451473214288
+          },
+          "transactionMs": {
+            "count": 336,
+            "p50Ms": 5.667052,
+            "p95Ms": 9.421731,
+            "p99Ms": 13.767358,
+            "maxMs": 15.766195,
+            "meanMs": 5.8512400446428545
+          },
+          "queuedAndTransportMs": {
+            "count": 336,
+            "p50Ms": 10.284447,
+            "p95Ms": 20.393712,
+            "p99Ms": 29.005816999999997,
+            "maxMs": 31.348925,
+            "meanMs": 9.23121142857143
+          }
+        },
+        "runtime.run.claim": {
+          "count": 672,
+          "wallMs": {
+            "count": 672,
+            "p50Ms": 23.197343,
+            "p95Ms": 30.045764,
+            "p99Ms": 37.400739,
+            "maxMs": 39.848318,
+            "meanMs": 19.855204416666684
+          },
+          "transactionMs": {
+            "count": 672,
+            "p50Ms": 5.57009,
+            "p95Ms": 7.623971,
+            "p99Ms": 11.648319,
+            "maxMs": 15.818701,
+            "meanMs": 5.066701736607145
+          },
+          "queuedAndTransportMs": {
+            "count": 672,
+            "p50Ms": 17.616425,
+            "p95Ms": 24.287958,
+            "p99Ms": 30.186972000000004,
+            "maxMs": 34.224712,
+            "meanMs": 14.788502680059542
+          }
+        },
+        "runtime.run.settle": {
+          "count": 336,
+          "wallMs": {
+            "count": 336,
+            "p50Ms": 17.863155,
+            "p95Ms": 32.120528,
+            "p99Ms": 39.810154,
+            "maxMs": 41.866508,
+            "meanMs": 18.84088016369047
+          },
+          "transactionMs": {
+            "count": 336,
+            "p50Ms": 5.691339,
+            "p95Ms": 9.6136,
+            "p99Ms": 15.610518,
+            "maxMs": 17.517502,
+            "meanMs": 5.91315136011905
+          },
+          "queuedAndTransportMs": {
+            "count": 336,
+            "p50Ms": 12.175019,
+            "p95Ms": 26.211663,
+            "p99Ms": 32.199957,
+            "maxMs": 36.141129,
+            "meanMs": 12.927728803571421
+          }
+        },
+        "runtime.tool.authorize": {
+          "count": 336,
+          "wallMs": {
+            "count": 336,
+            "p50Ms": 15.963326,
+            "p95Ms": 23.884857,
+            "p99Ms": 27.952149,
+            "maxMs": 28.139193,
+            "meanMs": 16.77865249702383
+          },
+          "transactionMs": {
+            "count": 336,
+            "p50Ms": 3.732267,
+            "p95Ms": 5.515647,
+            "p99Ms": 9.862197,
+            "maxMs": 13.822765,
+            "meanMs": 3.927298187500001
+          },
+          "queuedAndTransportMs": {
+            "count": 336,
+            "p50Ms": 12.219299999999999,
+            "p95Ms": 18.246657,
+            "p99Ms": 22.393125,
+            "maxMs": 24.253673,
+            "meanMs": 12.85135430952381
+          }
+        },
+        "runtime.tool.evaluate": {
+          "count": 336,
+          "wallMs": {
+            "count": 336,
+            "p50Ms": 19.542458,
+            "p95Ms": 33.445788,
+            "p99Ms": 37.625289,
+            "maxMs": 39.167458,
+            "meanMs": 21.022536318452374
+          },
+          "transactionMs": {
+            "count": 336,
+            "p50Ms": 3.745825,
+            "p95Ms": 5.723639,
+            "p99Ms": 9.672573,
+            "maxMs": 13.786523,
+            "meanMs": 4.110332086309525
+          },
+          "queuedAndTransportMs": {
+            "count": 336,
+            "p50Ms": 15.797313999999998,
+            "p95Ms": 29.577950000000005,
+            "p99Ms": 32.032094,
+            "maxMs": 35.046850000000006,
+            "meanMs": 16.912204232142855
+          }
+        },
+        "runtime.tool.transition": {
+          "count": 336,
+          "wallMs": {
+            "count": 336,
+            "p50Ms": 19.876447,
+            "p95Ms": 27.735121,
+            "p99Ms": 34.246416,
+            "maxMs": 37.615225,
+            "meanMs": 19.249437824404772
+          },
+          "transactionMs": {
+            "count": 336,
+            "p50Ms": 3.827296,
+            "p95Ms": 7.824788,
+            "p99Ms": 9.878569,
+            "maxMs": 17.306685,
+            "meanMs": 5.11132163988095
+          },
+          "queuedAndTransportMs": {
+            "count": 336,
+            "p50Ms": 12.309344,
+            "p95Ms": 19.475925999999998,
+            "p99Ms": 24.865541999999998,
+            "maxMs": 32.373608,
+            "meanMs": 14.138116184523824
+          }
+        }
+      },
+      "byToolOperation": {
+        "glob:execution.close.with_evidence": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 21.971163,
+            "p95Ms": 38.291851,
+            "p99Ms": 43.339863,
+            "maxMs": 54.416165,
+            "meanMs": 22.18492236607143
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 7.290469,
+            "p95Ms": 9.404606,
+            "p99Ms": 14.28993,
+            "maxMs": 15.304658,
+            "meanMs": 7.294644116071427
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 14.544474000000001,
+            "p95Ms": 29.470968,
+            "p99Ms": 35.023953,
+            "maxMs": 46.370748,
+            "meanMs": 14.890278250000003
+          }
+        },
+        "glob:execution.prepare.authorize": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 11.427987,
+            "p95Ms": 29.051247,
+            "p99Ms": 34.215568,
+            "maxMs": 38.87313,
+            "meanMs": 13.689767196428567
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 5.777688,
+            "p95Ms": 10.458982,
+            "p99Ms": 15.456913,
+            "maxMs": 17.48193,
+            "meanMs": 6.612318491071429
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 5.651153000000001,
+            "p95Ms": 21.321602,
+            "p99Ms": 28.487778999999996,
+            "maxMs": 29.465893,
+            "meanMs": 7.07744870535714
+          }
+        },
+        "glob:execution.prepare.register": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 5.937321,
+            "p95Ms": 18.25343,
+            "p99Ms": 24.388359,
+            "maxMs": 30.271719,
+            "meanMs": 9.18653836607143
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 5.192138,
+            "p95Ms": 8.329223,
+            "p99Ms": 16.899003,
+            "maxMs": 17.407874,
+            "meanMs": 6.159311044642854
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 0.8723010000000002,
+            "p95Ms": 10.67131,
+            "p99Ms": 17.116173000000003,
+            "maxMs": 18.914228,
+            "meanMs": 3.0272273214285703
+          }
+        },
+        "glob:execution.receipt.import_and_adopt": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 20.848866,
+            "p95Ms": 32.623293,
+            "p99Ms": 37.755397,
+            "maxMs": 39.071351,
+            "meanMs": 20.216493928571424
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 7.510649,
+            "p95Ms": 11.822959,
+            "p99Ms": 17.318734,
+            "maxMs": 17.585762,
+            "meanMs": 8.566433839285716
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 11.776315999999998,
+            "p95Ms": 23.697257,
+            "p99Ms": 25.427963,
+            "maxMs": 29.804518,
+            "meanMs": 11.650060089285711
+          }
+        },
+        "glob:execution.receipt.spool_deleted": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 14.084729,
+            "p95Ms": 28.603335,
+            "p99Ms": 35.774318,
+            "maxMs": 42.246603,
+            "meanMs": 15.516639705357136
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 5.372597,
+            "p95Ms": 7.469078,
+            "p99Ms": 10.430223,
+            "maxMs": 11.545021,
+            "meanMs": 5.137135312499998
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 8.728390999999998,
+            "p95Ms": 22.804852999999998,
+            "p99Ms": 30.471301,
+            "maxMs": 32.705237,
+            "meanMs": 10.379504392857145
+          }
+        },
+        "glob:execution.start.commit": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 18.627355,
+            "p95Ms": 27.414817,
+            "p99Ms": 43.645456,
+            "maxMs": 49.923154,
+            "meanMs": 17.047445375000002
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 5.673559,
+            "p95Ms": 8.537958,
+            "p99Ms": 17.704076,
+            "maxMs": 24.36928,
+            "meanMs": 6.318272714285716
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 12.86842,
+            "p95Ms": 20.470004,
+            "p99Ms": 24.786288,
+            "maxMs": 34.70926299999999,
+            "meanMs": 10.729172660714289
+          }
+        },
+        "glob:model.invocation.commit_response": {
+          "count": 224,
+          "wallMs": {
+            "count": 224,
+            "p50Ms": 19.745468,
+            "p95Ms": 34.337093,
+            "p99Ms": 37.74174,
+            "maxMs": 41.681832,
+            "meanMs": 20.967620986607148
+          },
+          "transactionMs": {
+            "count": 224,
+            "p50Ms": 5.59427,
+            "p95Ms": 13.582484,
+            "p99Ms": 15.69793,
+            "maxMs": 20.525151,
+            "meanMs": 6.27311473660714
+          },
+          "queuedAndTransportMs": {
+            "count": 224,
+            "p50Ms": 14.036755,
+            "p95Ms": 26.736818999999997,
+            "p99Ms": 32.228604,
+            "maxMs": 35.108311,
+            "meanMs": 14.694506250000003
+          }
+        },
+        "glob:model.invocation.dispatch": {
+          "count": 224,
+          "wallMs": {
+            "count": 224,
+            "p50Ms": 23.309155,
+            "p95Ms": 39.240844,
+            "p99Ms": 43.452345,
+            "maxMs": 49.387362,
+            "meanMs": 23.911481558035717
+          },
+          "transactionMs": {
+            "count": 224,
+            "p50Ms": 3.742737,
+            "p95Ms": 7.726687,
+            "p99Ms": 12.398339,
+            "maxMs": 13.783163,
+            "meanMs": 4.536309772321429
+          },
+          "queuedAndTransportMs": {
+            "count": 224,
+            "p50Ms": 19.09145,
+            "p95Ms": 33.112944999999996,
+            "p99Ms": 37.971044,
+            "maxMs": 41.25221500000001,
+            "meanMs": 19.37517178571427
+          }
+        },
+        "glob:model.invocation.prepare": {
+          "count": 224,
+          "wallMs": {
+            "count": 224,
+            "p50Ms": 26.645923,
+            "p95Ms": 36.800187,
+            "p99Ms": 40.905246,
+            "maxMs": 46.340427,
+            "meanMs": 25.02792397321428
+          },
+          "transactionMs": {
+            "count": 224,
+            "p50Ms": 7.576332,
+            "p95Ms": 11.21649,
+            "p99Ms": 15.652034,
+            "maxMs": 17.532738,
+            "meanMs": 8.451229991071427
+          },
+          "queuedAndTransportMs": {
+            "count": 224,
+            "p50Ms": 17.632423000000003,
+            "p95Ms": 27.474791,
+            "p99Ms": 29.421701,
+            "maxMs": 33.403116,
+            "meanMs": 16.57669398214286
+          }
+        },
+        "glob:ops.alert.reconcile": {
+          "count": 1,
+          "wallMs": {
+            "count": 1,
+            "p50Ms": 68.962134,
+            "p95Ms": 68.962134,
+            "p99Ms": 68.962134,
+            "maxMs": 68.962134,
+            "meanMs": 68.962134
+          },
+          "transactionMs": {
+            "count": 1,
+            "p50Ms": 11.358552,
+            "p95Ms": 11.358552,
+            "p99Ms": 11.358552,
+            "maxMs": 11.358552,
+            "meanMs": 11.358552
+          },
+          "queuedAndTransportMs": {
+            "count": 1,
+            "p50Ms": 57.603582,
+            "p95Ms": 57.603582,
+            "p99Ms": 57.603582,
+            "maxMs": 57.603582,
+            "meanMs": 57.603582
+          }
+        },
+        "glob:runtime.admission.admit": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 14.629858,
+            "p95Ms": 25.829898,
+            "p99Ms": 33.867066,
+            "maxMs": 34.119371,
+            "meanMs": 14.709327607142855
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 5.636639,
+            "p95Ms": 8.150536,
+            "p99Ms": 12.866291,
+            "maxMs": 13.624868,
+            "meanMs": 5.689527571428571
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 10.075297,
+            "p95Ms": 18.590576,
+            "p99Ms": 28.072408000000003,
+            "maxMs": 28.346002000000002,
+            "meanMs": 9.01980003571428
+          }
+        },
+        "glob:runtime.run.claim": {
+          "count": 224,
+          "wallMs": {
+            "count": 224,
+            "p50Ms": 21.997054,
+            "p95Ms": 29.790403,
+            "p99Ms": 35.553767,
+            "maxMs": 38.020683,
+            "meanMs": 19.857301870535718
+          },
+          "transactionMs": {
+            "count": 224,
+            "p50Ms": 5.54291,
+            "p95Ms": 7.603232,
+            "p99Ms": 9.568364,
+            "maxMs": 15.759794,
+            "meanMs": 5.096588625
+          },
+          "queuedAndTransportMs": {
+            "count": 224,
+            "p50Ms": 17.055137,
+            "p95Ms": 24.114824000000002,
+            "p99Ms": 29.850729,
+            "maxMs": 32.396484,
+            "meanMs": 14.760713245535724
+          }
+        },
+        "glob:runtime.run.settle": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 17.920589,
+            "p95Ms": 31.984009,
+            "p99Ms": 37.810519,
+            "maxMs": 37.943525,
+            "meanMs": 20.008920955357137
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 5.694173,
+            "p95Ms": 9.38016,
+            "p99Ms": 13.698822,
+            "maxMs": 15.750129,
+            "meanMs": 6.0335593125
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 12.238296000000002,
+            "p95Ms": 26.429369,
+            "p99Ms": 32.108301999999995,
+            "maxMs": 32.199957,
+            "meanMs": 13.97536164285715
+          }
+        },
+        "glob:runtime.tool.authorize": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 15.963487,
+            "p95Ms": 23.884857,
+            "p99Ms": 24.11435,
+            "maxMs": 28.139193,
+            "meanMs": 17.073506866071433
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 3.721518,
+            "p95Ms": 5.554724,
+            "p99Ms": 7.710675,
+            "maxMs": 11.738393,
+            "meanMs": 3.9685505089285718
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 12.230438000000001,
+            "p95Ms": 18.308318999999997,
+            "p99Ms": 18.598703,
+            "maxMs": 20.428517999999997,
+            "meanMs": 13.104956357142859
+          }
+        },
+        "glob:runtime.tool.evaluate": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 19.603002,
+            "p95Ms": 35.519174,
+            "p99Ms": 37.77729,
+            "maxMs": 39.167458,
+            "meanMs": 21.27559635714286
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 3.757746,
+            "p95Ms": 5.68386,
+            "p99Ms": 8.743881,
+            "maxMs": 9.429032,
+            "meanMs": 4.155084401785714
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 15.847093,
+            "p95Ms": 29.696089999999998,
+            "p99Ms": 33.822767000000006,
+            "maxMs": 35.046850000000006,
+            "meanMs": 17.12051195535715
+          }
+        },
+        "glob:runtime.tool.transition": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 19.934345,
+            "p95Ms": 24.354735,
+            "p99Ms": 28.59958,
+            "maxMs": 34.246416,
+            "meanMs": 19.51683938392858
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 4.923645,
+            "p95Ms": 7.788752,
+            "p99Ms": 8.185951,
+            "maxMs": 17.306685,
+            "meanMs": 5.284276973214285
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 12.382448000000002,
+            "p95Ms": 19.172659,
+            "p99Ms": 24.207392000000002,
+            "maxMs": 24.329333000000002,
+            "meanMs": 14.232562410714282
+          }
+        },
+        "grep:execution.close.with_evidence": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 17.624939,
+            "p95Ms": 31.819107,
+            "p99Ms": 39.09589,
+            "maxMs": 39.354023,
+            "meanMs": 18.03174540178572
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 6.56897,
+            "p95Ms": 10.149452,
+            "p99Ms": 15.196095,
+            "maxMs": 18.070625,
+            "meanMs": 6.898944446428572
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 11.412755,
+            "p95Ms": 24.245086999999998,
+            "p99Ms": 28.51593,
+            "maxMs": 31.560666999999995,
+            "meanMs": 11.132800955357146
+          }
+        },
+        "grep:execution.prepare.authorize": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 11.27673,
+            "p95Ms": 29.194738,
+            "p99Ms": 116.515375,
+            "maxMs": 122.0766,
+            "meanMs": 15.763358187500002
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 5.709606,
+            "p95Ms": 9.587156,
+            "p99Ms": 13.611208,
+            "maxMs": 19.308856,
+            "meanMs": 6.367229035714287
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 4.942446,
+            "p95Ms": 23.482702,
+            "p99Ms": 110.857118,
+            "maxMs": 116.513931,
+            "meanMs": 9.396129151785715
+          }
+        },
+        "grep:execution.prepare.register": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 5.941784,
+            "p95Ms": 17.865457,
+            "p99Ms": 26.470209,
+            "maxMs": 26.587712,
+            "meanMs": 8.46578308035714
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 5.230353,
+            "p95Ms": 7.777755,
+            "p99Ms": 17.546281,
+            "maxMs": 19.470769,
+            "meanMs": 6.02338074107143
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 0.7863499999999997,
+            "p95Ms": 7.043021,
+            "p99Ms": 15.087273000000001,
+            "maxMs": 18.543179000000002,
+            "meanMs": 2.442402339285714
+          }
+        },
+        "grep:execution.receipt.import_and_adopt": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 19.918087,
+            "p95Ms": 33.262709,
+            "p99Ms": 39.11054,
+            "maxMs": 42.916568,
+            "meanMs": 20.085145687500013
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 7.603494,
+            "p95Ms": 13.274808,
+            "p99Ms": 17.50929,
+            "maxMs": 20.809509,
+            "meanMs": 8.75681657142857
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 11.563067,
+            "p95Ms": 23.43252,
+            "p99Ms": 27.761592,
+            "maxMs": 29.641759999999998,
+            "meanMs": 11.328329116071425
+          }
+        },
+        "grep:execution.receipt.spool_deleted": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 14.067903,
+            "p95Ms": 30.103118,
+            "p99Ms": 38.140352,
+            "maxMs": 105.559722,
+            "meanMs": 15.927999973214282
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 3.652837,
+            "p95Ms": 7.562254,
+            "p99Ms": 13.705784,
+            "maxMs": 104.494802,
+            "meanMs": 5.520936982142856
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 10.523406000000001,
+            "p95Ms": 24.728921999999997,
+            "p99Ms": 32.461059999999996,
+            "maxMs": 32.507861,
+            "meanMs": 10.40706299107143
+          }
+        },
+        "grep:execution.start.commit": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 15.873325,
+            "p95Ms": 30.349351,
+            "p99Ms": 37.378121,
+            "maxMs": 38.232245,
+            "meanMs": 15.633544312500007
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 5.669472,
+            "p95Ms": 7.720071,
+            "p99Ms": 15.52714,
+            "maxMs": 17.597725,
+            "meanMs": 5.863121669642857
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 10.328734,
+            "p95Ms": 23.037225000000003,
+            "p99Ms": 30.944537000000004,
+            "maxMs": 31.840409,
+            "meanMs": 9.770422642857142
+          }
+        },
+        "grep:model.invocation.commit_response": {
+          "count": 224,
+          "wallMs": {
+            "count": 224,
+            "p50Ms": 17.679538,
+            "p95Ms": 33.662184,
+            "p99Ms": 37.536356,
+            "maxMs": 43.36231,
+            "meanMs": 19.459814968750003
+          },
+          "transactionMs": {
+            "count": 224,
+            "p50Ms": 5.630168,
+            "p95Ms": 9.451837,
+            "p99Ms": 15.635495,
+            "maxMs": 15.811332,
+            "meanMs": 6.053189303571426
+          },
+          "queuedAndTransportMs": {
+            "count": 224,
+            "p50Ms": 12.038741000000002,
+            "p95Ms": 21.884225999999998,
+            "p99Ms": 31.953342,
+            "maxMs": 37.725513,
+            "meanMs": 13.406625665178561
+          }
+        },
+        "grep:model.invocation.dispatch": {
+          "count": 224,
+          "wallMs": {
+            "count": 224,
+            "p50Ms": 23.548513,
+            "p95Ms": 43.481207,
+            "p99Ms": 49.476687,
+            "maxMs": 57.058233,
+            "meanMs": 25.916505183035703
+          },
+          "transactionMs": {
+            "count": 224,
+            "p50Ms": 3.750788,
+            "p95Ms": 7.431012,
+            "p99Ms": 9.567954,
+            "maxMs": 13.738373,
+            "meanMs": 4.213003276785711
+          },
+          "queuedAndTransportMs": {
+            "count": 224,
+            "p50Ms": 19.588479999999997,
+            "p95Ms": 39.585122999999996,
+            "p99Ms": 45.629629,
+            "maxMs": 47.745742,
+            "meanMs": 21.703501906250004
+          }
+        },
+        "grep:model.invocation.prepare": {
+          "count": 224,
+          "wallMs": {
+            "count": 224,
+            "p50Ms": 30.595981,
+            "p95Ms": 49.288672,
+            "p99Ms": 55.012477,
+            "maxMs": 58.893899,
+            "meanMs": 30.60818826339285
+          },
+          "transactionMs": {
+            "count": 224,
+            "p50Ms": 10.411534,
+            "p95Ms": 14.880155,
+            "p99Ms": 19.548708,
+            "maxMs": 21.422529,
+            "meanMs": 10.814684107142856
+          },
+          "queuedAndTransportMs": {
+            "count": 224,
+            "p50Ms": 20.197609,
+            "p95Ms": 37.53897,
+            "p99Ms": 43.34921,
+            "maxMs": 47.268193,
+            "meanMs": 19.793504156250005
+          }
+        },
+        "grep:runtime.admission.admit": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 15.559177,
+            "p95Ms": 25.729965,
+            "p99Ms": 36.237201,
+            "maxMs": 37.031872,
+            "meanMs": 14.68906488392857
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 5.673299,
+            "p95Ms": 5.862583,
+            "p99Ms": 15.652678,
+            "maxMs": 15.766195,
+            "meanMs": 5.784892232142859
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 7.946092,
+            "p95Ms": 17.250192,
+            "p99Ms": 30.643791,
+            "maxMs": 31.348925,
+            "meanMs": 8.904172651785712
+          }
+        },
+        "grep:runtime.run.claim": {
+          "count": 224,
+          "wallMs": {
+            "count": 224,
+            "p50Ms": 23.479085,
+            "p95Ms": 33.806202,
+            "p99Ms": 37.400739,
+            "maxMs": 39.848318,
+            "meanMs": 20.940476334821405
+          },
+          "transactionMs": {
+            "count": 224,
+            "p50Ms": 5.628159,
+            "p95Ms": 7.762582,
+            "p99Ms": 11.648319,
+            "maxMs": 15.818701,
+            "meanMs": 5.171680495535716
+          },
+          "queuedAndTransportMs": {
+            "count": 224,
+            "p50Ms": 17.746151,
+            "p95Ms": 27.813533,
+            "p99Ms": 31.934093000000004,
+            "maxMs": 34.224712,
+            "meanMs": 15.768795839285714
+          }
+        },
+        "grep:runtime.run.settle": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 17.863265,
+            "p95Ms": 33.884559,
+            "p99Ms": 39.810154,
+            "maxMs": 40.023959,
+            "meanMs": 18.648162964285714
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 5.713539,
+            "p95Ms": 13.768733,
+            "p99Ms": 15.631614,
+            "maxMs": 17.517502,
+            "meanMs": 6.196416553571427
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 12.100469999999998,
+            "p95Ms": 26.211663,
+            "p99Ms": 30.186927,
+            "maxMs": 34.111264,
+            "meanMs": 12.451746410714287
+          }
+        },
+        "grep:runtime.tool.authorize": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 15.971405,
+            "p95Ms": 19.855268,
+            "p99Ms": 28.019352,
+            "maxMs": 28.073048,
+            "meanMs": 16.593995821428575
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 3.74995,
+            "p95Ms": 4.836885,
+            "p99Ms": 5.771028,
+            "maxMs": 13.822765,
+            "meanMs": 3.864510776785712
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 12.19928,
+            "p95Ms": 14.328705999999999,
+            "p99Ms": 24.244193,
+            "maxMs": 24.253673,
+            "meanMs": 12.729485044642868
+          }
+        },
+        "grep:runtime.tool.evaluate": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 19.442191,
+            "p95Ms": 35.423341,
+            "p99Ms": 37.405809,
+            "maxMs": 37.688478,
+            "meanMs": 21.103656339285717
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 3.745205,
+            "p95Ms": 5.98553,
+            "p99Ms": 11.80734,
+            "maxMs": 13.786523,
+            "meanMs": 4.140555482142856
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 15.710399,
+            "p95Ms": 29.768016,
+            "p99Ms": 31.736581,
+            "maxMs": 32.032094,
+            "meanMs": 16.96310085714286
+          }
+        },
+        "grep:runtime.tool.transition": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 18.198515,
+            "p95Ms": 24.083523,
+            "p99Ms": 35.983839,
+            "maxMs": 36.095397,
+            "meanMs": 18.638177294642848
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 3.848595,
+            "p95Ms": 7.856965,
+            "p99Ms": 13.292532,
+            "maxMs": 13.758725,
+            "meanMs": 4.999937767857142
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 12.310576000000001,
+            "p95Ms": 18.704880000000003,
+            "p99Ms": 22.691307000000002,
+            "maxMs": 32.373608,
+            "meanMs": 13.63823952678571
+          }
+        },
+        "read:execution.close.with_evidence": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 19.285931,
+            "p95Ms": 34.8001,
+            "p99Ms": 38.112185,
+            "maxMs": 44.243549,
+            "meanMs": 19.697833526785708
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 7.058031,
+            "p95Ms": 9.794241,
+            "p99Ms": 15.237304,
+            "maxMs": 17.300853,
+            "meanMs": 6.9851179464285735
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 12.347459999999998,
+            "p95Ms": 27.360681,
+            "p99Ms": 32.374168000000004,
+            "maxMs": 38.817177,
+            "meanMs": 12.712715580357147
+          }
+        },
+        "read:execution.prepare.authorize": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 10.690086,
+            "p95Ms": 27.733808,
+            "p99Ms": 36.367912,
+            "maxMs": 44.01468,
+            "meanMs": 13.432348276785712
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 5.833668,
+            "p95Ms": 9.149128,
+            "p99Ms": 9.599028,
+            "maxMs": 12.819252,
+            "meanMs": 6.471158839285712
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 4.564938999999999,
+            "p95Ms": 20.278945999999998,
+            "p99Ms": 27.060547999999997,
+            "maxMs": 36.423513,
+            "meanMs": 6.961189437499998
+          }
+        },
+        "read:execution.prepare.register": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 5.928797,
+            "p95Ms": 14.668562,
+            "p99Ms": 22.073091,
+            "maxMs": 24.543095,
+            "meanMs": 8.130770741071428
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 5.229672,
+            "p95Ms": 7.747982,
+            "p99Ms": 11.570359,
+            "maxMs": 15.379312,
+            "meanMs": 6.087326580357144
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 0.7404739999999999,
+            "p95Ms": 7.165741000000001,
+            "p99Ms": 8.5443,
+            "maxMs": 12.987715000000001,
+            "meanMs": 2.043444160714286
+          }
+        },
+        "read:execution.receipt.import_and_adopt": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 22.378957,
+            "p95Ms": 38.556379,
+            "p99Ms": 46.898904,
+            "maxMs": 48.579446,
+            "meanMs": 22.473057276785713
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 9.075879,
+            "p95Ms": 13.401783,
+            "p99Ms": 19.117288,
+            "maxMs": 20.015962,
+            "meanMs": 9.947890419642862
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 12.273748,
+            "p95Ms": 25.752554,
+            "p99Ms": 38.119551,
+            "maxMs": 38.968076999999994,
+            "meanMs": 12.525166857142853
+          }
+        },
+        "read:execution.receipt.spool_deleted": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 13.925904,
+            "p95Ms": 33.725198,
+            "p99Ms": 40.07381,
+            "maxMs": 42.056409,
+            "meanMs": 16.32887333035714
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 5.383812,
+            "p95Ms": 7.649794,
+            "p99Ms": 13.386945,
+            "maxMs": 13.497879,
+            "meanMs": 5.446786839285714
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 8.49952,
+            "p95Ms": 27.210904,
+            "p99Ms": 34.599189,
+            "maxMs": 38.62343,
+            "meanMs": 10.882086491071433
+          }
+        },
+        "read:execution.start.commit": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 17.515513,
+            "p95Ms": 30.192948,
+            "p99Ms": 35.653787,
+            "maxMs": 37.236453,
+            "meanMs": 16.707950151785713
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 5.636954,
+            "p95Ms": 7.669308,
+            "p99Ms": 13.682733,
+            "maxMs": 15.652097,
+            "meanMs": 5.975532000000001
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 11.867117999999998,
+            "p95Ms": 23.736424,
+            "p99Ms": 27.33014,
+            "maxMs": 30.080432000000002,
+            "meanMs": 10.73241815178571
+          }
+        },
+        "read:model.invocation.commit_response": {
+          "count": 224,
+          "wallMs": {
+            "count": 224,
+            "p50Ms": 19.631741,
+            "p95Ms": 33.661249,
+            "p99Ms": 37.786519,
+            "maxMs": 39.656608,
+            "meanMs": 20.127047410714294
+          },
+          "transactionMs": {
+            "count": 224,
+            "p50Ms": 5.59471,
+            "p95Ms": 9.685728,
+            "p99Ms": 14.849078,
+            "maxMs": 25.669233,
+            "meanMs": 6.265324334821432
+          },
+          "queuedAndTransportMs": {
+            "count": 224,
+            "p50Ms": 13.683566,
+            "p95Ms": 24.027256,
+            "p99Ms": 29.330822000000005,
+            "maxMs": 34.353155,
+            "meanMs": 13.861723075892856
+          }
+        },
+        "read:model.invocation.dispatch": {
+          "count": 224,
+          "wallMs": {
+            "count": 224,
+            "p50Ms": 17.621695,
+            "p95Ms": 30.481653,
+            "p99Ms": 40.78878,
+            "maxMs": 47.196453,
+            "meanMs": 19.029035285714286
+          },
+          "transactionMs": {
+            "count": 224,
+            "p50Ms": 3.751168,
+            "p95Ms": 7.516143,
+            "p99Ms": 9.555874,
+            "maxMs": 11.677406,
+            "meanMs": 4.237172973214284
+          },
+          "queuedAndTransportMs": {
+            "count": 224,
+            "p50Ms": 13.803878,
+            "p95Ms": 25.347562000000003,
+            "p99Ms": 35.699946,
+            "maxMs": 39.875319000000005,
+            "meanMs": 14.7918623125
+          }
+        },
+        "read:model.invocation.prepare": {
+          "count": 224,
+          "wallMs": {
+            "count": 224,
+            "p50Ms": 22.798344,
+            "p95Ms": 30.69543,
+            "p99Ms": 40.227737,
+            "maxMs": 42.906245,
+            "meanMs": 20.508529468749998
+          },
+          "transactionMs": {
+            "count": 224,
+            "p50Ms": 5.61008,
+            "p95Ms": 10.998981,
+            "p99Ms": 15.502291,
+            "maxMs": 21.367879,
+            "meanMs": 6.568404598214287
+          },
+          "queuedAndTransportMs": {
+            "count": 224,
+            "p50Ms": 17.184299,
+            "p95Ms": 23.253907,
+            "p99Ms": 29.096032,
+            "maxMs": 32.820063999999995,
+            "meanMs": 13.94012487053571
+          }
+        },
+        "read:ops.workspace_usage.upsert_batch": {
+          "count": 1,
+          "wallMs": {
+            "count": 1,
+            "p50Ms": 13.418903,
+            "p95Ms": 13.418903,
+            "p99Ms": 13.418903,
+            "maxMs": 13.418903,
+            "meanMs": 13.418903
+          },
+          "transactionMs": {
+            "count": 1,
+            "p50Ms": 5.705291,
+            "p95Ms": 5.705291,
+            "p99Ms": 5.705291,
+            "maxMs": 5.705291,
+            "meanMs": 5.705291
+          },
+          "queuedAndTransportMs": {
+            "count": 1,
+            "p50Ms": 7.713612,
+            "p95Ms": 7.713612,
+            "p99Ms": 7.713612,
+            "maxMs": 7.713612,
+            "meanMs": 7.713612
+          }
+        },
+        "read:runtime.admission.admit": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 16.319275,
+            "p95Ms": 29.006299,
+            "p99Ms": 34.602011,
+            "maxMs": 34.684619,
+            "meanMs": 15.848961928571425
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 5.688681,
+            "p95Ms": 9.518936,
+            "p99Ms": 13.552798,
+            "maxMs": 13.864396,
+            "meanMs": 6.079300330357144
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 10.600596999999997,
+            "p95Ms": 22.819912000000002,
+            "p99Ms": 29.005816999999997,
+            "maxMs": 29.023729999999997,
+            "meanMs": 9.769661598214286
+          }
+        },
+        "read:runtime.run.claim": {
+          "count": 224,
+          "wallMs": {
+            "count": 224,
+            "p50Ms": 22.616749,
+            "p95Ms": 26.99964,
+            "p99Ms": 35.600072,
+            "maxMs": 39.675501,
+            "meanMs": 18.76783504464288
+          },
+          "transactionMs": {
+            "count": 224,
+            "p50Ms": 5.513659,
+            "p95Ms": 7.145342,
+            "p99Ms": 9.579579,
+            "maxMs": 15.135203,
+            "meanMs": 4.931836089285712
+          },
+          "queuedAndTransportMs": {
+            "count": 224,
+            "p50Ms": 17.154192,
+            "p95Ms": 21.221817,
+            "p99Ms": 28.133035999999997,
+            "maxMs": 32.170792999999996,
+            "meanMs": 13.835998955357143
+          }
+        },
+        "read:runtime.run.settle": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 17.717927,
+            "p95Ms": 33.59047,
+            "p99Ms": 41.832838,
+            "maxMs": 41.866508,
+            "meanMs": 17.865556571428566
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 5.641889,
+            "p95Ms": 7.765675,
+            "p99Ms": 13.224827,
+            "maxMs": 13.730157,
+            "meanMs": 5.509478214285716
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 12.099401,
+            "p95Ms": 24.316451,
+            "p99Ms": 32.375254000000005,
+            "maxMs": 36.141129,
+            "meanMs": 12.356078357142858
+          }
+        },
+        "read:runtime.tool.authorize": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 15.960336,
+            "p95Ms": 23.899525,
+            "p99Ms": 26.026866,
+            "maxMs": 26.106859,
+            "meanMs": 16.668454803571432
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 3.719196,
+            "p95Ms": 5.478251,
+            "p99Ms": 9.862197,
+            "maxMs": 13.466721,
+            "meanMs": 3.9488332767857144
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 12.219546,
+            "p95Ms": 18.228137,
+            "p99Ms": 22.273981,
+            "maxMs": 22.288427,
+            "meanMs": 12.719621526785717
+          }
+        },
+        "read:runtime.tool.evaluate": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 19.543023,
+            "p95Ms": 31.645008,
+            "p99Ms": 35.538417,
+            "maxMs": 37.554559,
+            "meanMs": 20.68835625892857
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 3.743746,
+            "p95Ms": 5.64967,
+            "p99Ms": 9.672573,
+            "maxMs": 11.65462,
+            "meanMs": 4.035356374999999
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 15.796369,
+            "p95Ms": 27.954138999999998,
+            "p99Ms": 30.046467999999997,
+            "maxMs": 31.768771,
+            "meanMs": 16.65299988392857
+          }
+        },
+        "read:runtime.tool.transition": {
+          "count": 112,
+          "wallMs": {
+            "count": 112,
+            "p50Ms": 19.924991,
+            "p95Ms": 28.097968,
+            "p99Ms": 33.80822,
+            "maxMs": 37.615225,
+            "meanMs": 19.59329679464286
+          },
+          "transactionMs": {
+            "count": 112,
+            "p50Ms": 3.778066,
+            "p95Ms": 7.824788,
+            "p99Ms": 9.552344,
+            "maxMs": 9.761953,
+            "meanMs": 5.049750178571428
+          },
+          "queuedAndTransportMs": {
+            "count": 112,
+            "p50Ms": 12.278933,
+            "p95Ms": 23.125738,
+            "p99Ms": 28.288119,
+            "maxMs": 29.930424000000002,
+            "meanMs": 14.543546616071424
+          }
+        },
+        "setup:admin.local_administrator.ensure": {
+          "count": 1,
+          "wallMs": {
+            "count": 1,
+            "p50Ms": 6.692821,
+            "p95Ms": 6.692821,
+            "p99Ms": 6.692821,
+            "maxMs": 6.692821,
+            "meanMs": 6.692821
+          },
+          "transactionMs": {
+            "count": 1,
+            "p50Ms": 5.901857,
+            "p95Ms": 5.901857,
+            "p99Ms": 5.901857,
+            "maxMs": 5.901857,
+            "meanMs": 5.901857
+          },
+          "queuedAndTransportMs": {
+            "count": 1,
+            "p50Ms": 0.7909640000000007,
+            "p95Ms": 0.7909640000000007,
+            "p99Ms": 0.7909640000000007,
+            "maxMs": 0.7909640000000007,
+            "meanMs": 0.7909640000000007
+          }
+        },
+        "setup:model.provider.sync": {
+          "count": 1,
+          "wallMs": {
+            "count": 1,
+            "p50Ms": 28.550503,
+            "p95Ms": 28.550503,
+            "p99Ms": 28.550503,
+            "maxMs": 28.550503,
+            "meanMs": 28.550503
+          },
+          "transactionMs": {
+            "count": 1,
+            "p50Ms": 8.082355,
+            "p95Ms": 8.082355,
+            "p99Ms": 8.082355,
+            "maxMs": 8.082355,
+            "meanMs": 8.082355
+          },
+          "queuedAndTransportMs": {
+            "count": 1,
+            "p50Ms": 20.468148,
+            "p95Ms": 20.468148,
+            "p99Ms": 20.468148,
+            "maxMs": 20.468148,
+            "meanMs": 20.468148
+          }
+        },
+        "setup:model.providers.disable_missing": {
+          "count": 1,
+          "wallMs": {
+            "count": 1,
+            "p50Ms": 5.464421,
+            "p95Ms": 5.464421,
+            "p99Ms": 5.464421,
+            "maxMs": 5.464421,
+            "meanMs": 5.464421
+          },
+          "transactionMs": {
+            "count": 1,
+            "p50Ms": 4.641688,
+            "p95Ms": 4.641688,
+            "p99Ms": 4.641688,
+            "maxMs": 4.641688,
+            "meanMs": 4.641688
+          },
+          "queuedAndTransportMs": {
+            "count": 1,
+            "p50Ms": 0.8227329999999995,
+            "p95Ms": 0.8227329999999995,
+            "p99Ms": 0.8227329999999995,
+            "maxMs": 0.8227329999999995,
+            "meanMs": 0.8227329999999995
+          }
+        },
+        "setup:ops.alert.reconcile": {
+          "count": 1,
+          "wallMs": {
+            "count": 1,
+            "p50Ms": 17.324289,
+            "p95Ms": 17.324289,
+            "p99Ms": 17.324289,
+            "maxMs": 17.324289,
+            "meanMs": 17.324289
+          },
+          "transactionMs": {
+            "count": 1,
+            "p50Ms": 15.99334,
+            "p95Ms": 15.99334,
+            "p99Ms": 15.99334,
+            "maxMs": 15.99334,
+            "meanMs": 15.99334
+          },
+          "queuedAndTransportMs": {
+            "count": 1,
+            "p50Ms": 1.3309490000000004,
+            "p95Ms": 1.3309490000000004,
+            "p99Ms": 1.3309490000000004,
+            "maxMs": 1.3309490000000004,
+            "meanMs": 1.3309490000000004
+          }
+        },
+        "setup:ops.event_retention.reconcile": {
+          "count": 1,
+          "wallMs": {
+            "count": 1,
+            "p50Ms": 11.746668,
+            "p95Ms": 11.746668,
+            "p99Ms": 11.746668,
+            "maxMs": 11.746668,
+            "meanMs": 11.746668
+          },
+          "transactionMs": {
+            "count": 1,
+            "p50Ms": 10.120773,
+            "p95Ms": 10.120773,
+            "p99Ms": 10.120773,
+            "maxMs": 10.120773,
+            "meanMs": 10.120773
+          },
+          "queuedAndTransportMs": {
+            "count": 1,
+            "p50Ms": 1.6258949999999999,
+            "p95Ms": 1.6258949999999999,
+            "p99Ms": 1.6258949999999999,
+            "maxMs": 1.6258949999999999,
+            "meanMs": 1.6258949999999999
+          }
+        },
+        "setup:ops.storage.reconcile_run_reservations": {
+          "count": 1,
+          "wallMs": {
+            "count": 1,
+            "p50Ms": 29.222849,
+            "p95Ms": 29.222849,
+            "p99Ms": 29.222849,
+            "maxMs": 29.222849,
+            "meanMs": 29.222849
+          },
+          "transactionMs": {
+            "count": 1,
+            "p50Ms": 14.535029,
+            "p95Ms": 14.535029,
+            "p99Ms": 14.535029,
+            "maxMs": 14.535029,
+            "meanMs": 14.535029
+          },
+          "queuedAndTransportMs": {
+            "count": 1,
+            "p50Ms": 14.68782,
+            "p95Ms": 14.68782,
+            "p99Ms": 14.68782,
+            "maxMs": 14.68782,
+            "meanMs": 14.68782
+          }
+        }
+      }
+    },
+    "writerCommandMs": {
+      "read:runtime.admission.admit": {
+        "count": 100,
+        "p50Ms": 16.347314,
+        "p95Ms": 29.037389,
+        "p99Ms": 34.630031,
+        "maxMs": 34.714169,
+        "meanMs": 15.855706979999995
+      },
+      "read:runtime.run.claim": {
+        "count": 200,
+        "p50Ms": 22.31216,
+        "p95Ms": 27.205051,
+        "p99Ms": 35.627901,
+        "maxMs": 39.70727,
+        "meanMs": 19.00190897
+      },
+      "read:model.invocation.prepare": {
+        "count": 200,
+        "p50Ms": 22.830731,
+        "p95Ms": 30.501632,
+        "p99Ms": 40.259727,
+        "maxMs": 42.946545,
+        "meanMs": 20.719426110000008
+      },
+      "read:model.invocation.dispatch": {
+        "count": 200,
+        "p50Ms": 17.691951,
+        "p95Ms": 30.509793,
+        "p99Ms": 40.82004,
+        "maxMs": 47.238202,
+        "meanMs": 19.31649465
+      },
+      "read:model.invocation.commit_response": {
+        "count": 200,
+        "p50Ms": 19.752703,
+        "p95Ms": 33.689698,
+        "p99Ms": 37.821759,
+        "maxMs": 39.693178,
+        "meanMs": 20.333542744999995
+      },
+      "read:runtime.tool.evaluate": {
+        "count": 100,
+        "p50Ms": 19.542894,
+        "p95Ms": 31.673087,
+        "p99Ms": 35.571207,
+        "maxMs": 37.580819,
+        "meanMs": 20.52309106
+      },
+      "read:runtime.tool.authorize": {
+        "count": 100,
+        "p50Ms": 15.982626,
+        "p95Ms": 19.992205,
+        "p99Ms": 26.059055,
+        "maxMs": 26.147889,
+        "meanMs": 16.462448039999998
+      },
+      "read:runtime.tool.transition": {
+        "count": 100,
+        "p50Ms": 19.934218,
+        "p95Ms": 28.078168,
+        "p99Ms": 33.83864,
+        "maxMs": 37.645304,
+        "meanMs": 19.493753519999988
+      },
+      "read:execution.prepare.register": {
+        "count": 100,
+        "p50Ms": 5.947121,
+        "p95Ms": 14.423961,
+        "p99Ms": 19.966572,
+        "maxMs": 22.104901,
+        "meanMs": 7.96403023
+      },
+      "read:execution.prepare.authorize": {
+        "count": 100,
+        "p50Ms": 11.685205,
+        "p95Ms": 27.759818,
+        "p99Ms": 36.400582,
+        "maxMs": 44.04654,
+        "meanMs": 13.80208396
+      },
+      "read:execution.start.commit": {
+        "count": 100,
+        "p50Ms": 17.938123,
+        "p95Ms": 30.222938,
+        "p99Ms": 35.681507,
+        "maxMs": 37.266733,
+        "meanMs": 17.12544443
+      },
+      "read:execution.close.with_evidence": {
+        "count": 100,
+        "p50Ms": 19.549131,
+        "p95Ms": 33.610296,
+        "p99Ms": 38.142815,
+        "maxMs": 44.272028,
+        "meanMs": 19.888161220000004
+      },
+      "read:execution.receipt.import_and_adopt": {
+        "count": 100,
+        "p50Ms": 22.693635,
+        "p95Ms": 38.596158,
+        "p99Ms": 46.931484,
+        "maxMs": 48.615645,
+        "meanMs": 22.97177968
+      },
+      "read:execution.receipt.spool_deleted": {
+        "count": 100,
+        "p50Ms": 14.152663,
+        "p95Ms": 33.756038,
+        "p99Ms": 40.111829,
+        "maxMs": 42.107948,
+        "meanMs": 17.081509020000002
+      },
+      "read:runtime.run.settle": {
+        "count": 100,
+        "p50Ms": 17.82174,
+        "p95Ms": 30.03299,
+        "p99Ms": 41.859818,
+        "maxMs": 41.893947,
+        "meanMs": 18.47356369
+      },
+      "glob:runtime.admission.admit": {
+        "count": 100,
+        "p50Ms": 14.665808,
+        "p95Ms": 23.968528,
+        "p99Ms": 33.895676,
+        "maxMs": 34.1657,
+        "meanMs": 14.657875500000003
+      },
+      "glob:runtime.run.claim": {
+        "count": 200,
+        "p50Ms": 22.037234,
+        "p95Ms": 29.623241,
+        "p99Ms": 35.527817,
+        "maxMs": 38.056353,
+        "meanMs": 19.692823884999992
+      },
+      "glob:model.invocation.prepare": {
+        "count": 200,
+        "p50Ms": 26.693077,
+        "p95Ms": 36.828917,
+        "p99Ms": 40.936255,
+        "maxMs": 46.385687,
+        "meanMs": 25.21960102500001
+      },
+      "glob:model.invocation.dispatch": {
+        "count": 200,
+        "p50Ms": 23.335684,
+        "p95Ms": 38.997117,
+        "p99Ms": 43.481945,
+        "maxMs": 49.422422,
+        "meanMs": 23.88468707999999
+      },
+      "glob:model.invocation.commit_response": {
+        "count": 200,
+        "p50Ms": 19.63571,
+        "p95Ms": 34.421872,
+        "p99Ms": 37.719625,
+        "maxMs": 39.741203,
+        "meanMs": 20.884324380000013
+      },
+      "glob:runtime.tool.evaluate": {
+        "count": 100,
+        "p50Ms": 20.08122,
+        "p95Ms": 35.548363,
+        "p99Ms": 37.81081,
+        "maxMs": 39.199358,
+        "meanMs": 21.640378599999995
+      },
+      "glob:runtime.tool.authorize": {
+        "count": 100,
+        "p50Ms": 15.995134,
+        "p95Ms": 23.919446,
+        "p99Ms": 24.150919,
+        "maxMs": 28.173973,
+        "meanMs": 17.2791014
+      },
+      "glob:runtime.tool.transition": {
+        "count": 100,
+        "p50Ms": 19.962105,
+        "p95Ms": 24.280655,
+        "p99Ms": 28.532744,
+        "maxMs": 28.631139,
+        "meanMs": 19.483981340000014
+      },
+      "glob:execution.prepare.register": {
+        "count": 100,
+        "p50Ms": 5.97224,
+        "p95Ms": 17.043107,
+        "p99Ms": 21.981768,
+        "maxMs": 24.325533,
+        "meanMs": 8.8356566
+      },
+      "glob:execution.prepare.authorize": {
+        "count": 100,
+        "p50Ms": 12.016997,
+        "p95Ms": 29.091877,
+        "p99Ms": 34.243408,
+        "maxMs": 38.91044,
+        "meanMs": 13.924059939999992
+      },
+      "glob:execution.start.commit": {
+        "count": 100,
+        "p50Ms": 18.771493,
+        "p95Ms": 26.126965,
+        "p99Ms": 43.690276,
+        "maxMs": 49.959984,
+        "meanMs": 17.13001240000001
+      },
+      "glob:execution.close.with_evidence": {
+        "count": 100,
+        "p50Ms": 21.693433,
+        "p95Ms": 38.322861,
+        "p99Ms": 43.378283,
+        "maxMs": 54.448855,
+        "meanMs": 22.101351319999996
+      },
+      "glob:execution.receipt.import_and_adopt": {
+        "count": 100,
+        "p50Ms": 20.884566,
+        "p95Ms": 32.655042,
+        "p99Ms": 37.785287,
+        "maxMs": 39.10454,
+        "meanMs": 20.340870839999994
+      },
+      "glob:execution.receipt.spool_deleted": {
+        "count": 100,
+        "p50Ms": 14.290816,
+        "p95Ms": 28.641274,
+        "p99Ms": 35.809718,
+        "maxMs": 42.276003,
+        "meanMs": 15.942552569999993
+      },
+      "glob:runtime.run.settle": {
+        "count": 100,
+        "p50Ms": 17.938135,
+        "p95Ms": 32.026329,
+        "p99Ms": 37.843879,
+        "maxMs": 37.970715,
+        "meanMs": 19.934582740000003
+      },
+      "glob:ops.alert.reconcile": {
+        "count": 1,
+        "p50Ms": 68.998754,
+        "p95Ms": 68.998754,
+        "p99Ms": 68.998754,
+        "maxMs": 68.998754,
+        "meanMs": 68.998754
+      },
+      "grep:runtime.admission.admit": {
+        "count": 100,
+        "p50Ms": 13.802644,
+        "p95Ms": 23.010698,
+        "p99Ms": 31.375714,
+        "maxMs": 37.059272,
+        "meanMs": 14.40619382999999
+      },
+      "grep:runtime.run.claim": {
+        "count": 200,
+        "p50Ms": 23.526794,
+        "p95Ms": 33.694284,
+        "p99Ms": 35.878791,
+        "maxMs": 37.705606,
+        "meanMs": 21.05618790499999
+      },
+      "grep:model.invocation.prepare": {
+        "count": 200,
+        "p50Ms": 30.987585,
+        "p95Ms": 50.674043,
+        "p99Ms": 55.041667,
+        "maxMs": 58.942428,
+        "meanMs": 31.09941372000002
+      },
+      "grep:model.invocation.dispatch": {
+        "count": 200,
+        "p50Ms": 23.461766,
+        "p95Ms": 43.530842,
+        "p99Ms": 49.506697,
+        "maxMs": 57.090853,
+        "meanMs": 25.93112098500001
+      },
+      "grep:model.invocation.commit_response": {
+        "count": 200,
+        "p50Ms": 17.685368,
+        "p95Ms": 31.919937,
+        "p99Ms": 37.458944,
+        "maxMs": 43.38822,
+        "meanMs": 19.187814359999994
+      },
+      "grep:runtime.tool.evaluate": {
+        "count": 100,
+        "p50Ms": 19.468261,
+        "p95Ms": 35.46035,
+        "p99Ms": 37.440859,
+        "maxMs": 37.717468,
+        "meanMs": 21.234523220000007
+      },
+      "grep:runtime.tool.authorize": {
+        "count": 100,
+        "p50Ms": 15.984414,
+        "p95Ms": 19.314102,
+        "p99Ms": 28.046442,
+        "maxMs": 28.101398,
+        "meanMs": 16.559537140000003
+      },
+      "grep:runtime.tool.transition": {
+        "count": 100,
+        "p50Ms": 18.146994,
+        "p95Ms": 24.115323,
+        "p99Ms": 36.012549,
+        "maxMs": 36.119397,
+        "meanMs": 18.63345658
+      },
+      "grep:execution.prepare.register": {
+        "count": 100,
+        "p50Ms": 5.968724,
+        "p95Ms": 14.517545,
+        "p99Ms": 24.525206,
+        "maxMs": 26.27485,
+        "meanMs": 8.054083839999999
+      },
+      "grep:execution.prepare.authorize": {
+        "count": 100,
+        "p50Ms": 11.30882,
+        "p95Ms": 28.010326,
+        "p99Ms": 30.03226,
+        "maxMs": 35.124283,
+        "meanMs": 13.218662490000007
+      },
+      "grep:execution.start.commit": {
+        "count": 100,
+        "p50Ms": 15.903925,
+        "p95Ms": 30.379351,
+        "p99Ms": 37.41133,
+        "maxMs": 38.263305,
+        "meanMs": 15.69591458
+      },
+      "grep:execution.close.with_evidence": {
+        "count": 100,
+        "p50Ms": 17.420752,
+        "p95Ms": 29.962381,
+        "p99Ms": 34.065518,
+        "maxMs": 35.738163,
+        "meanMs": 17.791515070000006
+      },
+      "grep:execution.receipt.import_and_adopt": {
+        "count": 100,
+        "p50Ms": 20.037147,
+        "p95Ms": 33.287658,
+        "p99Ms": 39.138919,
+        "maxMs": 42.947838,
+        "meanMs": 20.367542360000005
+      },
+      "grep:execution.receipt.spool_deleted": {
+        "count": 100,
+        "p50Ms": 14.086441,
+        "p95Ms": 30.079693,
+        "p99Ms": 38.034842,
+        "maxMs": 38.173891,
+        "meanMs": 15.209692339999998
+      },
+      "grep:runtime.run.settle": {
+        "count": 100,
+        "p50Ms": 17.889345,
+        "p95Ms": 32.072641,
+        "p99Ms": 35.987376,
+        "maxMs": 39.833433,
+        "meanMs": 18.721569810000002
+      }
+    },
+    "workerAcquireWaitMs": {
+      "read": {
+        "count": 100,
+        "p50Ms": 0.056669,
+        "p95Ms": 0.0933,
+        "p99Ms": 0.12935,
+        "maxMs": 0.163298,
+        "meanMs": 0.05962239000000003
+      },
+      "glob": {
+        "count": 100,
+        "p50Ms": 0.059119,
+        "p95Ms": 0.100859,
+        "p99Ms": 0.117129,
+        "maxMs": 0.123099,
+        "meanMs": 0.06391012000000001
+      },
+      "grep": {
+        "count": 100,
+        "p50Ms": 0.04944,
+        "p95Ms": 0.068349,
+        "p99Ms": 0.094,
+        "maxMs": 0.115149,
+        "meanMs": 0.05066343999999998
+      }
+    },
+    "workerRequestMs": {
+      "read:execution.prepare": {
+        "count": 100,
+        "p50Ms": 49.512555,
+        "p95Ms": 86.060066,
+        "p99Ms": 95.962097,
+        "maxMs": 98.985667,
+        "meanMs": 53.62864998999999
+      },
+      "read:execution.launch": {
+        "count": 100,
+        "p50Ms": 2.917544,
+        "p95Ms": 4.034313,
+        "p99Ms": 4.419631,
+        "maxMs": 4.467032,
+        "meanMs": 2.979778380000001
+      },
+      "read:execution.stop": {
+        "count": 100,
+        "p50Ms": 2.875725,
+        "p95Ms": 13.00408,
+        "p99Ms": 17.545348,
+        "maxMs": 18.776161,
+        "meanMs": 4.495040799999997
+      },
+      "read:execution.receipt_available": {
+        "count": 100,
+        "p50Ms": 18.392984,
+        "p95Ms": 22.575657,
+        "p99Ms": 24.492305,
+        "maxMs": 26.706187,
+        "meanMs": 17.804911970000006
+      },
+      "glob:execution.prepare": {
+        "count": 100,
+        "p50Ms": 50.881277,
+        "p95Ms": 81.490484,
+        "p99Ms": 92.083958,
+        "maxMs": 92.691799,
+        "meanMs": 53.19829698
+      },
+      "glob:execution.launch": {
+        "count": 100,
+        "p50Ms": 4.240309,
+        "p95Ms": 5.339124,
+        "p99Ms": 5.686345,
+        "maxMs": 6.397448,
+        "meanMs": 4.308178750000001
+      },
+      "glob:execution.stop": {
+        "count": 100,
+        "p50Ms": 2.722755,
+        "p95Ms": 13.201761,
+        "p99Ms": 17.859452,
+        "maxMs": 26.08358,
+        "meanMs": 4.854227439999997
+      },
+      "glob:execution.receipt_available": {
+        "count": 100,
+        "p50Ms": 15.763511,
+        "p95Ms": 21.650582,
+        "p99Ms": 24.195178,
+        "maxMs": 26.189743,
+        "meanMs": 15.490391390000005
+      },
+      "grep:execution.prepare": {
+        "count": 100,
+        "p50Ms": 48.408541,
+        "p95Ms": 79.639257,
+        "p99Ms": 88.85925,
+        "maxMs": 88.959422,
+        "meanMs": 50.39165011
+      },
+      "grep:execution.launch": {
+        "count": 100,
+        "p50Ms": 7.952351,
+        "p95Ms": 9.418644,
+        "p99Ms": 9.924808,
+        "maxMs": 10.234291,
+        "meanMs": 8.116431200000001
+      },
+      "grep:execution.stop": {
+        "count": 100,
+        "p50Ms": 2.760635,
+        "p95Ms": 15.232208,
+        "p99Ms": 16.073737,
+        "maxMs": 17.37505,
+        "meanMs": 4.92238345
+      },
+      "grep:execution.receipt_available": {
+        "count": 100,
+        "p50Ms": 14.28742,
+        "p95Ms": 19.413945,
+        "p99Ms": 20.176833,
+        "maxMs": 20.945438,
+        "meanMs": 14.50557262000001
+      }
+    },
+    "waveLatencyMs": {
+      "count": 75,
+      "p50Ms": 534.088354,
+      "p95Ms": 572.051997,
+      "p99Ms": 589.800254,
+      "maxMs": 589.800254,
+      "meanMs": 534.0852628800002
+    },
+    "gatewayEventLoopDelayMs": {
+      "byTool": {
+        "read": {
+          "p95": 1.545215,
+          "p99": 2.038783,
+          "max": 10.985471
+        },
+        "glob": {
+          "p95": 1.712127,
+          "p99": 2.281471,
+          "max": 4.808703
+        },
+        "grep": {
+          "p95": 1.734655,
+          "p99": 2.078719,
+          "max": 7.159807
+        }
+      },
+      "p95": 1.734655,
+      "p99": 2.281471,
+      "max": 10.985471
+    }
+  },
+  "invariants": {
+    "expectedExecutions": 336,
+    "actualExecutions": 336,
+    "uniqueResourceGroups": 336,
+    "closedSucceeded": 336,
+    "adoptedAndCleaned": 336
+  },
+  "targets": {
+    "allNativeExecutorP95Below350ms": true,
+    "criticalTransactionP95Below20ms": true,
+    "allCriticalOperationP95Below20ms": true,
+    "everyExecutionClosedAndReceiptCleaned": true
+  },
+  "limitation": "WSL2 ext4 deterministic in-process Mock Provider; excludes upstream network and 4-core/8-GiB/local-SSD reference host; not release acceptance."
+}

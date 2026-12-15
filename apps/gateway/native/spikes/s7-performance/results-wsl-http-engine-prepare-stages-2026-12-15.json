@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "method": "QORKBOT_PREP_TIMINGS_PATH around SandboxedEngineSession.prepare",
+  "samples": 336,
+  "stages": {
+    "profileValidationMs": {
+      "count": 336,
+      "p50Ms": 0.25,
+      "p95Ms": 0.35,
+      "maxMs": 50.85
+    },
+    "pathValidationMs": {
+      "count": 336,
+      "p50Ms": 0.08,
+      "p95Ms": 0.15,
+      "maxMs": 0.23
+    },
+    "engineSpawnToReadyMs": {
+      "count": 336,
+      "p50Ms": 46.15,
+      "p95Ms": 81.53,
+      "maxMs": 95.39
+    },
+    "boundaryVerificationMs": {
+      "count": 336,
+      "p50Ms": 0.48,
+      "p95Ms": 0.73,
+      "maxMs": 20.57
+    },
+    "totalMs": {
+      "count": 336,
+      "p50Ms": 48.86,
+      "p95Ms": 84.7,
+      "maxMs": 107.77
+    }
+  },
+  "limitations": [
+    "WSL2/ext4 deterministic Mock Provider benchmark",
+    "timings include systemd transient service startup and sandboxed Engine readiness",
+    "not a production-host or real-provider acceptance"
+  ]
+}
