@@ -13,6 +13,49 @@ type HistoryMessageReference = { kind: 'message'; id: string; digest: string } |
 type StoredContextSnapshot = ContextSnapshot & { historyMessageRefs?: unknown };
 const REQUEST_SNAPSHOT_COMPRESSION_THRESHOLD_BYTES = 4_096;
 const MAX_REQUEST_SNAPSHOT_BYTES = 8 * 1024 * 1024;
+const RUN_INPUT_SNAPSHOT_COMPRESSION_THRESHOLD_BYTES = 4_096;
+const MAX_RUN_INPUT_SNAPSHOT_BYTES = 8 * 1024 * 1024;
+
+export function serializeRunInputSnapshot(value: unknown): string {
+  const serialized = JSON.stringify(value);
+  const bytes = Buffer.from(serialized, 'utf8');
+  if (bytes.byteLength <= RUN_INPUT_SNAPSHOT_COMPRESSION_THRESHOLD_BYTES) return serialized;
+  const compressed = deflateSync(bytes);
+  const envelope = JSON.stringify({
+    kind: 'compressed_run_input_snapshot', version: 1, encoding: 'deflate-base64',
+    byteLength: bytes.byteLength, sha256: createHash('sha256').update(bytes).digest('hex'),
+    data: compressed.toString('base64'),
+  });
+  return Buffer.byteLength(envelope, 'utf8') < bytes.byteLength * 0.9 ? envelope : serialized;
+}
+
+export function parseRunInputSnapshot(serialized: string): StoredContextSnapshot {
+  const parsed = JSON.parse(serialized) as unknown;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+    || (parsed as Row).kind !== 'compressed_run_input_snapshot') {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Run input snapshot is invalid.');
+    return parsed as StoredContextSnapshot;
+  }
+  const envelope = parsed as Row;
+  if (envelope.version !== 1 || envelope.encoding !== 'deflate-base64'
+    || !Number.isSafeInteger(envelope.byteLength) || Number(envelope.byteLength) < 0
+    || Number(envelope.byteLength) > MAX_RUN_INPUT_SNAPSHOT_BYTES
+    || typeof envelope.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(envelope.sha256)
+    || typeof envelope.data !== 'string' || envelope.data.length > MAX_RUN_INPUT_SNAPSHOT_BYTES * 2) {
+    throw new Error('Compressed Run input snapshot metadata is invalid.');
+  }
+  const compressed = Buffer.from(envelope.data, 'base64');
+  if (compressed.toString('base64') !== envelope.data) throw new Error('Compressed Run input snapshot encoding is invalid.');
+  let bytes: Buffer;
+  try { bytes = inflateSync(compressed, { maxOutputLength: MAX_RUN_INPUT_SNAPSHOT_BYTES }); }
+  catch (error) { throw new Error('Compressed Run input snapshot cannot be inflated.', { cause: error }); }
+  if (bytes.byteLength !== envelope.byteLength || createHash('sha256').update(bytes).digest('hex') !== envelope.sha256) {
+    throw new Error('Compressed Run input snapshot digest does not match.');
+  }
+  const value = JSON.parse(bytes.toString('utf8')) as unknown;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Decompressed Run input snapshot is invalid.');
+  return value as StoredContextSnapshot;
+}
 
 export function serializeModelInvocationSnapshot(value: unknown): string {
   const serialized = JSON.stringify(value);
@@ -192,7 +235,7 @@ function compactAndResolveRunHistory(
     });
     const compact = { ...originalSnapshot, messages: [], historyMessageRefs: refs };
     const changed = db.prepare("UPDATE runs SET input_snapshot=? WHERE id=? AND status='running' AND input_snapshot=?")
-      .run(JSON.stringify(compact), runId, String(run.input_snapshot));
+      .run(serializeRunInputSnapshot(compact), runId, String(run.input_snapshot));
     if (changed.changes !== 1) throw new Error('Run history snapshot changed during compaction.');
     snapshot = compact;
   }
@@ -207,7 +250,7 @@ export function registerModelInvocationStorageCommands(processor: StorageWriteCo
     const unresolved = Number(db.prepare("SELECT COUNT(*) AS n FROM model_invocations WHERE run_id=? AND status IN ('prepared','invoking','unknown')").get(input.runId)?.n);
     if (unresolved > 0) throw new Error('Run has an unresolved model invocation; automatic retry is unsafe.');
     if (typeof run.input_snapshot !== 'string') throw new Error('Run has no immutable input snapshot.');
-    const snapshot = JSON.parse(run.input_snapshot) as StoredContextSnapshot;
+    const snapshot = parseRunInputSnapshot(run.input_snapshot);
     const { snapshot: resolvedSnapshot } = compactAndResolveRunHistory(db, run, snapshot);
     const staged = db.prepare("SELECT m.id,m.run_id AS runId,r.admission_sequence AS admissionSequence,m.message_ordinal AS messageOrdinal,m.role,m.source,m.content,m.tool_call_id AS toolCallId,t.provider_tool_call_id AS providerToolCallId,(SELECT json_group_array(json_object('providerToolCallId',tc.provider_tool_call_id,'name',tc.tool_name,'arguments',json(tc.arguments))) FROM tool_calls tc WHERE tc.invocation_id=m.model_invocation_id) AS toolCalls,m.provenance,m.content_trust AS contentTrust,m.instruction_authority AS instructionAuthority,t.logical_result AS logicalResult,er.execution_id AS resultReceiptExecutionId,er.payload AS resultReceiptPayload,er.adopted_at AS resultReceiptAdoptedAt FROM messages m JOIN runs r ON r.id=m.run_id LEFT JOIN tool_calls t ON t.id=m.tool_call_id LEFT JOIN execution_receipts er ON er.execution_id=t.selected_execution_id AND er.adopted_at IS NOT NULL WHERE m.run_id=? AND m.visibility='staged' ORDER BY m.message_ordinal").all(input.runId) as Row[];
     for (const row of staged) {

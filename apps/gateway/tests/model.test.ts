@@ -17,7 +17,7 @@ import { RecoveryGate } from '../src/modules/recovery/recovery-gate.js';
 import { BudgetReconciliationService } from '../src/modules/ops/budget-reconciliation.js';
 import { StorageWriteCommandProcessor } from '../src/modules/store/storage-write-processor.js';
 import { StorageWriteCommandQueue } from '../src/modules/store/storage-write-command-queue.js';
-import { parseModelInvocationSnapshot, registerModelInvocationStorageCommands, serializeModelInvocationSnapshot } from '../src/modules/model/model-invocation-storage.js';
+import { parseModelInvocationSnapshot, parseRunInputSnapshot, registerModelInvocationStorageCommands, serializeModelInvocationSnapshot, serializeRunInputSnapshot } from '../src/modules/model/model-invocation-storage.js';
 
 let dataDir: string;
 let store: GatewayStore;
@@ -61,6 +61,17 @@ describe('A4 model invocation persistence', () => {
     adapters.register(adapter, 'mock');
     return new ModelInvocationService(store, adapter, undefined, tools, Date.now, reservationMicros, timeoutMs, new ModelRoutingCatalog(store), adapters, pricing, undefined, modelWrites);
   };
+  it('compresses large Run input snapshots losslessly and reads legacy JSON', () => {
+    const snapshot = { messages: [{ role: 'user', content: 'run-input-snapshot-'.repeat(3_000) }] };
+    const serialized = serializeRunInputSnapshot(snapshot);
+    expect(JSON.parse(serialized)).toMatchObject({ kind: 'compressed_run_input_snapshot', version: 1, encoding: 'deflate-base64' });
+    expect(Buffer.byteLength(serialized)).toBeLessThan(Buffer.byteLength(JSON.stringify(snapshot)) / 2);
+    expect(parseRunInputSnapshot(serialized)).toEqual(snapshot);
+    expect(parseRunInputSnapshot(JSON.stringify(snapshot))).toEqual(snapshot);
+    const damaged = JSON.parse(serialized) as Record<string, unknown>;
+    damaged.sha256 = '0'.repeat(64);
+    expect(() => parseRunInputSnapshot(JSON.stringify(damaged))).toThrow(/digest does not match/i);
+  });
   it('compresses large invocation snapshots losslessly and rejects corrupted data while reading legacy JSON', () => {
     const snapshot = { protocolVersion: '1', request: { messages: [{ role: 'user', content: 'history-snapshot-'.repeat(3_000) }] } };
     const serialized = serializeModelInvocationSnapshot(snapshot);
@@ -77,9 +88,9 @@ describe('A4 model invocation persistence', () => {
       db.prepare("UPDATE channel_models SET capabilities=? WHERE channel_id='fixture'")
         .run(JSON.stringify({ supported: ['text', 'streaming', 'tools'] }));
       const row = db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId) as { input_snapshot: string };
-      const snapshot = JSON.parse(row.input_snapshot) as { permissionProfile?: Record<string, unknown> };
+      const snapshot = parseRunInputSnapshot(row.input_snapshot) as { permissionProfile?: Record<string, unknown> };
       snapshot.permissionProfile = { tools: { read: true, write: true, edit: true } };
-      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(JSON.stringify(snapshot), runId);
+      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
     });
     let exposedTools: string[] = [];
     const adapter = scriptedAdapter('quota-hidden-mutation-tools', async function* (request) {
@@ -101,12 +112,12 @@ describe('A4 model invocation persistence', () => {
     const historyContent = 'history-reference-fixture-'.repeat(800);
     store.transaction((db) => {
       const run = db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId) as { input_snapshot: string };
-      const snapshot = JSON.parse(run.input_snapshot) as { messages: Array<Record<string, unknown>> };
+      const snapshot = parseRunInputSnapshot(run.input_snapshot) as { messages: Array<Record<string, unknown>> };
       const message = snapshot.messages[0]!;
       const messageId = String(message.id);
       message.content = historyContent;
       db.prepare('UPDATE messages SET content=? WHERE id=?').run(historyContent, messageId);
-      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(JSON.stringify(snapshot), runId);
+      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
     });
 
     const requests: Array<{ messages: Array<{ role: string; content: Array<{ type: string; text?: string }> }> }> = [];
@@ -118,7 +129,7 @@ describe('A4 model invocation persistence', () => {
     const service = serviceFor(adapter);
     await service.invoke(runId);
 
-    const compacted = store.read((db) => JSON.parse(String(db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId)?.input_snapshot)) as {
+    const compacted = store.read((db) => parseRunInputSnapshot(String(db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId)?.input_snapshot)) as {
       messages: unknown[]; historyMessageRefs: Array<{ kind: string; id: string; digest: string }>;
     });
     expect(compacted.messages).toEqual([]);

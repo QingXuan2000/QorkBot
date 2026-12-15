@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { GatewayStore } from '../store/sqlite-store.js';
 import type { CanonicalModelAdapter, ProviderStateContinuation } from './service.js';
 import { ModelGatewayService } from './service.js';
-import { parseModelInvocationSnapshot } from './model-invocation-storage.js';
+import { parseModelInvocationSnapshot, parseRunInputSnapshot } from './model-invocation-storage.js';
 
 import { ModelRequestSchema, type JsonValue, type ModelRequest as QmpRequest, type ModelUsage as QmpUsage } from './protocol/index.js';
 import { ContextBuilder, type ContextSnapshot } from './context-builder.js';
@@ -208,7 +208,7 @@ export class ModelInvocationService {
     const runRequestsMutation = this.store.read((db) => {
       const snapshot = db.prepare('SELECT input_snapshot FROM runs WHERE id=? AND status=?').get(runId, 'running') as Row | undefined;
       if (typeof snapshot?.input_snapshot !== 'string') return false;
-      const input = JSON.parse(String(snapshot.input_snapshot)) as ContextSnapshot;
+      const input = parseRunInputSnapshot(String(snapshot.input_snapshot)) as ContextSnapshot;
       const allowedTools = permittedToolNames(input.permissionProfile?.tools);
       return mutationTools.some((tool) => allowedTools.has(tool.name));
     });
@@ -222,7 +222,7 @@ export class ModelInvocationService {
     const model = this.store.read((db) => {
       const row = db.prepare('SELECT input_snapshot,checkpoint FROM runs WHERE id=? AND status=?').get(runId, 'running') as Row | undefined;
       if (!row || typeof row.input_snapshot !== 'string') throw new Error('Run has no immutable input snapshot.');
-      const snapshot = JSON.parse(String(row.input_snapshot)) as ContextSnapshot;
+      const snapshot = parseRunInputSnapshot(String(row.input_snapshot)) as ContextSnapshot;
       const allowedTools = permittedToolNames(snapshot.permissionProfile?.tools);
       const checkpoint=JSON.parse(String(row.checkpoint||'{}')) as Row;
       return { model: String(snapshot.model), requiresTools: tools.some((tool) => allowedTools.has(tool.name)), affinity:checkpoint.modelRouteAffinity as ResolvedModelRoute|undefined };
@@ -253,7 +253,7 @@ export class ModelInvocationService {
     const requiresTools = this.store.read((db) => {
       const row = db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId) as Row | undefined;
       if (!row || typeof row.input_snapshot !== 'string') return false;
-      const snapshot = JSON.parse(row.input_snapshot) as ContextSnapshot;
+      const snapshot = parseRunInputSnapshot(row.input_snapshot) as ContextSnapshot;
       const allowedTools = permittedToolNames(snapshot.permissionProfile?.tools);
       return tools.some((tool) => allowedTools.has(tool.name));
     });

@@ -25,6 +25,7 @@ import { registerRuntimeStorageCommands } from '../src/modules/runtime/storage-c
 import { ModelAdapterRegistry, type CanonicalModelAdapter } from '../src/modules/model/service.js';
 import type { ModelEvent } from '../src/modules/model/protocol/index.js';
 import { registerModelInvocationStorageCommands } from '../src/modules/model/model-invocation-storage.js';
+import { parseRunInputSnapshot, serializeRunInputSnapshot } from '../src/modules/model/model-invocation-storage.js';
 import { registerExecutionStorageCommands } from '../src/modules/execution/storage-commands.js';
 
 let dataDir: string;
@@ -288,9 +289,9 @@ describe('A5 Agent Loop, governance, and recovery', () => {
     });
     store.transaction((db) => {
       const row = db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId) as { input_snapshot: string };
-      const snapshot = JSON.parse(row.input_snapshot);
+      const snapshot = parseRunInputSnapshot(row.input_snapshot);
       snapshot.permissionProfile = { tools: { read: true } };
-      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(JSON.stringify(snapshot), runId);
+      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
     });
     const executor = {
       async execute({ toolCallId }: { toolCallId: string }) {
@@ -331,9 +332,9 @@ describe('A5 Agent Loop, governance, and recovery', () => {
     });
     store.transaction((db) => {
       const row = db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId) as { input_snapshot: string };
-      const snapshot = JSON.parse(row.input_snapshot);
+      const snapshot = parseRunInputSnapshot(row.input_snapshot);
       snapshot.permissionProfile = { tools: { stat: true } };
-      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(JSON.stringify(snapshot), runId);
+      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
     });
     const executor = {
       async execute({ toolCallId }: { toolCallId: string }) {
@@ -372,11 +373,11 @@ describe('A5 Agent Loop, governance, and recovery', () => {
         const run = db.prepare('SELECT permission_profile_id AS profileId,input_snapshot FROM runs WHERE id=?').get(runId) as {
           profileId: string; input_snapshot: string;
         };
-        const snapshot = JSON.parse(run.input_snapshot) as Record<string, unknown>;
+        const snapshot = parseRunInputSnapshot(run.input_snapshot) as unknown as Record<string, unknown>;
         snapshot.permissionProfile = { tools: { write: true } };
         db.prepare('UPDATE bots SET workspace_path=? WHERE id=?').run(workspace, 'bot-loop');
         db.prepare('UPDATE permission_profiles SET profile=? WHERE id=?').run(JSON.stringify({ tools: { write: true } }), run.profileId);
-        db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(JSON.stringify(snapshot), runId);
+        db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
       });
       workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000,
         receiptSpoolDirectory: join(dataDir, 'execution', 'receipts') });
@@ -416,11 +417,11 @@ describe('A5 Agent Loop, governance, and recovery', () => {
         const run = db.prepare('SELECT permission_profile_id AS profileId,input_snapshot FROM runs WHERE id=?').get(runId) as {
           profileId: string; input_snapshot: string;
         };
-        const snapshot = JSON.parse(run.input_snapshot);
+        const snapshot = parseRunInputSnapshot(run.input_snapshot);
         snapshot.permissionProfile = { tools: { read: true } };
         db.prepare('UPDATE bots SET workspace_path=? WHERE id=?').run(workspace, 'bot-loop');
         db.prepare('UPDATE permission_profiles SET profile=? WHERE id=?').run(JSON.stringify({ tools: { read: true } }), run.profileId);
-        db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(JSON.stringify(snapshot), runId);
+        db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
       });
       workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDir, 'execution', 'receipts') });
       const executor = new NativeReadExecutor(store, dataDir, workerPool);
@@ -470,11 +471,11 @@ describe('A5 Agent Loop, governance, and recovery', () => {
         const run = db.prepare('SELECT permission_profile_id AS profileId,input_snapshot FROM runs WHERE id=?').get(runId) as {
           profileId: string; input_snapshot: string;
         };
-        const snapshot = JSON.parse(run.input_snapshot);
+        const snapshot = parseRunInputSnapshot(run.input_snapshot);
         snapshot.permissionProfile = { tools: { list: true } };
         db.prepare('UPDATE bots SET workspace_path=? WHERE id=?').run(workspace, 'bot-loop');
         db.prepare('UPDATE permission_profiles SET profile=? WHERE id=?').run(JSON.stringify({ tools: { list: true } }), run.profileId);
-        db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(JSON.stringify(snapshot), runId);
+        db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
       });
       workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDir, 'execution', 'receipts') });
       const executor = new NativeReadExecutor(store, dataDir, workerPool);
@@ -512,11 +513,11 @@ describe('A5 Agent Loop, governance, and recovery', () => {
         const run = db.prepare('SELECT permission_profile_id AS profileId,input_snapshot FROM runs WHERE id=?').get(runId) as {
           profileId: string; input_snapshot: string;
         };
-        const snapshot = JSON.parse(run.input_snapshot);
+        const snapshot = parseRunInputSnapshot(run.input_snapshot);
         snapshot.permissionProfile = { tools: { glob: true } };
         db.prepare('UPDATE bots SET workspace_path=? WHERE id=?').run(workspace, 'bot-loop');
         db.prepare('UPDATE permission_profiles SET profile=? WHERE id=?').run(JSON.stringify({ tools: { glob: true } }), run.profileId);
-        db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(JSON.stringify(snapshot), runId);
+        db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
       });
       workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDir, 'execution', 'receipts') });
       const executor = new NativeReadExecutor(store, dataDir, workerPool);
@@ -554,11 +555,11 @@ describe('A5 Agent Loop, governance, and recovery', () => {
         const run = db.prepare('SELECT permission_profile_id AS profileId,input_snapshot FROM runs WHERE id=?').get(runId) as {
           profileId: string; input_snapshot: string;
         };
-        const snapshot = JSON.parse(run.input_snapshot);
+        const snapshot = parseRunInputSnapshot(run.input_snapshot);
         snapshot.permissionProfile = { tools: { grep: true } };
         db.prepare('UPDATE bots SET workspace_path=? WHERE id=?').run(workspace, 'bot-loop');
         db.prepare('UPDATE permission_profiles SET profile=? WHERE id=?').run(JSON.stringify({ tools: { grep: true } }), run.profileId);
-        db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(JSON.stringify(snapshot), runId);
+        db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
       });
       workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDir, 'execution', 'receipts') });
       const executor = new NativeReadExecutor(store, dataDir, workerPool);
@@ -596,11 +597,11 @@ describe('A5 Agent Loop, governance, and recovery', () => {
         const run = db.prepare('SELECT permission_profile_id AS profileId,input_snapshot FROM runs WHERE id=?').get(runId) as {
           profileId: string; input_snapshot: string;
         };
-        const snapshot = JSON.parse(run.input_snapshot);
+        const snapshot = parseRunInputSnapshot(run.input_snapshot);
         snapshot.permissionProfile = { tools: { bash: true, bash_process: true } };
         db.prepare('UPDATE bots SET workspace_path=? WHERE id=?').run(workspace, 'bot-loop');
         db.prepare('UPDATE permission_profiles SET profile=? WHERE id=?').run(JSON.stringify({ tools: { bash: true, bash_process: true } }), run.profileId);
-        db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(JSON.stringify(snapshot), runId);
+        db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
       });
       workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDir, 'execution', 'receipts') });
       const executor = new NativeReadExecutor(store, dataDir, workerPool);
@@ -627,9 +628,9 @@ describe('A5 Agent Loop, governance, and recovery', () => {
   it('denies tools by default and fails closed when the denied-call budget is exhausted', async () => {
     store.transaction((db) => {
       const row = db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId) as { input_snapshot: string };
-      const snapshot = JSON.parse(row.input_snapshot);
+      const snapshot = parseRunInputSnapshot(row.input_snapshot);
       snapshot.permissionProfile = {};
-      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(JSON.stringify(snapshot), runId);
+      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
     });
     const loop = service(twoTurnToolProvider(), { denied: 1 });
     expect(await loop.run(runId)).toMatchObject({ runId, status: 'failed' });
@@ -824,7 +825,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
       const raw = String(db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId)?.input_snapshot);
       const snapshot = JSON.parse(raw);
       snapshot.permissionProfile = { askTools: ['mock.echo'] };
-      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(JSON.stringify(snapshot), runId);
+      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
     });
     const loop = service(twoTurnToolProvider());
     expect(await loop.run(runId)).toMatchObject({ runId, status: 'awaiting_approval' });
@@ -840,7 +841,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
       const raw = String(db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId)?.input_snapshot);
       const snapshot = JSON.parse(raw);
       snapshot.permissionProfile = { askTools: ['mock.echo'] };
-      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(JSON.stringify(snapshot), runId);
+      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
     });
     let providerCalls = 0;
     const adapter = scriptedAdapter('approval-recovery', async function* () {
@@ -1008,7 +1009,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
       const raw = String(db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId)?.input_snapshot);
       const snapshot = JSON.parse(raw);
       snapshot.permissionProfile = { askTools: ['mock.echo'] };
-      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(JSON.stringify(snapshot), runId);
+      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
     });
     const adapter = twoTurnToolProvider();
     const adapters = new ModelAdapterRegistry(); adapters.register(adapter, 'mock');
