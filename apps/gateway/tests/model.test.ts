@@ -112,6 +112,11 @@ describe('A4 model invocation persistence', () => {
     expect(canonicalRequest.requestId).toBeTruthy();
     expect(canonicalRequest.messages[0]?.content).toEqual([{ type: 'text', text: 'Be useful.' }]);
     expect(JSON.stringify(canonicalRequest)).not.toContain('costMicros');
+    const attemptSnapshot = store.read((db) => db.prepare('SELECT request_snapshot AS snapshot,request_digest AS digest FROM model_attempts WHERE invocation_id=? AND attempt_number=1').get(result.invocationId)) as { snapshot: string; digest: string };
+    expect(JSON.parse(attemptSnapshot.snapshot)).toEqual({ kind: 'invocation_request_ref', invocationId: result.invocationId });
+    expect(attemptSnapshot.digest).toBe(store.read((db) => db.prepare('SELECT request_digest FROM model_invocations WHERE id=?').get(result.invocationId)?.request_digest));
+    const invocationSnapshot = String(store.read((db) => db.prepare('SELECT request_snapshot FROM model_invocations WHERE id=?').get(result.invocationId)?.request_snapshot));
+    expect(Buffer.byteLength(invocationSnapshot)).toBeGreaterThan(Buffer.byteLength(attemptSnapshot.snapshot) * 5);
     expect(result.toolCallIds).toHaveLength(1);
     expect(store.read((db) => db.prepare('SELECT status, transport_status, usage_status FROM model_invocations WHERE id=?').get(result.invocationId)))
       .toEqual({ status: 'completed', transport_status: 'succeeded', usage_status: 'reported' });
@@ -262,6 +267,9 @@ describe('A4 model invocation persistence', () => {
       ]);
     expect(store.read((db) => db.prepare('SELECT response_snapshot FROM model_attempts WHERE invocation_id=? AND attempt_number=1').get(result.invocationId)?.response_snapshot))
       .toBe(JSON.stringify({ failure: { code: 'http_503', upstreamStatus: 503, retryAfterMs: 0 } }));
+    const requestSnapshots = store.read((db) => db.prepare('SELECT attempt_number AS attemptNumber,request_snapshot AS snapshot FROM model_attempts WHERE invocation_id=? ORDER BY attempt_number').all(result.invocationId)) as Array<{ attemptNumber: number; snapshot: string }>;
+    expect(JSON.parse(requestSnapshots[0]!.snapshot)).toEqual({ kind: 'invocation_request_ref', invocationId: result.invocationId });
+    expect(JSON.parse(requestSnapshots[1]!.snapshot)).toMatchObject({ protocolVersion: '1', invocationId: result.invocationId, model: 'mock/fallback' });
     expect(store.read((db) => db.prepare(`SELECT u.usage_status AS usageStatus,a.attempt_number AS attemptNumber,a.reserved_micros AS reservedMicros,
         u.input_tokens AS inputTokens,u.output_tokens AS outputTokens
       FROM model_attempt_usage u JOIN model_attempts a ON a.id=u.attempt_id WHERE a.invocation_id=? ORDER BY a.attempt_number`).all(result.invocationId)))

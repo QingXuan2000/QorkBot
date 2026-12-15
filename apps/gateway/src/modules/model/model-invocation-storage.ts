@@ -1,0 +1,342 @@
+import { permittedToolNames } from './permitted-tools.js';
+import { createHash, randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import type { StorageWriteCommandProcessor } from '../store/storage-write-processor.js';
+import { JsonValueSchema, ModelRequestSchema, ModelUsageSchema } from './protocol/index.js';
+import { ContextBuilder, ContextLimitError, type ContextSnapshot } from './context-builder.js';
+import type { ProviderStateStore } from './provider-state-store.js';
+
+type Row = Record<string, unknown>;
+const failureSchema = z.strictObject({ category: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/), code: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/), upstreamStatus: z.number().int().min(100).max(599).optional(), retryAfterMs: z.number().int().nonnegative().optional() });
+const baseInvocationSchema = z.strictObject({ runId: z.string().min(1), invocationId: z.string().min(1), now: z.number().int().nonnegative() });
+const dispatchSchema = baseInvocationSchema.extend({ deadlineMs: z.number().int().positive() });
+const pricingSchema = z.strictObject({ channelModelId: z.string().min(1), revision: z.number().int().positive(), currency: z.string().length(3),
+  inputMicrosPerMillion: z.number().int().nonnegative(), outputMicrosPerMillion: z.number().int().nonnegative(),
+  cachedInputMicrosPerMillion: z.number().int().nonnegative().nullable(), effectiveAt: z.number().int().nonnegative(), createdAt: z.number().int().nonnegative() });
+const routeSchema = z.strictObject({
+  logicalModelId: z.string().min(1), providerId: z.string().min(1), baseUrl: z.string().min(1), channelId: z.string().min(1),
+  channelRevision: z.number().int().positive(), channelModelId: z.string().min(1),
+  protocol: z.enum(['mock', 'openai-responses', 'openai-chat', 'anthropic-messages', 'google-generate-content']),
+  upstreamModelId: z.string().min(1), credentialRef: z.string().nullable(), adapterConfig: z.record(z.string(), z.unknown()),
+  capabilities: z.array(z.enum(['text', 'tools', 'vision', 'json', 'streaming', 'reasoning'])),
+  contextWindow: z.number().int().positive().optional(), maxOutputTokens: z.number().int().positive().optional(),
+  timeoutMs: z.number().int().positive(),
+  attemptLimit: z.number().int().positive(), routingStrategy: z.enum(['fixed', 'priority', 'weighted']), allowFailover: z.boolean(),
+  allowCrossProviderFailover: z.boolean(), maxConcurrentRequests: z.number().int().positive().nullable(), pricing: pricingSchema.optional(),
+});
+const retrySchema = z.strictObject({
+  runId: z.string().min(1), invocationId: z.string().min(1), attemptNumber: z.number().int().positive(),
+  route: routeSchema, request: ModelRequestSchema, reservationMicros: z.number().int().nonnegative(), now: z.number().int().nonnegative(),
+});
+const toolDescriptorSchema = z.strictObject({ name: z.string().min(1).max(128), description: z.string().max(4096), parameters: z.record(z.string(), z.unknown()) });
+const prepareSchema = z.strictObject({ runId: z.string().min(1), route: routeSchema, tools: z.array(toolDescriptorSchema).max(128),
+  contextCharacterLimit: z.number().int().min(1_000).max(1_000_000), reservationMicros: z.number().int().nonnegative(), now: z.number().int().nonnegative() });
+const MAX_STAGED_RESPONSE_BYTES = 8 * 1024 * 1024;
+const responseChunkSchema = z.strictObject({ invocationId: z.string().min(1), attemptNumber: z.number().int().positive(), chunkIndex: z.number().int().nonnegative(),
+  chunkCount: z.number().int().positive().max(64), payloadSha256: z.string().regex(/^[a-f0-9]{64}$/), chunkBase64: z.string().min(1).max(220_000), now: z.number().int().nonnegative() });
+const responseCommitSchema = z.strictObject({ runId: z.string().min(1), invocationId: z.string().min(1), attemptNumber: z.number().int().positive(),
+  route: routeSchema, requestHistoryDigest: z.string().regex(/^[a-f0-9]{64}$/), usage: ModelUsageSchema.nullable(), estimatedCost: z.number().int().nonnegative().nullable(),
+  toolCallIds: z.array(z.string().uuid()).max(128), preserveAffinity: z.boolean(), payloadSha256: z.string().regex(/^[a-f0-9]{64}$/),
+  inlineBase64: z.string().min(1).max(32768).optional(), chunkCount: z.number().int().positive().max(64), now: z.number().int().nonnegative() });
+const responsePayloadSchema = z.strictObject({ text: z.string(), calls: z.array(z.strictObject({ providerToolCallId: z.string().min(1), name: z.string().min(1), arguments: z.record(z.string(), JsonValueSchema) })).max(128),
+  providerStatePayload: JsonValueSchema.optional() });
+const retryableFailureSchema = z.strictObject({ invocationId: z.string().min(1), channelId: z.string().min(1), attemptNumber: z.number().int().positive(),
+  failure: z.strictObject({ code: z.string().min(1), upstreamStatus: z.number().int().min(100).max(599), retryAfterMs: z.number().int().nonnegative().optional() }), now: z.number().int().nonnegative() });
+const knownFailureSchema = baseInvocationSchema.extend({ failure: z.strictObject({ category: z.string().min(1), code: z.string().min(1), upstreamStatus: z.number().int().min(100).max(599) }) });
+const unknownSchema = baseInvocationSchema.extend({ providerFailure: failureSchema.optional() });
+const rejectedSchema = baseInvocationSchema.extend({ attemptNumber: z.number().int().positive(), channelId: z.string().min(1), providerFailure: failureSchema.extend({ upstreamStatus: z.number().int().min(400).max(599) }) });
+
+function configuredProviderOptions(route: z.infer<typeof routeSchema>): Record<string, Record<string, import('./protocol/index.js').JsonValue>> | undefined {
+  const models = route.adapterConfig.models;
+  if (!Array.isArray(models)) return undefined;
+  const model = models.find((value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+    && (value as Record<string, unknown>).id === route.upstreamModelId) as Record<string, unknown> | undefined;
+  const options = model?.providerOptions;
+  if (options === null || typeof options !== 'object' || Array.isArray(options)) return undefined;
+  const selected = (options as Record<string, unknown>)[route.protocol];
+  if (selected === null || typeof selected !== 'object' || Array.isArray(selected)) return undefined;
+  return { [route.protocol]: selected as Record<string, import('./protocol/index.js').JsonValue> };
+}
+
+export function registerModelInvocationStorageCommands(processor: StorageWriteCommandProcessor, getProviderStates: () => ProviderStateStore | undefined = () => undefined): void {
+  processor.register('model.invocation.prepare', (value) => prepareSchema.parse(value), (db, input) => {
+    const run = db.prepare('SELECT id,bot_id,context_version,status,input_snapshot,trigger_snapshot,checkpoint FROM runs WHERE id=?').get(input.runId) as Row | undefined;
+    if (!run || run.status !== 'running') throw new Error('Run does not exist in running state.');
+    const unresolved = Number(db.prepare("SELECT COUNT(*) AS n FROM model_invocations WHERE run_id=? AND status IN ('prepared','invoking','unknown')").get(input.runId)?.n);
+    if (unresolved > 0) throw new Error('Run has an unresolved model invocation; automatic retry is unsafe.');
+    if (typeof run.input_snapshot !== 'string') throw new Error('Run has no immutable input snapshot.');
+    const snapshot = JSON.parse(run.input_snapshot) as ContextSnapshot;
+    const staged = db.prepare("SELECT m.id,m.run_id AS runId,r.admission_sequence AS admissionSequence,m.message_ordinal AS messageOrdinal,m.role,m.source,m.content,m.tool_call_id AS toolCallId,t.provider_tool_call_id AS providerToolCallId,(SELECT json_group_array(json_object('providerToolCallId',tc.provider_tool_call_id,'name',tc.tool_name,'arguments',json(tc.arguments))) FROM tool_calls tc WHERE tc.invocation_id=m.model_invocation_id) AS toolCalls,m.provenance,m.content_trust AS contentTrust,m.instruction_authority AS instructionAuthority,t.logical_result AS logicalResult FROM messages m JOIN runs r ON r.id=m.run_id LEFT JOIN tool_calls t ON t.id=m.tool_call_id WHERE m.run_id=? AND m.visibility='staged' ORDER BY m.message_ordinal").all(input.runId) as Row[];
+    const reservedOutputTokens = input.route.maxOutputTokens ?? 0;
+    if (input.route.contextWindow !== undefined && reservedOutputTokens >= input.route.contextWindow) throw new ContextLimitError('token_limit');
+    const built = new ContextBuilder(input.contextCharacterLimit).build(snapshot, staged, {
+      ...(input.route.contextWindow === undefined ? {} : { maxInputTokens: input.route.contextWindow - reservedOutputTokens }),
+    });
+    const allowedTools = permittedToolNames(snapshot.permissionProfile?.tools);
+    const invocationId = randomUUID();
+    const providerOptions = configuredProviderOptions(input.route);
+    const request = ModelRequestSchema.parse({
+      protocolVersion: '1', requestId: randomUUID(), invocationId, model: input.route.upstreamModelId,
+      messages: built.messages.map((message, index) => {
+        const content = message.role === 'tool'
+          ? [{ type: 'tool_result' as const, result: { callId: message.toolCallId ?? 'unknown-tool-call',
+              content: [{ type: 'text' as const, text: message.content }], isError: false } }]
+          : [{ type: 'text' as const, text: message.content }, ...(message.toolCalls ?? []).map((call) => ({
+              type: 'tool_call' as const, call: { id: call.providerToolCallId, name: call.name, arguments: call.arguments as Record<string, import('./protocol/index.js').JsonValue> },
+            }))];
+        return { id: 'context-' + index, role: message.role, content };
+      }),
+      tools: input.tools.filter((tool) => allowedTools.has(tool.name)).map((tool) => ({
+        name: tool.name, description: tool.description, inputSchema: tool.parameters as Record<string, import('./protocol/index.js').JsonValue>,
+      })),
+      ...(providerOptions ? { providerOptions } : {}),
+    });
+    const { route } = input;
+    if (route.maxConcurrentRequests !== null) {
+      const active = Number(db.prepare("SELECT COUNT(*) AS n FROM model_attempts WHERE channel_id=? AND status IN ('prepared','dispatched')").get(route.channelId)?.n);
+      if (active >= route.maxConcurrentRequests) throw new Error('NoAvailableChannel: Channel reached its concurrency limit before dispatch.');
+    }
+    const ordinal = Number(db.prepare('SELECT COALESCE(MAX(ordinal),0)+1 AS n FROM model_invocations WHERE run_id=?').get(input.runId)?.n);
+    const requestDigest = sha256(request);
+    db.prepare("INSERT INTO model_invocations(id,run_id,ordinal,provider,model,status,transport_status,usage_status,request_digest,request_snapshot,created_at) VALUES (?,?,?,?,?,'prepared','not_dispatched','not_reported',?,?,?)")
+      .run(invocationId,input.runId,ordinal,route.protocol,request.model,requestDigest,JSON.stringify({protocolVersion:request.protocolVersion,route,request}),input.now);
+    // The invocation snapshot already contains this exact first-attempt request and digest.
+    // Keep an explicit reference so attempt audit rows remain resolvable without a second copy.
+    db.prepare(`INSERT INTO model_attempts(id,invocation_id,attempt_number,channel_id,channel_revision,channel_model_id,upstream_model_id,status,transport_status,request_digest,request_snapshot,reserved_micros,created_at)
+      VALUES (?,?,1,?,?,?,?, 'prepared','not_dispatched',?,?,?,?)`)
+      .run(randomUUID(),invocationId,route.channelId,route.channelRevision,route.channelModelId,route.upstreamModelId,requestDigest,
+        JSON.stringify({ kind: 'invocation_request_ref', invocationId }),input.reservationMicros,input.now);
+    if (route.pricing) db.prepare('UPDATE model_attempts SET pricing_revision=? WHERE invocation_id=? AND attempt_number=1').run(route.pricing.revision,invocationId);
+    db.prepare("INSERT INTO budget_reservations(id,invocation_id,reserved_micros,currency,status,created_at) VALUES (?,?,?,'USD','reserved',?)")
+      .run(randomUUID(),invocationId,input.reservationMicros,input.now);
+    const checkpoint = JSON.parse(String(run.checkpoint || '{}')) as Row;
+    const rawSources = db.prepare('SELECT taint_sources FROM runs WHERE id=?').get(input.runId)?.taint_sources;
+    const sources = new Set<string>(JSON.parse(String(rawSources || '[]')) as string[]);
+    for (const source of built.taintSources) sources.add(source);
+    db.prepare('UPDATE runs SET tainted=CASE WHEN tainted=1 OR ?=1 THEN 1 ELSE 0 END,taint_sources=?,model_call_count=model_call_count+1,checkpoint=?,updated_at=? WHERE id=?')
+      .run(built.tainted ? 1 : 0,JSON.stringify([...sources].sort()),JSON.stringify({ ...checkpoint,phase:'invocation_prepared',invocationId,
+        includedMessageIds:built.includedMessageIds,updatedAt:input.now }),input.now,input.runId);
+    return { invocationId, botId: String(run.bot_id), contextVersion: Number(run.context_version) };
+  });
+  function stageChunk(db: import('node:sqlite').DatabaseSync, input: z.infer<typeof responseChunkSchema>) {
+    if (input.chunkIndex >= input.chunkCount) throw new RangeError('Response staging chunk index is outside the declared sequence.');
+    const active = db.prepare("SELECT 1 FROM model_invocations i JOIN model_attempts a ON a.invocation_id=i.id WHERE i.id=? AND i.status='invoking' AND a.attempt_number=? AND a.status='dispatched'")
+      .get(input.invocationId,input.attemptNumber);
+    if (!active) throw new Error('Model Invocation Attempt is no longer active for response staging.');
+    db.prepare(`INSERT INTO model_invocation_response_staging(invocation_id,attempt_number,chunk_index,chunk_count,payload_sha256,chunk_base64,created_at)
+      VALUES (?,?,?,?,?,?,?) ON CONFLICT(invocation_id,attempt_number,chunk_index) DO NOTHING`)
+      .run(input.invocationId,input.attemptNumber,input.chunkIndex,input.chunkCount,input.payloadSha256,input.chunkBase64,input.now);
+    const stored = db.prepare('SELECT chunk_count,payload_sha256,chunk_base64 FROM model_invocation_response_staging WHERE invocation_id=? AND attempt_number=? AND chunk_index=?')
+      .get(input.invocationId,input.attemptNumber,input.chunkIndex) as Row | undefined;
+    if (!stored || Number(stored.chunk_count) !== input.chunkCount || String(stored.payload_sha256) !== input.payloadSha256 || String(stored.chunk_base64) !== input.chunkBase64) {
+      throw new Error('Response staging chunk conflicts with a previously persisted chunk.');
+    }
+    const stagedBytes = Number(db.prepare('SELECT COALESCE(SUM(length(CAST(chunk_base64 AS BLOB))),0) AS bytes FROM model_invocation_response_staging WHERE invocation_id=? AND attempt_number=?')
+      .get(input.invocationId,input.attemptNumber)?.bytes);
+    if (stagedBytes > Math.ceil(MAX_STAGED_RESPONSE_BYTES * 4 / 3) + 64) throw new RangeError('Staged model response exceeds the configured limit.');
+    return { staged: true };
+  }
+  processor.register('model.invocation.stage_response_chunk', (value) => responseChunkSchema.parse(value), stageChunk);
+  processor.register('model.invocation.commit_response', (value) => responseCommitSchema.parse(value), (db, input) => {
+    if (input.inlineBase64 !== undefined) {
+      if (input.chunkCount !== 1) throw new RangeError('Inline response must contain exactly one chunk.');
+      stageChunk(db, { invocationId: input.invocationId, attemptNumber: input.attemptNumber, chunkIndex: 0,
+        chunkCount: 1, payloadSha256: input.payloadSha256, chunkBase64: input.inlineBase64, now: input.now });
+    }
+    const rows = db.prepare('SELECT chunk_index,chunk_count,payload_sha256,chunk_base64 FROM model_invocation_response_staging WHERE invocation_id=? AND attempt_number=? ORDER BY chunk_index')
+      .all(input.invocationId,input.attemptNumber) as Row[];
+    if (rows.length !== input.chunkCount || rows.some((row,index) => Number(row.chunk_index)!==index || Number(row.chunk_count)!==input.chunkCount || String(row.payload_sha256)!==input.payloadSha256)) {
+      throw new Error('Staged model response is incomplete or inconsistent.');
+    }
+    const encoded = Buffer.concat(rows.map((row) => {
+      const base64 = String(row.chunk_base64), buffer = Buffer.from(base64,'base64');
+      if (buffer.toString('base64') !== base64) throw new Error('Staged model response contains invalid base64.');
+      return buffer;
+    }));
+    if (encoded.byteLength > MAX_STAGED_RESPONSE_BYTES || createHash('sha256').update(encoded).digest('hex') !== input.payloadSha256) throw new Error('Staged model response digest or size is invalid.');
+    const payload = responsePayloadSchema.parse(JSON.parse(encoded.toString('utf8')));
+    const { route, usage } = input;
+    const invocation = db.prepare("SELECT ordinal FROM model_invocations WHERE id=? AND run_id=? AND status='invoking'").get(input.invocationId,input.runId);
+    const run = db.prepare("SELECT bot_id,context_version,checkpoint FROM runs WHERE id=? AND status='running'").get(input.runId) as Row | undefined;
+    if (!invocation || !run) throw new Error('Run or invocation changed before response commit.');
+    if (input.toolCallIds.length !== payload.calls.length) throw new Error('Response Tool Call identifiers do not match the staged calls.');
+    payload.calls.forEach((call,index) => db.prepare("INSERT INTO tool_calls(id,bot_id,run_id,invocation_id,provider_tool_call_id,ordinal,tool_name,arguments,request_digest,status,idempotency_class,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,'proposed','unknown',?,?)")
+      .run(input.toolCallIds[index]!,String(run.bot_id),input.runId,input.invocationId,call.providerToolCallId,index+1,call.name,JSON.stringify(call.arguments),sha256(call.arguments),input.now,input.now));
+    const providerStates = getProviderStates();
+    const providerStateRef = payload.providerStatePayload && providerStates ? providerStates.saveInTransaction(db, {
+      botId:String(run.bot_id),invocationId:input.invocationId,contextVersion:Number(run.context_version),channelId:route.channelId,
+      channelRevision:route.channelRevision,protocol:route.protocol,upstreamModelId:route.upstreamModelId,
+      historyDigest:input.requestHistoryDigest,payload:payload.providerStatePayload,
+    }) : undefined;
+    const attemptId = db.prepare("SELECT id FROM model_attempts WHERE invocation_id=? AND attempt_number=? AND status='dispatched'").get(input.invocationId,input.attemptNumber)?.id;
+    if (typeof attemptId !== 'string') throw new Error('Current Model Attempt changed before usage commit.');
+    if (usage && input.estimatedCost !== null && route.pricing) {
+      db.prepare(`INSERT INTO model_attempt_usage(attempt_id,logical_model_id,channel_id,channel_revision,channel_model_id,upstream_model_id,
+        input_tokens,output_tokens,total_tokens,cached_input_tokens,cache_write_tokens,reasoning_tokens,cost_micros,currency,usage_status,cost_status,
+        pricing_revision,usage_source,usage_completeness,recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'known','estimated',?,?,?,?)`)
+        .run(attemptId,route.logicalModelId,route.channelId,route.channelRevision,route.channelModelId,route.upstreamModelId,usage.inputTokens!,usage.outputTokens!,
+          usage.totalTokens??null,usage.cachedInputTokens??null,usage.cacheWriteTokens??null,usage.reasoningTokens??null,input.estimatedCost,route.pricing.currency,
+          route.pricing.revision,usage.source,usage.completeness==='unknown'?'partial':usage.completeness,input.now);
+    } else if (usage) {
+      db.prepare(`INSERT INTO model_attempt_usage(attempt_id,logical_model_id,channel_id,channel_revision,channel_model_id,upstream_model_id,
+        input_tokens,output_tokens,total_tokens,cached_input_tokens,cache_write_tokens,reasoning_tokens,usage_status,cost_status,usage_source,usage_completeness,recorded_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'tokens_only','unknown',?,?,?)`)
+        .run(attemptId,route.logicalModelId,route.channelId,route.channelRevision,route.channelModelId,route.upstreamModelId,usage.inputTokens!,usage.outputTokens!,
+          usage.totalTokens??null,usage.cachedInputTokens??null,usage.cacheWriteTokens??null,usage.reasoningTokens??null,usage.source,usage.completeness,input.now);
+    } else recordUnknownAttemptUsage(db,input.invocationId,input.attemptNumber,input.now);
+    const invocationUsageKnown = input.attemptNumber===1 && usage!==null;
+    db.prepare("UPDATE model_invocations SET status='completed',transport_status='succeeded',usage_status=?,response=?,settled_at=? WHERE id=? AND status='invoking'")
+      .run(invocationUsageKnown?'reported':'unknown',JSON.stringify({text:payload.text,toolCalls:payload.calls,usage,...(providerStateRef?{providerStateRef}:{})}),input.now,input.invocationId);
+    db.prepare("UPDATE model_attempts SET status='succeeded',transport_status='succeeded',input_tokens=?,output_tokens=?,response_snapshot=?,settled_at=? WHERE invocation_id=? AND attempt_number=? AND status='dispatched'")
+      .run(usage?.inputTokens??null,usage?.outputTokens??null,JSON.stringify({text:payload.text,toolCalls:payload.calls}),input.now,input.invocationId,input.attemptNumber);
+    db.prepare("UPDATE channel_health SET state='healthy',consecutive_failures=0,cooldown_until=NULL,last_error=NULL,updated_at=? WHERE channel_id=?").run(input.now,route.channelId);
+    if (usage && input.attemptNumber===1) {
+      if (input.estimatedCost!==null && route.pricing) db.prepare("INSERT INTO usage(id,invocation_id,input_tokens,output_tokens,total_tokens,cached_input_tokens,cache_write_tokens,reasoning_tokens,cost_micros,currency,usage_status,cost_status,pricing_revision,usage_source,usage_completeness) VALUES (?,?,?,?,?,?,?,?,?,?,'known','estimated',?,?,?)")
+        .run(randomUUID(),input.invocationId,usage.inputTokens!,usage.outputTokens!,usage.totalTokens??null,usage.cachedInputTokens??null,usage.cacheWriteTokens??null,
+          usage.reasoningTokens??null,input.estimatedCost,route.pricing.currency,route.pricing.revision,usage.source,usage.completeness==='unknown'?'partial':usage.completeness);
+      else db.prepare("INSERT INTO usage(id,invocation_id,input_tokens,output_tokens,total_tokens,cached_input_tokens,cache_write_tokens,reasoning_tokens,usage_status,cost_status,usage_source,usage_completeness) VALUES (?,?,?,?,?,?,?,?,'tokens_only','unknown',?,?)")
+        .run(randomUUID(),input.invocationId,usage.inputTokens!,usage.outputTokens!,usage.totalTokens??null,usage.cachedInputTokens??null,usage.cacheWriteTokens??null,usage.reasoningTokens??null,usage.source,usage.completeness);
+      db.prepare("UPDATE budget_reservations SET status='unknown',settled_at=? WHERE invocation_id=?").run(input.now,input.invocationId);
+    } else {
+      db.prepare("INSERT INTO usage(id,invocation_id,usage_status) VALUES (?,?,'unknown')").run(randomUUID(),input.invocationId);
+      db.prepare("UPDATE budget_reservations SET status='unknown',settled_at=? WHERE invocation_id=?").run(input.now,input.invocationId);
+    }
+    let messageOrdinal=Number(db.prepare('SELECT COALESCE(MAX(message_ordinal),0) AS n FROM messages WHERE run_id=?').get(input.runId)?.n);
+    if (payload.text || payload.calls.length) db.prepare("INSERT INTO messages(id,bot_id,run_id,model_invocation_id,message_ordinal,role,source,content,visibility,content_trust,instruction_authority,provenance,created_at) VALUES (?,?,?, ?,?,'assistant','provider_response',?,'staged','unknown','data','[]',?)")
+      .run(randomUUID(),String(run.bot_id),input.runId,input.invocationId,++messageOrdinal,payload.text,input.now);
+    payload.calls.forEach((_,index)=>db.prepare("INSERT INTO messages(id,bot_id,run_id,tool_call_id,model_invocation_id,message_ordinal,role,source,content,visibility,content_trust,instruction_authority,provenance,created_at) VALUES (?,?,?,?,?,?, 'tool','tool_reference',NULL,'staged','unknown','data','[]',?)")
+      .run(randomUUID(),String(run.bot_id),input.runId,input.toolCallIds[index]!,input.invocationId,++messageOrdinal,input.now));
+    const checkpoint=JSON.parse(String(run.checkpoint||'{}')) as Row;
+    if(input.preserveAffinity&&!checkpoint.modelRouteAffinity)checkpoint.modelRouteAffinity=route;
+    db.prepare('UPDATE runs SET tool_call_count=tool_call_count+?,checkpoint=?,updated_at=? WHERE id=?')
+      .run(payload.calls.length,JSON.stringify({...checkpoint,phase:payload.calls.length?'tool_governance':'model_response_committed',invocationId:input.invocationId,updatedAt:input.now}),input.now,input.runId);
+    db.prepare("INSERT INTO events(bot_id,run_id,type,payload,created_at) VALUES (?,?,'model.response_committed',?,?)")
+      .run(String(run.bot_id),input.runId,JSON.stringify({invocationId:input.invocationId,toolCallCount:payload.calls.length,usageStatus:invocationUsageKnown?(input.estimatedCost!==null?'known':'tokens_only'):'unknown'}),input.now);
+    db.prepare('DELETE FROM model_invocation_response_staging WHERE invocation_id=? AND attempt_number=?').run(input.invocationId,input.attemptNumber);
+    return { committed: true, invocationId: input.invocationId, runId: input.runId, toolCallIds: input.toolCallIds,
+      usageStatus: invocationUsageKnown ? (input.estimatedCost!==null?'known':'tokens_only') : 'unknown' };
+  });
+  processor.register('model.invocation.dispatch', (value) => dispatchSchema.parse(value), (db, input) => {
+    const run = db.prepare('SELECT status,cancellation_intent,checkpoint FROM runs WHERE id=?').get(input.runId) as Row | undefined;
+    if (!run || run.status !== 'running' || run.cancellation_intent !== null) throw new Error('Run is cancelling or unavailable before provider dispatch.');
+    const dispatched = db.prepare("UPDATE model_invocations SET status='invoking',transport_status='dispatched',dispatched_at=?,deadline_at=? WHERE id=? AND status='prepared'")
+      .run(input.now,input.now+input.deadlineMs,input.invocationId);
+    if (dispatched.changes !== 1) throw new Error('Prepared Invocation changed before dispatch.');
+    db.prepare("UPDATE model_attempts SET status='dispatched',transport_status='dispatched',started_at=? WHERE invocation_id=? AND status='prepared'")
+      .run(input.now,input.invocationId);
+    const checkpoint = JSON.parse(String(run.checkpoint || '{}')) as Row;
+    db.prepare('UPDATE runs SET checkpoint=?,updated_at=? WHERE id=?')
+      .run(JSON.stringify({ ...checkpoint, phase:'provider_dispatched',invocationId:input.invocationId,updatedAt:input.now }),input.now,input.runId);
+    return { dispatched: true };
+  });
+  processor.register('model.invocation.fail_not_dispatched', (value) => baseInvocationSchema.parse(value), (db, input) => {
+    db.prepare('DELETE FROM model_invocation_response_staging WHERE invocation_id=?').run(input.invocationId);
+    db.prepare("UPDATE model_invocations SET status='failed',transport_status='not_dispatched',usage_status='unknown',settled_at=? WHERE id=? AND status='prepared'").run(input.now,input.invocationId);
+    db.prepare("UPDATE model_attempts SET status='failed',transport_status='not_dispatched',settled_at=? WHERE invocation_id=? AND status='prepared'").run(input.now,input.invocationId);
+    db.prepare("UPDATE budget_reservations SET status='settled',settled_at=? WHERE invocation_id=? AND status='reserved'").run(input.now,input.invocationId);
+    db.prepare("INSERT INTO usage(id,invocation_id,usage_status) VALUES (?,?,'unknown') ON CONFLICT(invocation_id) DO NOTHING").run(randomUUID(),input.invocationId);
+    return { settled: true };
+  });
+  processor.register('model.invocation.prepare_retry', (value) => retrySchema.parse(value), (db, input) => {
+    const route = input.route;
+    const run = db.prepare('SELECT status,cancellation_intent,checkpoint FROM runs WHERE id=?').get(input.runId) as Row | undefined;
+    if (!run || run.status !== 'running' || run.cancellation_intent !== null) throw new Error('Run is cancelling or unavailable before failover dispatch.');
+    if (!db.prepare("SELECT 1 FROM model_invocations WHERE id=? AND run_id=? AND status='invoking'").get(input.invocationId,input.runId)) throw new Error('Invocation is no longer active before failover dispatch.');
+    if (route.maxConcurrentRequests !== null && route.maxConcurrentRequests !== undefined) {
+      const active=Number(db.prepare("SELECT COUNT(*) AS n FROM model_attempts WHERE channel_id=? AND status IN ('prepared','dispatched')").get(String(route.channelId))?.n);
+      if(active>=Number(route.maxConcurrentRequests))throw new Error('NoAvailableChannel: failover Channel reached its concurrency limit before dispatch.');
+    }
+    const reservationUpdated=db.prepare("UPDATE budget_reservations SET reserved_micros=reserved_micros+? WHERE invocation_id=? AND status='reserved' AND reserved_micros<=?")
+      .run(input.reservationMicros,input.invocationId,Number.MAX_SAFE_INTEGER-input.reservationMicros);
+    if(reservationUpdated.changes!==1)throw new Error('Invocation reservation could not cover another Attempt.');
+    db.prepare(`INSERT INTO model_attempts(id,invocation_id,attempt_number,channel_id,channel_revision,channel_model_id,upstream_model_id,status,transport_status,request_digest,request_snapshot,reserved_micros,started_at,created_at)
+      VALUES (?,?,?,?,?,?,?,'dispatched','dispatched',?,?,?,?,?)`)
+      .run(randomUUID(),input.invocationId,input.attemptNumber,String(route.channelId),Number(route.channelRevision),String(route.channelModelId),String(route.upstreamModelId),sha256(input.request),JSON.stringify(input.request),input.reservationMicros,input.now,input.now);
+    const pricing=route.pricing as Record<string,unknown>|undefined;
+    if(pricing)db.prepare('UPDATE model_attempts SET pricing_revision=? WHERE invocation_id=? AND attempt_number=?').run(String(pricing.revision),input.invocationId,input.attemptNumber);
+    const checkpoint=JSON.parse(String(run.checkpoint||'{}')) as Row;
+    db.prepare('UPDATE runs SET checkpoint=?,updated_at=? WHERE id=?').run(JSON.stringify({ ...checkpoint,phase:'provider_failover_dispatched',invocationId:input.invocationId,
+      attemptNumber:input.attemptNumber,channelId:String(route.channelId),updatedAt:input.now }),input.now,input.runId);
+    return { prepared: true };
+  });
+  processor.register('model.invocation.mark_retryable_failure', (value) => retryableFailureSchema.parse(value), (db, input) => {
+    const failure=input.failure;
+    db.prepare("UPDATE model_attempts SET status='failed',transport_status='succeeded',response_snapshot=?,settled_at=? WHERE invocation_id=? AND attempt_number=? AND status='dispatched'")
+      .run(JSON.stringify({failure}),input.now,input.invocationId,input.attemptNumber);
+    recordUnknownAttemptUsage(db,input.invocationId,input.attemptNumber,input.now);
+    const until=input.now+(failure.retryAfterMs??30_000);
+    db.prepare(`UPDATE channel_health SET consecutive_failures=consecutive_failures+1,
+      state=CASE WHEN ?=429 THEN 'rate_limited' WHEN consecutive_failures+1>=3 THEN 'unhealthy' ELSE 'degraded' END,
+      cooldown_until=CASE WHEN ?=429 THEN ? WHEN consecutive_failures+1>=3 THEN ? ELSE cooldown_until END,
+      last_error=?,updated_at=? WHERE channel_id=?`).run(failure.upstreamStatus,failure.upstreamStatus,until,input.now+30_000,
+        `Provider returned HTTP ${failure.upstreamStatus} (${failure.code})`,input.now,input.channelId);
+    return { marked: true };
+  });
+  processor.register('model.invocation.finalize_known_failure', (value) => knownFailureSchema.parse(value), (db, input) => {
+    db.prepare('DELETE FROM model_invocation_response_staging WHERE invocation_id=?').run(input.invocationId);
+    db.prepare("UPDATE model_invocations SET status='failed',transport_status='succeeded',usage_status='unknown',response=NULL,settled_at=? WHERE id=? AND status='invoking'").run(input.now,input.invocationId);
+    db.prepare("UPDATE budget_reservations SET status='unknown',settled_at=? WHERE invocation_id=? AND status='reserved'").run(input.now,input.invocationId);
+    db.prepare("INSERT INTO usage(id,invocation_id,usage_status) VALUES (?,?,'unknown') ON CONFLICT(invocation_id) DO NOTHING").run(randomUUID(),input.invocationId);
+    const run=db.prepare('SELECT checkpoint FROM runs WHERE id=?').get(input.runId) as Row|undefined;
+    const checkpoint=JSON.parse(String(run?.checkpoint||'{}')) as Row;
+    db.prepare('UPDATE runs SET checkpoint=?,updated_at=? WHERE id=?').run(JSON.stringify({...checkpoint,phase:'provider_rejected',invocationId:input.invocationId,
+      providerFailure:{category:input.failure.category,code:input.failure.code,upstreamStatus:input.failure.upstreamStatus},updatedAt:input.now}),input.now,input.runId);
+    return { finalized: true };
+  });
+  processor.register('model.invocation.mark_unknown', (value) => unknownSchema.parse(value), (db, input) => {
+    db.prepare('DELETE FROM model_invocation_response_staging WHERE invocation_id=?').run(input.invocationId);
+    db.prepare("UPDATE model_invocations SET status='unknown',transport_status='unknown',usage_status='unknown',response=NULL,settled_at=? WHERE id=? AND status='invoking'").run(input.now,input.invocationId);
+    db.prepare("UPDATE model_attempts SET status='unknown',transport_status='unknown',settled_at=? WHERE invocation_id=? AND status='dispatched'").run(input.now,input.invocationId);
+    const attempts=db.prepare("SELECT attempt_number FROM model_attempts WHERE invocation_id=? AND status='unknown'").all(input.invocationId) as Row[];
+    for(const attempt of attempts)recordUnknownAttemptUsage(db,input.invocationId,Number(attempt.attempt_number),input.now);
+    db.prepare(`UPDATE channel_health SET consecutive_failures=consecutive_failures+1,
+      state=CASE WHEN consecutive_failures+1>=3 THEN 'unhealthy' ELSE 'degraded' END,
+      cooldown_until=CASE WHEN consecutive_failures+1>=3 THEN ? ELSE cooldown_until END,
+      last_error='Invocation outcome unknown',updated_at=? WHERE channel_id=(SELECT channel_id FROM model_attempts WHERE invocation_id=? AND status='unknown' ORDER BY attempt_number DESC LIMIT 1)`)
+      .run(input.now+30_000,input.now,input.invocationId);
+    db.prepare("UPDATE budget_reservations SET status='unknown',settled_at=? WHERE invocation_id=? AND status='reserved'").run(input.now,input.invocationId);
+    db.prepare("INSERT INTO usage(id,invocation_id,usage_status) VALUES (?,?,'unknown') ON CONFLICT(invocation_id) DO UPDATE SET input_tokens=NULL,output_tokens=NULL,total_tokens=NULL,cached_input_tokens=NULL,cache_write_tokens=NULL,reasoning_tokens=NULL,cost_micros=NULL,currency=NULL,usage_status='unknown',cost_status='unknown',pricing_revision=NULL,usage_source=NULL,usage_completeness='unknown'").run(randomUUID(),input.invocationId);
+    const run=db.prepare('SELECT checkpoint FROM runs WHERE id=?').get(input.runId) as Row|undefined;
+    const checkpoint=JSON.parse(String(run?.checkpoint||'{}')) as Row;
+    const failure=input.providerFailure;
+    const safeFailure=failure&&/^[a-z][a-z0-9_]{0,63}$/.test(failure.category)&&/^[a-z][a-z0-9_]{0,63}$/.test(failure.code)
+      &&(failure.upstreamStatus===undefined||(Number.isSafeInteger(failure.upstreamStatus)&&failure.upstreamStatus>=100&&failure.upstreamStatus<=599))
+      ?{providerFailure:{category:failure.category,code:failure.code,...(failure.upstreamStatus===undefined?{}:{upstreamStatus:failure.upstreamStatus})}}:{};
+    db.prepare('UPDATE runs SET checkpoint=?,updated_at=? WHERE id=?').run(JSON.stringify({...checkpoint,...safeFailure,phase:'invocation_outcome_unknown',invocationId:input.invocationId,updatedAt:input.now}),input.now,input.runId);
+    return { marked: true };
+  });
+  processor.register('model.invocation.mark_rejected', (value) => rejectedSchema.parse(value), (db, input) => {
+    db.prepare('DELETE FROM model_invocation_response_staging WHERE invocation_id=?').run(input.invocationId);
+    const failure=input.providerFailure;
+    db.prepare("UPDATE model_invocations SET status='failed',transport_status='succeeded',usage_status='unknown',response=NULL,settled_at=? WHERE id=? AND status='invoking'").run(input.now,input.invocationId);
+    db.prepare("UPDATE model_attempts SET status='failed',transport_status='succeeded',response_snapshot=?,settled_at=? WHERE invocation_id=? AND attempt_number=? AND status='dispatched'")
+      .run(JSON.stringify({failure}),input.now,input.invocationId,input.attemptNumber);
+    recordUnknownAttemptUsage(db,input.invocationId,input.attemptNumber,input.now);
+    const until=input.now+(failure.retryAfterMs??30_000);
+    db.prepare(`UPDATE channel_health SET consecutive_failures=consecutive_failures+1,
+      state=CASE WHEN ?=429 THEN 'rate_limited' WHEN consecutive_failures+1>=3 THEN 'unhealthy' ELSE 'degraded' END,
+      cooldown_until=CASE WHEN ?=429 THEN ? WHEN consecutive_failures+1>=3 THEN ? ELSE cooldown_until END,
+      last_error=?,updated_at=? WHERE channel_id=?`).run(failure.upstreamStatus,failure.upstreamStatus,until,input.now+30_000,
+        `Provider returned HTTP ${failure.upstreamStatus}`,input.now,input.channelId);
+    db.prepare("UPDATE budget_reservations SET status='unknown',settled_at=? WHERE invocation_id=? AND status='reserved'").run(input.now,input.invocationId);
+    db.prepare("INSERT INTO usage(id,invocation_id,usage_status) VALUES (?,?,'unknown') ON CONFLICT(invocation_id) DO UPDATE SET input_tokens=NULL,output_tokens=NULL,total_tokens=NULL,cached_input_tokens=NULL,cache_write_tokens=NULL,reasoning_tokens=NULL,cost_micros=NULL,currency=NULL,usage_status='unknown',cost_status='unknown',pricing_revision=NULL,usage_source=NULL,usage_completeness='unknown'").run(randomUUID(),input.invocationId);
+    const run=db.prepare('SELECT checkpoint FROM runs WHERE id=?').get(input.runId) as Row|undefined;
+    const checkpoint=JSON.parse(String(run?.checkpoint||'{}')) as Row;
+    const safeFailure=/^[a-z][a-z0-9_]{0,63}$/.test(failure.category)&&/^[a-z][a-z0-9_]{0,63}$/.test(failure.code)
+      &&Number.isSafeInteger(failure.upstreamStatus)&&failure.upstreamStatus>=400&&failure.upstreamStatus<600?{providerFailure:failure}:{};
+    db.prepare('UPDATE runs SET checkpoint=?,updated_at=? WHERE id=?').run(JSON.stringify({...checkpoint,...safeFailure,phase:'provider_rejected',invocationId:input.invocationId,updatedAt:input.now}),input.now,input.runId);
+    return { rejected: true };
+  });
+}
+
+function recordUnknownAttemptUsage(db: import('node:sqlite').DatabaseSync, invocationId: string, attemptNumber: number, recordedAt: number): void {
+  db.prepare(`INSERT OR IGNORE INTO model_attempt_usage(attempt_id,logical_model_id,channel_id,channel_revision,channel_model_id,upstream_model_id,
+    input_tokens,output_tokens,total_tokens,cached_input_tokens,cache_write_tokens,reasoning_tokens,cost_micros,currency,usage_status,cost_status,
+    pricing_revision,usage_source,usage_completeness,recorded_at)
+    SELECT a.id,cm.logical_model_id,a.channel_id,a.channel_revision,a.channel_model_id,a.upstream_model_id,
+      NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'unknown','unknown',NULL,NULL,'unknown',?
+    FROM model_attempts a JOIN channel_models cm ON cm.id=a.channel_model_id WHERE a.invocation_id=? AND a.attempt_number=?`)
+    .run(recordedAt,invocationId,attemptNumber);
+}
+
+function sha256(value: unknown): string { return createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
