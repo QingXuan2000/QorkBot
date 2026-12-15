@@ -12,6 +12,7 @@ import {
 
 export type ExecutionReceiptOutcome = 'not_started' | 'succeeded' | 'failed' | 'cancelled' | 'unknown';
 export type ExecutionReceiptEffectStatus = 'none' | 'confirmed' | 'possible' | 'unknown';
+const TOOL_RESULT_REFERENCE_THRESHOLD_BYTES = 1_024;
 
 export interface SignedExecutionReceipt {
   version: 1;
@@ -340,14 +341,17 @@ export function adoptImportedExecutionReceipt(db: DatabaseSync, executionId: str
     || referenceCount !== 1 || !row.providerToolCallId) throw new ExecutionReceiptError('evidence_mismatch');
 
   const resultJson = canonicalJson(receipt.result);
+  const storedResult = Buffer.byteLength(resultJson, 'utf8') > TOOL_RESULT_REFERENCE_THRESHOLD_BYTES
+    ? canonicalJson({ kind: 'execution_receipt_ref', executionId })
+    : resultJson;
   const provenance = JSON.stringify(receipt.evidenceReferences.map((evidenceId) => ({ source: 'execution_evidence', evidenceId })));
   const changedTool = db.prepare(`UPDATE tool_calls SET status='succeeded',logical_result=?,current_execution_id=NULL,
       selected_execution_id=?,updated_at=? WHERE id=? AND status IN ('intent_committed','executing')
         AND current_execution_id=? AND selected_execution_id IS NULL`)
-    .run(resultJson, executionId, now, row.toolCallId, executionId);
+    .run(storedResult, executionId, now, row.toolCallId, executionId);
   if (changedTool.changes !== 1) throw new ExecutionReceiptError('execution_not_closed');
-  // The signed immutable Receipt and logical Tool result already retain the full value.
-  // Keep the Execution row as lifecycle/evidence metadata instead of writing a third copy.
+  // The signed immutable Receipt is canonical; large Tool values stay in one place and
+  // are resolved during context assembly, while small values remain convenient to inspect.
   db.prepare(`UPDATE execution_instances SET content_trust='untrusted',provenance=? WHERE id=?`)
     .run(provenance, executionId);
   const updatedCheckpoint = { ...checkpoint, pendingToolCallId: null, phase: 'consume_result',

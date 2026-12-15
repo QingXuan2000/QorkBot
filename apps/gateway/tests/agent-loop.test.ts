@@ -407,44 +407,53 @@ describe('A5 Agent Loop, governance, and recovery', () => {
   );
 
   it.skipIf(process.env.QORKBOT_NATIVE_INTEGRATION !== '1' || !existsSync(engineBinary) || !existsSync(workerEntry))(
-    'runs a model Stat Tool through AgentLoop, Worker, Supervisor, Engine, and Receipt adoption', async () => {
+    'resolves a large Native Read Receipt into the next model context without duplicating its result', async () => {
       const workspace = join(dataDir, 'native-workspace');
       await mkdir(workspace, { recursive: true });
-      const fileContent = 'AgentLoop native Read integration\n';
+      const fileContent = 'x'.repeat(2_048);
       await writeFile(join(workspace, 'hello.txt'), fileContent, { mode: 0o400 });
       store.transaction((db) => {
         const run = db.prepare('SELECT permission_profile_id AS profileId,input_snapshot FROM runs WHERE id=?').get(runId) as {
           profileId: string; input_snapshot: string;
         };
         const snapshot = JSON.parse(run.input_snapshot);
-        snapshot.permissionProfile = { tools: { stat: true } };
+        snapshot.permissionProfile = { tools: { read: true } };
         db.prepare('UPDATE bots SET workspace_path=? WHERE id=?').run(workspace, 'bot-loop');
-        db.prepare('UPDATE permission_profiles SET profile=? WHERE id=?').run(JSON.stringify({ tools: { stat: true } }), run.profileId);
+        db.prepare('UPDATE permission_profiles SET profile=? WHERE id=?').run(JSON.stringify({ tools: { read: true } }), run.profileId);
         db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(JSON.stringify(snapshot), runId);
       });
       workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDir, 'execution', 'receipts') });
       const executor = new NativeReadExecutor(store, dataDir, workerPool);
       let ordinal = 0;
-      const adapter = scriptedAdapter('native-read-e2e', async function* () {
-        if (ordinal++ === 0) yield { type: 'tool', id: 'real-read-1', name: 'stat', arguments: { path: 'hello.txt' } };
-        else yield { type: 'text', text: 'I read the file.' };
+      let secondTurnMessages = '';
+      const adapter = scriptedAdapter('native-read-e2e', async function* (request) {
+        if (ordinal++ === 0) yield { type: 'tool', id: 'real-read-1', name: 'read', arguments: { path: 'hello.txt' } };
+        else { secondTurnMessages = JSON.stringify(request.messages); yield { type: 'text', text: 'I read the file.' }; }
         yield { type: 'usage', usage: fixtureUsage };
         yield { type: 'complete' };
       });
-      const statTool = {
-        name: 'stat',
-        description: 'Inspect the type and size of a file or directory inside the Bot workspace.',
+      const readTool = {
+        name: 'read',
+        description: 'Read a UTF-8 text file inside the Bot workspace.',
         parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'], additionalProperties: false },
       };
 
-      expect(await service(adapter, {}, executor, 'sandboxed_read', statTool).run(runId))
+      expect(await service(adapter, {}, executor, 'sandboxed_read', readTool).run(runId))
         .toMatchObject({ runId, status: 'completed', finalContent: 'I read the file.' });
+      expect(secondTurnMessages).toContain(fileContent);
       expect(store.read((db) => db.prepare('SELECT t.status,t.logical_result,t.current_execution_id AS currentExecutionId, e.lifecycle_status AS lifecycleStatus,r.adopted_at AS adoptedAt,r.spool_deleted_at AS spoolDeletedAt FROM tool_calls t JOIN execution_instances e ON e.id=t.selected_execution_id JOIN execution_receipts r ON r.execution_id=e.id WHERE t.run_id=?').get(runId)))
         .toMatchObject({
           status: 'succeeded', currentExecutionId: null, lifecycleStatus: 'stopped',
-          logical_result: JSON.stringify({ bytes: Buffer.byteLength(fileContent), kind: 'file' }),
+          logical_result: expect.stringContaining('execution_receipt_ref'),
           adoptedAt: expect.any(Number), spoolDeletedAt: expect.any(Number),
         });
+      const storageSizes = store.read((db) => db.prepare(`SELECT length(CAST(t.logical_result AS BLOB)) AS referenceBytes,
+        length(json_extract(r.payload,'$.result.content')) AS receiptResultBytes FROM tool_calls t
+        JOIN execution_receipts r ON r.execution_id=t.selected_execution_id WHERE t.run_id=?`).get(runId)) as {
+          referenceBytes: number; receiptResultBytes: number;
+        };
+      expect(storageSizes.referenceBytes).toBeLessThan(128);
+      expect(storageSizes.referenceBytes).toBeLessThan(storageSizes.receiptResultBytes);
     }, 45_000,
   );
 
