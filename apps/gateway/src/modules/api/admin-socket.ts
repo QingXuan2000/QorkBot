@@ -500,7 +500,7 @@ export class AdminSocket {
       this.scheduler.resume();
       this.persistentAlerts.resume();
       this.workspaceUsage.resume();
-      this.walMaintenance.resume();
+      await this.walMaintenance.resume();
       this.eventRetention.resume();
       void this.agentLoop.dispatchQueuedRuns().catch((error: unknown) => this.logger.error(
         { event: 'gateway.restore.resume_dispatch_failed', err: error }, 'Queue dispatch failed after Restore Quarantine exit',
