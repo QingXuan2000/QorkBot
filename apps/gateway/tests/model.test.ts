@@ -124,6 +124,8 @@ describe('A4 model invocation persistence', () => {
       .toEqual({ status: 'unknown', reserved_micros: 0 });
     expect(store.read((db) => db.prepare('SELECT tool_name, arguments, status FROM tool_calls WHERE invocation_id=?').get(result.invocationId)))
       .toEqual({ tool_name: 'mock.echo', arguments: '{"input":"x"}', status: 'proposed' });
+    expect(JSON.parse(String(store.read((db) => db.prepare('SELECT response_snapshot FROM model_attempts WHERE invocation_id=? AND attempt_number=1').get(result.invocationId)?.response_snapshot))))
+      .toEqual({ kind: 'invocation_response_ref', invocationId: result.invocationId, attemptNumber: 1 });
     expect(store.read((db) => db.prepare('SELECT attempt_number,channel_id,channel_revision,upstream_model_id,status,transport_status FROM model_attempts WHERE invocation_id=?').get(result.invocationId)))
       .toEqual({ attempt_number: 1, channel_id: 'fixture', channel_revision: 1, upstream_model_id: 'mock/default', status: 'succeeded', transport_status: 'succeeded' });
     expect(store.read((db)=>db.prepare('SELECT cost_micros,currency,usage_status,cost_status,pricing_revision FROM usage WHERE invocation_id=?').get(result.invocationId)))
@@ -270,6 +272,8 @@ describe('A4 model invocation persistence', () => {
     const requestSnapshots = store.read((db) => db.prepare('SELECT attempt_number AS attemptNumber,request_snapshot AS snapshot FROM model_attempts WHERE invocation_id=? ORDER BY attempt_number').all(result.invocationId)) as Array<{ attemptNumber: number; snapshot: string }>;
     expect(JSON.parse(requestSnapshots[0]!.snapshot)).toEqual({ kind: 'invocation_request_ref', invocationId: result.invocationId });
     expect(JSON.parse(requestSnapshots[1]!.snapshot)).toMatchObject({ protocolVersion: '1', invocationId: result.invocationId, model: 'mock/fallback' });
+    expect(JSON.parse(String(store.read((db) => db.prepare('SELECT response_snapshot FROM model_attempts WHERE invocation_id=? AND attempt_number=2').get(result.invocationId)?.response_snapshot))))
+      .toEqual({ kind: 'invocation_response_ref', invocationId: result.invocationId, attemptNumber: 2 });
     expect(store.read((db) => db.prepare(`SELECT u.usage_status AS usageStatus,a.attempt_number AS attemptNumber,a.reserved_micros AS reservedMicros,
         u.input_tokens AS inputTokens,u.output_tokens AS outputTokens
       FROM model_attempt_usage u JOIN model_attempts a ON a.id=u.attempt_id WHERE a.invocation_id=? ORDER BY a.attempt_number`).all(result.invocationId)))

@@ -187,8 +187,10 @@ export function registerModelInvocationStorageCommands(processor: StorageWriteCo
     const invocationUsageKnown = input.attemptNumber===1 && usage!==null;
     db.prepare("UPDATE model_invocations SET status='completed',transport_status='succeeded',usage_status=?,response=?,settled_at=? WHERE id=? AND status='invoking'")
       .run(invocationUsageKnown?'reported':'unknown',JSON.stringify({text:payload.text,toolCalls:payload.calls,usage,...(providerStateRef?{providerStateRef}:{})}),input.now,input.invocationId);
+    // The completed Invocation owns this successful response; keep only a
+    // reference in the Attempt row instead of duplicating generated text/tools.
     db.prepare("UPDATE model_attempts SET status='succeeded',transport_status='succeeded',input_tokens=?,output_tokens=?,response_snapshot=?,settled_at=? WHERE invocation_id=? AND attempt_number=? AND status='dispatched'")
-      .run(usage?.inputTokens??null,usage?.outputTokens??null,JSON.stringify({text:payload.text,toolCalls:payload.calls}),input.now,input.invocationId,input.attemptNumber);
+      .run(usage?.inputTokens??null,usage?.outputTokens??null,JSON.stringify({ kind: 'invocation_response_ref', invocationId: input.invocationId, attemptNumber: input.attemptNumber }),input.now,input.invocationId,input.attemptNumber);
     db.prepare("UPDATE channel_health SET state='healthy',consecutive_failures=0,cooldown_until=NULL,last_error=NULL,updated_at=? WHERE channel_id=?").run(input.now,route.channelId);
     if (usage && input.attemptNumber===1) {
       if (input.estimatedCost!==null && route.pricing) db.prepare("INSERT INTO usage(id,invocation_id,input_tokens,output_tokens,total_tokens,cached_input_tokens,cache_write_tokens,reasoning_tokens,cost_micros,currency,usage_status,cost_status,pricing_revision,usage_source,usage_completeness) VALUES (?,?,?,?,?,?,?,?,?,?,'known','estimated',?,?,?)")
