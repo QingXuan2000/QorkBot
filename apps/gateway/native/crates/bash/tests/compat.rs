@@ -848,6 +848,7 @@ fn changes_directory_within_the_workspace_and_restores_subshell_state() {
 fn closed_and_bounded() {
     for (script, err) in [
         ("echo '", "bash_parse_error"),
+        ("printf BASH_TOOL_OK\\n; uname -s", "bash_external_process_denied"),
         ("echo hi >file", "bash_write_redirect_denied"),
         ("sleep 10", "bash_external_process_denied"),
         ("while true; do :; done", "bash_resource_limit"),
