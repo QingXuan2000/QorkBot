@@ -328,7 +328,7 @@ export class AgentLoop {
       });
       if (response.toolCallIds.length) continue;
       if (response.text.trim()) {
-        await this.#settleRun({ runId, target: 'completed', finalContent: response.text });
+        if (response.settled !== true) await this.#settleRun({ runId, target: 'completed', finalContent: response.text });
         return { runId, status: 'completed', finalContent: response.text };
       }
       await this.#settleRun({ runId, target: 'failed' });
@@ -350,8 +350,9 @@ export class AgentLoop {
     const allow = canRun && permits(profile.tools);
     const ask = canRun && permits(profile.askTools);
 
-    if (call.status === 'proposed' || call.status === 'evaluating') {
-      await this.#submitRuntimeFlag('runtime.tool.evaluate', { runId, toolCallId: id, now: this.now() }, 'evaluated');
+    let state = String(call.status);
+    let authorizationDeferred = false;
+    if (state === 'proposed' || state === 'evaluating') {
       const available = isToolCapabilityAvailable(name, this.toolMode)
         && (!['read','stat','list','glob','grep','bash'].includes(name) || this.nativeReadExecutor !== undefined)
         && (!['write','edit'].includes(name) || this.nativeMutationExecutor !== undefined);
@@ -367,15 +368,18 @@ export class AgentLoop {
             ? typeof args.path === 'string' && Object.keys(args).every((key) => key === 'path')
             : name === 'mock.echo' && typeof args.input === 'string' && Object.keys(args).every((key) => key === 'input');
       if (!available || !validArguments) {
-      await this.#result(runId, id, 'failed', { ok: false, error: 'Invalid or unavailable tool protocol.' }, 'tool.protocol_failed');
+        await this.#submitRuntimeFlag('runtime.tool.evaluate', { runId, toolCallId: id, now: this.now() }, 'evaluated');
+        await this.#result(runId, id, 'failed', { ok: false, error: 'Invalid or unavailable tool protocol.' }, 'tool.protocol_failed');
         return 'failed';
       }
       if (!allow && !ask) {
+        await this.#submitRuntimeFlag('runtime.tool.evaluate', { runId, toolCallId: id, now: this.now() }, 'evaluated');
         const denied = Number(this.store.read((db) => db.prepare("SELECT COUNT(*) AS n FROM tool_calls WHERE run_id=? AND status='denied'").get(runId)?.n));
         await this.#result(runId, id, 'denied', { ok: false, error: 'Tool denied by Run Permission Profile.' }, 'tool.denied');
         return denied + 1 >= this.maxDenied ? 'failed' : 'continue';
       }
       if (ask && !allow) {
+        await this.#submitRuntimeFlag('runtime.tool.evaluate', { runId, toolCallId: id, now: this.now() }, 'evaluated');
         const now = this.now();
         const approvalResult = await this.storageWrites.submitCommand('runtime.approval.create', {
           runId, toolCallId: id, requestDigest: String(call.requestDigest), toolName: name,
@@ -385,25 +389,41 @@ export class AgentLoop {
         if (Number.isFinite(deadlineAt)) this.#scheduleApprovalTimeout(runId, deadlineAt);
         return 'awaiting_approval';
       }
-      await this.#submitRuntimeFlag('runtime.tool.authorize', { runId, toolCallId: id, now: this.now() }, 'authorized');
+      const mergedAuthorization = (['read', 'stat', 'list', 'glob', 'grep', 'bash'].includes(name)
+        ? this.nativeReadExecutor?.supportsAuthorizationMerge
+        : ['write', 'edit'].includes(name) ? this.nativeMutationExecutor?.supportsAuthorizationMerge : false) === true;
+      if (mergedAuthorization) {
+        // The native executor commits tool authorization, intent, and the
+        // Execution Anchor in one transaction before preparing the Sandbox.
+        authorizationDeferred = true;
+      } else {
+        const authorized = await this.storageWrites.submitCommand('runtime.tool.authorize', {
+          runId, toolCallId: id, now: this.now(), evaluate: true, commitIntent: true,
+        }, { priority: 'critical' });
+        if (!authorized.result || typeof authorized.result !== 'object'
+          || (authorized.result as Row).authorized !== true || (authorized.result as Row).intentCommitted !== true) {
+          throw new Error('runtime_command_ack_invalid:runtime.tool.authorize');
+        }
+        state = 'intent_committed';
+      }
+    } else {
+      state = String(this.store.read((db) => db.prepare('SELECT status FROM tool_calls WHERE id=?').get(id)?.status));
     }
-
-    let state = String(this.store.read((db) => db.prepare('SELECT status FROM tool_calls WHERE id=?').get(id)?.status));
     if (state === 'authorized') { await this.#transition(runId, id, 'authorized', 'intent_committed'); state = 'intent_committed'; }
     if (name === 'write' || name === 'edit') {
-      if (state === 'intent_committed') {
+      if (state === 'intent_committed' || authorizationDeferred) {
         signal.throwIfAborted();
         if (!this.nativeMutationExecutor) throw new Error('native_mutation_executor_unavailable');
-        await this.nativeMutationExecutor.execute({ toolCallId: id, signal });
+        await this.nativeMutationExecutor.execute({ toolCallId: id, signal, ...(authorizationDeferred ? { authorizeTool: true } : {}) });
         return 'continue';
       }
       if (state === 'executing') throw new Error('native_mutation_execution_state_unresolved');
     }
     if (name === 'read' || name === 'stat' || name === 'list' || name === 'glob' || name === 'grep' || name === 'bash') {
-      if (state === 'intent_committed') {
+      if (state === 'intent_committed' || authorizationDeferred) {
         signal.throwIfAborted();
         if (!this.nativeReadExecutor) throw new Error('native_file_tool_executor_unavailable');
-        await this.nativeReadExecutor.execute({ toolCallId: id, signal });
+        await this.nativeReadExecutor.execute({ toolCallId: id, signal, ...(authorizationDeferred ? { authorizeTool: true } : {}) });
         return 'continue';
       }
       if (state === 'executing') throw new Error('native_read_execution_state_unresolved');

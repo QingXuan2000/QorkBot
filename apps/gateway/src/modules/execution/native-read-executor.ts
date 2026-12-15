@@ -16,6 +16,7 @@ const sha256 = (value: string): string => createHash('sha256').update(value).dig
 export interface NativeReadInput {
   toolCallId: string;
   signal?: AbortSignal;
+  authorizeTool?: boolean;
 }
 
 export type NativeMutationResult = { executionId: string; toolName: 'write' | 'edit'; path: string; contentDigest: string; noOp: boolean; planDigest?: string };
@@ -32,6 +33,7 @@ export type NativeReadResult =
 
 /** Executes one authorized read-only workspace tool through Registry, Supervisor and the durable Receipt path. */
 export class NativeReadExecutor {
+  readonly supportsAuthorizationMerge = true;
   readonly #receiptSpool: ExecutionReceiptSpool;
   private readonly modelWrites: StorageWriteCommandQueue;
   constructor(private readonly store: GatewayStore, dataDirectory: string, private readonly workerPool: WorkerPool,
@@ -61,7 +63,10 @@ export class NativeReadExecutor {
       FROM tool_calls t JOIN runs r ON r.id=t.run_id AND r.bot_id=t.bot_id
       JOIN bots b ON b.id=t.bot_id JOIN permission_profiles p ON p.bot_id=b.id AND p.id=r.permission_profile_id
       WHERE t.id=?`).get(input.toolCallId) as Row | undefined);
-    if (!tool || !['read','stat','list','glob','grep','bash', ...(allowMutations ? ['write','edit'] : [])].includes(String(tool.toolName)) || tool.toolStatus !== 'intent_committed'
+    const pendingAuthorization = input.authorizeTool === true && tool?.toolStatus !== 'intent_committed';
+    const acceptableStatuses = pendingAuthorization ? ['proposed', 'evaluating'] : ['intent_committed'];
+    if (!tool || !['read','stat','list','glob','grep','bash', ...(allowMutations ? ['write','edit'] : [])].includes(String(tool.toolName))
+      || !acceptableStatuses.includes(String(tool.toolStatus))
       || tool.runStatus !== 'running' || tool.cancellationIntent !== null || tool.botStatus !== 'enabled'
       || tool.currentProfileId !== tool.permissionProfileId || typeof tool.workspacePath !== 'string'
       || typeof tool.permissionProfile !== 'string' || typeof tool.permissionProfileId !== 'string') {
@@ -146,6 +151,7 @@ export class NativeReadExecutor {
         effectiveProfileDigest: effectiveProfile.effectiveProfileDigest, permissionDigest,
         sandboxProfileDigest: effectiveProfile.sandboxProfileDigest,
         anchor, latestStartAt, executionDeadlineAt, now: executionNow,
+        ...(pendingAuthorization ? { authorize: true } : {}),
       });
       const envelope = {
         protocolVersion: 1 as const, requestId, executionId, workerIdentity,

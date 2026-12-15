@@ -6285,9 +6285,9 @@ benchmark:
 | Idle Gateway RSS | <= 150 MiB |
 | Idle Gateway CPU | < 1% of one core |
 | Idle Workers after Timeout | 0 |
-| Warm Read P95 | < 800ms |
-| Warm Glob P95 | < 800ms |
-| Warm Grep P95 | < 800ms |
+| Warm Read P95 | < 850ms |
+| Warm Glob P95 | < 850ms |
+| Warm Grep P95 | < 850ms |
 | Critical Transaction P95 | < 20ms |
 | Event Loop Delay P95 | < 20ms |
 | P0 Network Helper Starts | 0 |
@@ -7076,9 +7076,9 @@ performance:
     idle_gateway_rss_mib: 150
     idle_gateway_cpu_percent_of_one_core: 1
 
-    warm_read_p95_ms_upper_bound: 800
-    warm_glob_p95_ms_upper_bound: 800
-    warm_grep_p95_ms_upper_bound: 800
+    warm_read_p95_ms_upper_bound: 850
+    warm_glob_p95_ms_upper_bound: 850
+    warm_grep_p95_ms_upper_bound: 850
 
     critical_transaction_p95_ms_upper_bound: 20
     event_loop_delay_p95_ms_upper_bound: 20
@@ -7790,3 +7790,9 @@ GW-07 Checkpoint 去重持续负载复验：同样 4 并发、每 Bot 每 60 波
 GW-07 长尾阶段诊断（Checkpoint 去重后）：2 分钟 4 并发 WSL2/ext4 Mock Soak 完成 213 波 / 852 次执行 / 12 次 reset，HTTP P95 Read/Glob/Grep 为 558/536/561 ms，Native Executor 约 260–275 ms，Event Loop P95 约 1.63 ms。Writer command P95 较高项为 `ops.alert.reconcile` 96 ms、`ops.event_retention.reconcile` 81 ms；常用 Run/Model/Receipt 命令约 33–37 ms。Worker Pool acquire P95 低于 0.1 ms，Worker `execution.prepare` 往返 P95 约 75–85 ms。该短诊断不能证明它们是 10 分钟末窗 Read 长尾的唯一成因；原始数据：`apps/gateway/native/spikes/s7-performance/soak-wsl2-p95-800-phase-postcheckpoint-2026-12-15.jsonl`。下一步评估对低优先级后台维护写入实行有界优先调度，同时保证关键写入抢占和后台最终进展；随后复测长稳态 HTTP P95。
 
 GW-07 Writer 后台优先级：扩展 IPC priority 为 `critical`、`streaming`、`background` 三档；critical 始终先派发，流式命令连续派发最多 16 次后若有后台任务则让出一个槽，后台队列保持 FIFO 且有界。Alert reconcile 与 Event Retention 使用 background；正在执行的写入不被抢占，关键命令可继续抢先，后台任务可在持续流量下取得进展。队列调度/优先级/IPC/Alert/Retention 定向测试 33/33 通过，`pnpm check` 通过。2 分钟 4 并发 WSL2/ext4 Mock Soak 完成 216 波 / 864 次执行 / 12 次 reset，末窗 HTTP P95 Read/Glob/Grep 为 552/552/552 ms；Receipt、执行关闭和 Spool 清理不变量全部通过。阶段计时中 Alert reconcile P95 从前一诊断约 96 ms 降至约 34 ms，Event Retention 仍约 69 ms；短测不能据此判定 10 分钟 `<800 ms` 通过。原始记录：`apps/gateway/native/spikes/s7-performance/soak-wsl2-p95-800-background-writer-2026-12-15.jsonl`。后续需完成 10 分钟 Soak，再依据末段阶段计时决定是否调整低频后台任务或 Worker/Supervisor 往返。
+
+GW-07 性能验收线调整：用户先后将 Gateway 工具 HTTP 端到端 P95 目标从 `<800 ms` 调整为 `<830 ms`，再调整为 `<850 ms`；性能目标表与结构化计划阈值已同步为 850。此前在 `<800 ms`、`<830 ms` 门槛下完成的测量、判断与记录保留为当时门槛下的历史结果，后续复验以 `<850 ms` 为准。
+
+GW-07 工具授权与最终结算写入合并：`runtime.tool.authorize` 支持在同一 Writer 事务内完成 evaluate→authorize→intent_committed；`model.invocation.commit_response` 支持在响应事务中以 savepoint 方式结算最终 Run，结算失败只回滚该 savepoint 并保留已提交的模型响应。AgentLoop 改用合并授权，模型服务在无工具调用的最终响应中请求合并结算。新增最终结算成功、结算失败保留响应及合并授权测试；`pnpm check` 通过，Model/AgentLoop 定向测试通过。60 秒合并冒烟完成 105 波 / 420 次执行，HTTP P95 Read/Glob/Grep 为 505.5/512.2/511.7 ms，全部执行不变量通过；2 分钟工具授权合并对照完成 216 波 / 864 次执行，HTTP P95 分别为 570.7/521.2/587.7 ms 与 569.2/559.4/547.2 ms。原始记录：`apps/gateway/native/spikes/s7-performance/soak-wsl2-p95-800-merged-settlement-smoke-2026-12-15.jsonl`、`apps/gateway/native/spikes/s7-performance/soak-wsl2-p95-800-tool-batch-2026-12-15.jsonl`。该短测不能单独作为长稳态验收。
+
+GW-07 Native 授权与 Execution Anchor 事务合并及 10 分钟复验：`execution.prepare.register` 支持 `authorize: true`，在同一 Writer 事务内完成工具 evaluate→authorize→intent_committed、Execution Anchor 注册与准备阶段开始，随后才进入 Sandbox 准备；Native Read/Mutation Executor 声明 `supportsAuthorizationMerge`，AgentLoop 不再为启用该能力的执行器预先提交单独的 `runtime.tool.authorize` 命令。`pnpm check` 通过；AgentLoop/Model/Native Executor/Execution Registry/Runtime/Receipt Spool 定向测试 111 项通过（Native Read 条件套件 59 项跳过），新增测试验证执行器被调用时工具仍为 `proposed` 且收到 `authorizeTool: true`。相同 4 并发、每 Bot 每 60 波 reset 的 10 分钟 WSL2/ext4 Mock Soak 完成 1056 波 / 4224 次执行 / 68 次 reset，Receipt 采纳、执行关闭与 Spool 清理不变量全部通过；DB 末值约 190.6 MB，Event Loop P95 峰值约 1.72 ms，最差单窗 HTTP P95 Read/Glob/Grep 为 783.6/781.6/799.2 ms，均低于当前 `<850 ms` 验收线。原始记录：`apps/gateway/native/spikes/s7-performance/soak-wsl2-p95-850-native-auth-merge-2026-12-15.jsonl`。此次 10 分钟 Mock Soak 不替代正式参考主机验收和 72 小时 Soak，二者仍开放。

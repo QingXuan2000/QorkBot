@@ -25,7 +25,7 @@ const stableOperationId = (seed: string): string => {
 };
 type Row = Record<string, unknown>;
 export interface ModelToolDescriptor { name: string; description: string; parameters: Record<string, unknown> }
-export interface InvocationResult { invocationId: string; runId: string; text: string; toolCallIds: string[]; usage: QmpUsage | null; usageStatus: 'known' | 'tokens_only' | 'unknown'; }
+export interface InvocationResult { invocationId: string; runId: string; text: string; toolCallIds: string[]; usage: QmpUsage | null; usageStatus: 'known' | 'tokens_only' | 'unknown'; settled?: boolean; }
 interface InvocationToolCall { providerToolCallId: string; name: string; arguments: Record<string, unknown> }
 
 export class ModelInvocationService {
@@ -362,16 +362,19 @@ export class ModelInvocationService {
     }
     const acknowledgement = await this.storageWrites!.submitCommand('model.invocation.commit_response', { runId, invocationId, attemptNumber, route,
       requestHistoryDigest: digest(request.messages), usage, estimatedCost, toolCallIds, preserveAffinity: this.routing!.preserveAffinity(route.logicalModelId),
-      ...(inline ? { inlineBase64: payload.toString('base64') } : {}), payloadSha256, chunkCount, now: this.now() }, { operationId: stableOperationId(`${invocationId}:${attemptNumber}:response-commit`) });
+      ...(inline ? { inlineBase64: payload.toString('base64') } : {}), payloadSha256, chunkCount, now: this.now(),
+      ...(calls.length === 0 && text.trim() ? { settle: true } : {}) }, { operationId: stableOperationId(`${invocationId}:${attemptNumber}:response-commit`) });
     const rawResult: unknown = acknowledgement.result;
     const result = rawResult && typeof rawResult === 'object' && !Array.isArray(rawResult)
-      ? rawResult as { committed?: unknown; invocationId?: unknown; runId?: unknown; toolCallIds?: unknown; usageStatus?: unknown } : {};
+      ? rawResult as { committed?: unknown; invocationId?: unknown; runId?: unknown; toolCallIds?: unknown; usageStatus?: unknown; settled?: unknown } : {};
     if (result.committed !== true || result.invocationId !== invocationId || result.runId !== runId || !Array.isArray(result.toolCallIds)
       || result.toolCallIds.length !== toolCallIds.length || result.toolCallIds.some((id, index) => id !== toolCallIds[index])
-      || result.usageStatus !== (attemptNumber === 1 ? (estimatedCost !== null ? 'known' : usage ? 'tokens_only' : 'unknown') : 'unknown')) {
+      || result.usageStatus !== (attemptNumber === 1 ? (estimatedCost !== null ? 'known' : usage ? 'tokens_only' : 'unknown') : 'unknown')
+      || (result.settled !== undefined && typeof result.settled !== 'boolean')) {
       throw new Error('Model response commit returned an invalid acknowledgement.');
     }
     return { invocationId, runId, text, toolCallIds, usage: attemptNumber === 1 ? usage : null,
-      usageStatus: attemptNumber === 1 ? (estimatedCost !== null ? 'known' : usage ? 'tokens_only' : 'unknown') : 'unknown' };
+      usageStatus: attemptNumber === 1 ? (estimatedCost !== null ? 'known' : usage ? 'tokens_only' : 'unknown') : 'unknown',
+      ...(result.settled === true ? { settled: true } : {}) };
   }
 }

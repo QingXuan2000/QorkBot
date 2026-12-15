@@ -27,6 +27,7 @@ import type { ModelEvent } from '../src/modules/model/protocol/index.js';
 import { registerModelInvocationStorageCommands } from '../src/modules/model/model-invocation-storage.js';
 import { parseRunInputSnapshot, serializeRunInputSnapshot } from '../src/modules/model/model-invocation-storage.js';
 import { registerExecutionStorageCommands } from '../src/modules/execution/storage-commands.js';
+import { authorizeToolForExecutionInTransaction } from '../src/modules/runtime/agent-loop-storage.js';
 
 let dataDir: string;
 let store: GatewayStore;
@@ -319,6 +320,57 @@ describe('A5 Agent Loop, governance, and recovery', () => {
     expect(dispatched).toBe(1);
     expect(store.read((db) => db.prepare('SELECT status,logical_result FROM tool_calls WHERE run_id=?').get(runId)))
       .toEqual({ status: 'succeeded', logical_result: '{"kind":"native_read","content":"file contents","bytesRead":13}' });
+  });
+
+  it('defers native tool authorization into execution preparation when the executor supports it', async () => {
+    let ordinal = 0;
+    const adapter = scriptedAdapter('native-read-merge-loop', async function* () {
+      if (ordinal++ === 0) {
+        yield { type: 'tool', id: 'read-merge-1', name: 'read', arguments: { path: 'notes.txt' } };
+      } else {
+        yield { type: 'text', text: 'Read merge complete.' };
+      }
+      yield { type: 'usage', usage: fixtureUsage };
+      yield { type: 'complete' };
+    });
+    store.transaction((db) => {
+      const row = db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId) as { input_snapshot: string };
+      const snapshot = parseRunInputSnapshot(row.input_snapshot);
+      snapshot.permissionProfile = { tools: { read: true } };
+      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
+    });
+    const observed: Array<{ authorizeTool: unknown; statusBefore: unknown }> = [];
+    const executor = {
+      supportsAuthorizationMerge: true,
+      async execute({ toolCallId, authorizeTool }: { toolCallId: string; authorizeTool?: boolean }) {
+        observed.push({
+          authorizeTool,
+          statusBefore: store.read((db) => db.prepare('SELECT status FROM tool_calls WHERE id=?').get(toolCallId)?.status),
+        });
+        store.transaction((db) => {
+          const now = Date.now();
+          authorizeToolForExecutionInTransaction(db, 'bot-loop', toolCallId, now);
+          db.prepare("UPDATE tool_calls SET status='succeeded',current_execution_id=NULL,logical_result=?,updated_at=? WHERE id=?")
+            .run(JSON.stringify({ kind: 'native_read', content: 'file contents', bytesRead: 13 }), now, toolCallId);
+          const checkpoint = JSON.parse(String(db.prepare('SELECT checkpoint FROM runs WHERE id=?').get(runId)?.checkpoint));
+          const { pendingToolCallId: _pending, ...rest } = checkpoint;
+          db.prepare('UPDATE runs SET checkpoint=?,updated_at=? WHERE id=?')
+            .run(JSON.stringify({ ...rest, phase: 'consume_result', step: Number(rest.step ?? 0) + 1, updatedAt: now }), now, runId);
+        });
+        return { executionId: 'native-read-merge-test', content: 'file contents', bytesRead: 13 };
+      },
+    } as unknown as NativeReadExecutor;
+    const readTool = {
+      name: 'read',
+      description: 'Read a UTF-8 text file inside the Bot workspace.',
+      parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'], additionalProperties: false },
+    };
+
+    expect(await service(adapter, {}, executor, 'sandboxed_read', readTool).run(runId))
+      .toMatchObject({ runId, status: 'completed', finalContent: 'Read merge complete.' });
+    expect(observed).toEqual([{ authorizeTool: true, statusBefore: 'proposed' }]);
+    expect(store.read((db) => db.prepare('SELECT status FROM tool_calls WHERE run_id=?').get(runId)))
+      .toEqual({ status: 'succeeded' });
   });
 
   it('dispatches an explicitly enabled Stat Tool through the native file executor', async () => {

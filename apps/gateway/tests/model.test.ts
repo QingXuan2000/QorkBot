@@ -25,12 +25,14 @@ let runtime: BotRuntime;
 let runId: string;
 let modelWrites: StorageWriteCommandQueue;
 let activeProviderStates: ProviderStateStore | undefined;
+let settleCompletedRun: ((database: Parameters<Parameters<GatewayStore['transaction']>[0]>[0], input: { runId: string; target: 'completed'; finalContent: string }, now: number) => void) | undefined;
 
 beforeEach(async () => {
   dataDir = await mkdtemp(join(tmpdir(), 'qorkbot-model-'));
   store = await GatewayStore.open(dataDir);
   const storageProcessor = new StorageWriteCommandProcessor(store);
-  registerModelInvocationStorageCommands(storageProcessor, () => activeProviderStates);
+  registerModelInvocationStorageCommands(storageProcessor, () => activeProviderStates,
+    (database, input, now) => settleCompletedRun?.(database, input, now));
   modelWrites = new StorageWriteCommandQueue(storageProcessor);
   const routing = new ModelRoutingCatalog(store);
   routing.createLogicalModel({ id: 'default', displayName: 'Default', requiredCapabilities: ['text','streaming'] });
@@ -50,6 +52,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   activeProviderStates = undefined;
+  settleCompletedRun = undefined;
   await modelWrites.close({ rejectQueuedStreaming: false });
   store.close();
   await rm(dataDir, { recursive: true, force: true });
@@ -83,6 +86,40 @@ describe('A4 model invocation persistence', () => {
     damaged.sha256 = '0'.repeat(64);
     expect(() => parseModelInvocationSnapshot(JSON.stringify(damaged))).toThrow(/digest does not match/i);
   });
+  it('settles a final response in the response transaction when a settler is available', async () => {
+    settleCompletedRun = (database, input, now) => runtime.settleRunInTransaction(database, input, now);
+    const adapter = scriptedAdapter('final-settlement', async function* () {
+      yield { type: 'text', text: 'finished' };
+      yield { type: 'complete' };
+    });
+
+    const result = await serviceFor(adapter).invoke(runId);
+
+    expect(result).toMatchObject({ runId, text: 'finished', settled: true });
+    expect(store.read((db) => db.prepare('SELECT status FROM runs WHERE id=?').get(runId))).toEqual({ status: 'completed' });
+    expect(store.read((db) => db.prepare("SELECT content,visibility FROM messages WHERE run_id=? AND visibility='public' AND role='assistant'").all(runId)))
+      .toEqual([{ content: 'finished', visibility: 'public' }]);
+    expect(store.read((db) => db.prepare("SELECT COUNT(*) AS count FROM events WHERE run_id=? AND type='run.settled'").get(runId)))
+      .toEqual({ count: 1 });
+  });
+
+  it('keeps a final response committed when optional settlement is rejected', async () => {
+    settleCompletedRun = () => { throw new Error('settlement blocked'); };
+    const adapter = scriptedAdapter('rejected-settlement', async function* () {
+      yield { type: 'text', text: 'finished later' };
+      yield { type: 'complete' };
+    });
+
+    const result = await serviceFor(adapter).invoke(runId);
+
+    expect(result).toMatchObject({ runId, text: 'finished later' });
+    expect(result.settled).toBeUndefined();
+    expect(store.read((db) => db.prepare('SELECT status FROM runs WHERE id=?').get(runId))).toEqual({ status: 'running' });
+    expect(store.read((db) => db.prepare('SELECT status FROM model_invocations WHERE run_id=?').get(runId))).toEqual({ status: 'completed' });
+    expect(store.read((db) => db.prepare("SELECT COUNT(*) AS count FROM messages WHERE run_id=? AND visibility='staged'").get(runId)))
+      .toEqual({ count: 1 });
+  });
+
   it('hides mutation tools when the Bot workspace quota is unavailable', async () => {
     store.transaction((db) => {
       db.prepare("UPDATE channel_models SET capabilities=? WHERE channel_id='fixture'")

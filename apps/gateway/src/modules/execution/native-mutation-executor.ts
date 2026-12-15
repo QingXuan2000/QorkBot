@@ -8,6 +8,7 @@ import type { WorkspaceProjectQuotaVerifier } from '../ops/workspace-project-quo
 
 /** Mutation execution remains unpublished until writable Sandbox and Bot workspace quota gates pass. */
 export class NativeMutationExecutor {
+  readonly supportsAuthorizationMerge = true;
   private readonly execution: NativeReadExecutor;
 
   constructor(private readonly store: GatewayStore, dataDirectory: string, workerPool: WorkerPool, modelWrites: StorageWriteCommandQueue,

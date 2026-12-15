@@ -127,7 +127,8 @@ const responseChunkSchema = z.strictObject({ invocationId: z.string().min(1), at
 const responseCommitSchema = z.strictObject({ runId: z.string().min(1), invocationId: z.string().min(1), attemptNumber: z.number().int().positive(),
   route: routeSchema, requestHistoryDigest: z.string().regex(/^[a-f0-9]{64}$/), usage: ModelUsageSchema.nullable(), estimatedCost: z.number().int().nonnegative().nullable(),
   toolCallIds: z.array(z.string().uuid()).max(128), preserveAffinity: z.boolean(), payloadSha256: z.string().regex(/^[a-f0-9]{64}$/),
-  inlineBase64: z.string().min(1).max(32768).optional(), chunkCount: z.number().int().positive().max(64), now: z.number().int().nonnegative() });
+  inlineBase64: z.string().min(1).max(32768).optional(), chunkCount: z.number().int().positive().max(64), now: z.number().int().nonnegative(),
+  settle: z.boolean().optional() });
 const responsePayloadSchema = z.strictObject({ text: z.string(), calls: z.array(z.strictObject({ providerToolCallId: z.string().min(1), name: z.string().min(1), arguments: z.record(z.string(), JsonValueSchema) })).max(128),
   providerStatePayload: JsonValueSchema.optional() });
 const retryableFailureSchema = z.strictObject({ invocationId: z.string().min(1), channelId: z.string().min(1), attemptNumber: z.number().int().positive(),
@@ -243,7 +244,17 @@ function compactAndResolveRunHistory(
   return { snapshot: { ...snapshot, messages: historyMessages } };
 }
 
-export function registerModelInvocationStorageCommands(processor: StorageWriteCommandProcessor, getProviderStates: () => ProviderStateStore | undefined = () => undefined): void {
+type SettleCompletedRun = (
+  database: import('node:sqlite').DatabaseSync,
+  input: { runId: string; target: 'completed'; finalContent: string },
+  now: number,
+) => void;
+
+export function registerModelInvocationStorageCommands(
+  processor: StorageWriteCommandProcessor,
+  getProviderStates: () => ProviderStateStore | undefined = () => undefined,
+  settleCompletedRun?: SettleCompletedRun,
+): void {
   processor.register('model.invocation.prepare', (value) => prepareSchema.parse(value), (db, input) => {
     const run = db.prepare('SELECT id,bot_id,context_version,status,input_snapshot,trigger_snapshot,checkpoint FROM runs WHERE id=?').get(input.runId) as Row | undefined;
     if (!run || run.status !== 'running') throw new Error('Run does not exist in running state.');
@@ -405,8 +416,21 @@ export function registerModelInvocationStorageCommands(processor: StorageWriteCo
     db.prepare("INSERT INTO events(bot_id,run_id,type,payload,created_at) VALUES (?,?,'model.response_committed',?,?)")
       .run(String(run.bot_id),input.runId,JSON.stringify({invocationId:input.invocationId,toolCallCount:payload.calls.length,usageStatus:invocationUsageKnown?(input.estimatedCost!==null?'known':'tokens_only'):'unknown'}),input.now);
     db.prepare('DELETE FROM model_invocation_response_staging WHERE invocation_id=? AND attempt_number=?').run(input.invocationId,input.attemptNumber);
+    let settled = false;
+    if (input.settle === true && settleCompletedRun && payload.calls.length === 0 && payload.text.trim()) {
+      db.exec('SAVEPOINT final_response_settle');
+      try {
+        settleCompletedRun(db, { runId: input.runId, target: 'completed', finalContent: payload.text }, input.now);
+        db.exec('RELEASE final_response_settle');
+        settled = true;
+      } catch {
+        db.exec('ROLLBACK TO final_response_settle');
+        db.exec('RELEASE final_response_settle');
+      }
+    }
     return { committed: true, invocationId: input.invocationId, runId: input.runId, toolCallIds: input.toolCallIds,
-      usageStatus: invocationUsageKnown ? (input.estimatedCost!==null?'known':'tokens_only') : 'unknown' };
+      usageStatus: invocationUsageKnown ? (input.estimatedCost!==null?'known':'tokens_only') : 'unknown',
+      ...(settled ? { settled: true } : {}) };
   });
   processor.register('model.invocation.dispatch', (value) => dispatchSchema.parse(value), (db, input) => {
     const run = db.prepare('SELECT status,cancellation_intent,checkpoint FROM runs WHERE id=?').get(input.runId) as Row | undefined;

@@ -59,6 +59,21 @@ export function authorizeToolInTransaction(database: DatabaseSync, runId: string
   checkpoint(database, runId, 'execute_tool', { pendingToolCallId: toolCallId }, now);
 }
 
+export function authorizeToolForExecutionInTransaction(
+  database: DatabaseSync, botId: string, toolCallId: string, now: number,
+): void {
+  const row = database.prepare('SELECT run_id AS runId,status FROM tool_calls WHERE id=? AND bot_id=?')
+    .get(toolCallId, botId) as { runId: string; status: string } | undefined;
+  if (!row || !['proposed', 'evaluating'].includes(String(row.status))) {
+    throw new Error('execution_tool_not_authorizable');
+  }
+  evaluateToolInTransaction(database, row.runId, toolCallId, now);
+  authorizeToolInTransaction(database, row.runId, toolCallId, now);
+  transitionToolInTransaction(database, {
+    runId: row.runId, toolCallId, from: 'authorized', to: 'intent_committed', now,
+  });
+}
+
 export function expireApprovalInTransaction(database: DatabaseSync, runId: string, now: number): { expired: boolean } {
   const run = database.prepare('SELECT bot_id,status,checkpoint FROM runs WHERE id=?').get(runId) as Row | undefined;
   if (!run || run.status !== 'awaiting_approval') return { expired: false };
