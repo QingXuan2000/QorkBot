@@ -2400,13 +2400,13 @@ impl Run<'_> {
                 0
             }
             "type" => {
-                let mode = match a.as_slice() {
-                    ["-t", ..] => "terse",
-                    ["-p", ..] => "path",
-                    ["-P", ..] => "path-only",
-                    _ => return Err(UNSUPPORTED),
+                let (mode, names) = match a.first().copied() {
+                    Some("-t") => ("terse", &a[1..]),
+                    Some("-p") => ("path", &a[1..]),
+                    Some("-P") => ("path-only", &a[1..]),
+                    Some("--") => ("verbose", &a[1..]),
+                    _ => ("verbose", &a[..]),
                 };
-                let names = &a[1..];
                 let path = s.vars.get("PATH").map_or("/opt/node/bin:/usr/bin:/bin", String::as_str);
                 let mut status = 0;
                 for name in names {
@@ -2428,13 +2428,26 @@ impl Run<'_> {
                             push(out, "\n")?;
                         } else if mode == "path" {
                             if let Some(file) = file { push(out, &file)?; push(out, "\n")?; }
-                        } else if let Some(file) = file {
-                            push(out, &file)?;
-                            push(out, "\n")?;
+                        } else if mode == "path-only" {
+                            if let Some(file) = file { push(out, &file)?; push(out, "\n")?; }
+                        } else {
+                            match kind {
+                                "function" => {
+                                    push(out, &format!("{name} is a function\n{name} () \n"))?;
+                                    push(out, s.funcs.get(*name).ok_or(UNSUPPORTED)?)?;
+                                    if !out.ends_with('\n') { push(out, "\n")?; }
+                                }
+                                "builtin" => push(out, &format!("{name} is a shell builtin\n"))?,
+                                "keyword" => push(out, &format!("{name} is a shell keyword\n"))?,
+                                "file" => push(out, &format!("{name} is {}\n", file.as_deref().unwrap_or_default()))?,
+                                _ => return Err(UNSUPPORTED),
+                            }
                         }
                     } else {
                         status = 1;
-                        if mode != "terse" { self.host.diagnostic(&format!("type: {name}: not found\n"))?; }
+                        if mode != "terse" && mode != "path" && mode != "path-only" {
+                            self.host.diagnostic(&format!("type: {name}: not found\n"))?;
+                        }
                     }
                 }
                 status

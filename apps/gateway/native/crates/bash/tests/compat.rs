@@ -1283,3 +1283,28 @@ fn compare_gnu_nocasematch() {
     );
     fs::remove_dir_all(workspace).unwrap();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn compare_gnu_type_default_and_option_forms() {
+    use std::process::Command;
+
+    for script in [
+        "type echo; type if; type -t echo; type -- printf",
+        "helper() { echo ready; }; type helper",
+        "type",
+    ] {
+        let oracle = Command::new("/bin/bash")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .args(["--noprofile", "--norc", "-c", script])
+            .output()
+            .unwrap();
+        assert_eq!(oracle.status.code(), Some(0));
+        assert_eq!(
+            execute(script, &NoIo),
+            Ok((String::from_utf8(oracle.stdout).unwrap(), oracle.status.code().unwrap() as u8)),
+            "script: {script}",
+        );
+    }
+}

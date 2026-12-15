@@ -77,11 +77,24 @@ describe('Native read execution through Registry and Receipt adoption', () => {
     dataDirectory = mkdtempSync(join(tmpdir(), 'qorkbot-bash-data-'));
     workspace = mkdtempSync(join(tmpdir(), 'qorkbot-bash-workspace-'));
     store = await GatewayStore.open(dataDirectory);
-    const { toolCallId } = seedReadScenario('bash', command, mode, authorized);
+    const { runId, toolCallId } = seedReadScenario('bash', command, mode, authorized);
     workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000,
       receiptSpoolDirectory: join(dataDirectory, 'execution', 'receipts') });
-    return { executor: new NativeReadExecutor(store, dataDirectory, workerPool), toolCallId };
+    return { executor: new NativeReadExecutor(store, dataDirectory, workerPool), runId, toolCallId };
   }
+
+  integration('runs ordinary Bash type queries through the isolated native execution chain', async () => {
+    const { executor, runId, toolCallId } = await bashFixture('type echo; type if; type -t echo; type -- printf', 'process');
+    const result = await executor.execute({ toolCallId });
+    expect(result).toMatchObject({
+      stdout: 'echo is a shell builtin\nif is a shell keyword\nbuiltin\nprintf is a shell builtin\n',
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(store!.read((db) => db.prepare('SELECT status FROM tool_calls WHERE id=?').get(toolCallId)))
+      .toMatchObject({ status: 'succeeded' });
+    expect(() => store!.read((db) => assertRunExecutionSettlementSafe(db, runId))).not.toThrow();
+  }, 45_000);
 
   integration.each(['process','gnu'] as const)('uses a disposable overlay for %s', async (mode) => {
     const script = mode === 'process'
