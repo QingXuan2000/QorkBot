@@ -86,6 +86,59 @@ describe('A4 model invocation persistence', () => {
     await service.invoke(runId);
     expect(exposedTools).toEqual(['read']);
   });
+  it('stores immutable Run history as verified message references and replays it into later model turns', async () => {
+    const historyContent = 'history-reference-fixture-'.repeat(800);
+    store.transaction((db) => {
+      const run = db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId) as { input_snapshot: string };
+      const snapshot = JSON.parse(run.input_snapshot) as { messages: Array<Record<string, unknown>> };
+      const message = snapshot.messages[0]!;
+      const messageId = String(message.id);
+      message.content = historyContent;
+      db.prepare('UPDATE messages SET content=? WHERE id=?').run(historyContent, messageId);
+      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(JSON.stringify(snapshot), runId);
+    });
+
+    const requests: Array<{ messages: Array<{ role: string; content: Array<{ type: string; text?: string }> }> }> = [];
+    const adapter = scriptedAdapter('history-reference', async function* (request) {
+      requests.push(request);
+      yield { type: 'text', text: 'turn-' + requests.length };
+      yield { type: 'complete' };
+    });
+    const service = serviceFor(adapter);
+    await service.invoke(runId);
+
+    const compacted = store.read((db) => JSON.parse(String(db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId)?.input_snapshot)) as {
+      messages: unknown[]; historyMessageRefs: Array<{ kind: string; id: string; digest: string }>;
+    });
+    expect(compacted.messages).toEqual([]);
+    expect(compacted.historyMessageRefs).toHaveLength(1);
+    expect(compacted.historyMessageRefs[0]).toMatchObject({ kind: 'message', digest: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(Buffer.byteLength(JSON.stringify(compacted))).toBeLessThan(2_000);
+    expect(JSON.stringify(requests[0]?.messages)).toContain(historyContent);
+
+    await service.invoke(runId);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.messages.slice(0, requests[0]!.messages.length)).toEqual(requests[0]?.messages);
+
+    store.transaction((db) => {
+      compacted.historyMessageRefs[0]!.digest = '0'.repeat(64);
+      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(JSON.stringify(compacted), runId);
+    });
+    await expect(service.invoke(runId)).rejects.toThrow(/digest does not match/i);
+    expect(requests).toHaveLength(2);
+    store.transaction((db) => {
+      compacted.historyMessageRefs[0]!.id = 'missing-history-message';
+      compacted.historyMessageRefs[0]!.digest = 'f'.repeat(64);
+      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(JSON.stringify(compacted), runId);
+    });
+    await expect(service.invoke(runId)).rejects.toThrow(/message reference is missing/i);
+    expect(requests).toHaveLength(2);
+    store.transaction((db) => {
+      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(JSON.stringify({ ...compacted, historyMessageRefs: 'invalid' }), runId);
+    });
+    await expect(service.invoke(runId)).rejects.toThrow(/compact Run history references are invalid/i);
+    expect(requests).toHaveLength(2);
+  });
   it('streams a QMP adapter response and atomically stores response, usage, checkpoint, and tool-call protocol', async () => {
     const adapter = scriptedAdapter('fixture', async function* () {
       yield { type: 'text', text: 'partial ' };

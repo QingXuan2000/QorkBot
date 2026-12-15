@@ -269,10 +269,13 @@ describe('A6 local Admin Unix Socket', () => {
         input_snapshot,checkpoint,deadline_at,created_at,updated_at) VALUES (?,?,?,1,1,'running','interactive','{}',?,?,?,?,?)`)
         .run(runId, botId, profileId, JSON.stringify({ runId, botId, model: 'default', soul: '',
           permissionProfile: { tools: ['read'] }, messages: [{ id: 'handoff-user', runId, admissionSequence: 1,
-            messageOrdinal: 1, role: 'user', source: 'user_input', content: 'Read README.md', contentTrust: 'trusted',
-            instructionAuthority: 'authorized_user', provenance: [] }], memory: [], globalMemory: [] }),
+            messageOrdinal: 1, role: 'user', source: 'client_input', content: 'Read README.md', contentTrust: 'trusted',
+            instructionAuthority: 'authorized_user', provenance: '[]' }], memory: [], globalMemory: [] }),
         JSON.stringify({ version: 1, runId, phase: 'execute_tool', step: 0,
           invocationId: 'handoff-review-invocation', pendingToolCallId: toolCallId, updatedAt: now }), now + 60_000, now, now);
+      database.prepare(`INSERT INTO messages(id,bot_id,run_id,message_ordinal,role,source,content,visibility,content_trust,
+        instruction_authority,provenance,created_at) VALUES ('handoff-user',?,?,1,'user','client_input','Read README.md','public','trusted','authorized_user','[]',?)`)
+        .run(botId, runId, now);
       database.prepare('UPDATE runs SET model_call_count=1,tool_call_count=1 WHERE id=?').run(runId);
       database.prepare('UPDATE bots SET active_run_id=? WHERE id=?').run(runId, botId);
       database.prepare(`INSERT INTO model_invocations(id,run_id,ordinal,provider,model,status,transport_status,usage_status,
@@ -285,7 +288,7 @@ describe('A6 local Admin Unix Socket', () => {
         .run(toolCallId, botId, runId, requestDigest, now, now);
       database.prepare(`INSERT INTO messages(id,bot_id,run_id,tool_call_id,model_invocation_id,message_ordinal,role,source,content,
         visibility,content_trust,instruction_authority,provenance,created_at)
-        VALUES ('handoff-review-reference',?,?,?,'handoff-review-invocation',1,'tool','tool_reference',NULL,'staged','unknown','data','[]',?)`)
+        VALUES ('handoff-review-reference',?,?,?,'handoff-review-invocation',2,'tool','tool_reference',NULL,'staged','unknown','data','[]',?)`)
         .run(botId, runId, toolCallId, now);
     });
     registerExecutionAnchor(store, {

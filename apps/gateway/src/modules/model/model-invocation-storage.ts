@@ -7,6 +7,8 @@ import { ContextBuilder, ContextLimitError, type ContextSnapshot } from './conte
 import type { ProviderStateStore } from './provider-state-store.js';
 
 type Row = Record<string, unknown>;
+type HistoryMessageReference = { kind: 'message'; id: string; digest: string } | { kind: 'inline'; message: Row; digest: string };
+type StoredContextSnapshot = ContextSnapshot & { historyMessageRefs?: unknown };
 const failureSchema = z.strictObject({ category: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/), code: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/), upstreamStatus: z.number().int().min(100).max(599).optional(), retryAfterMs: z.number().int().nonnegative().optional() });
 const baseInvocationSchema = z.strictObject({ runId: z.string().min(1), invocationId: z.string().min(1), now: z.number().int().nonnegative() });
 const dispatchSchema = baseInvocationSchema.extend({ deadlineMs: z.number().int().positive() });
@@ -58,6 +60,101 @@ function configuredProviderOptions(route: z.infer<typeof routeSchema>): Record<s
   return { [route.protocol]: selected as Record<string, import('./protocol/index.js').JsonValue> };
 }
 
+function historyMessageDigest(row: Row): string {
+  const message = {
+    id: String(row.id), runId: String(row.runId), admissionSequence: Number(row.admissionSequence),
+    messageOrdinal: Number(row.messageOrdinal), role: String(row.role), source: String(row.source),
+    content: row.content, contentTrust: String(row.contentTrust),
+    instructionAuthority: String(row.instructionAuthority), provenance: row.provenance,
+  };
+  return createHash('sha256').update(JSON.stringify(message)).digest('hex');
+}
+
+function resolveHistoryMessageReferences(
+  db: import('node:sqlite').DatabaseSync,
+  botId: string,
+  runId: string,
+  refs: HistoryMessageReference[],
+): Row[] {
+  const messageRefs = refs.filter((ref): ref is Extract<HistoryMessageReference, { kind: 'message' }> => ref.kind === 'message');
+  const ids = messageRefs.map((ref) => ref.id);
+  if (new Set(ids).size !== ids.length) throw new Error('Run history contains duplicate message references.');
+  const rows = ids.length === 0 ? [] : db.prepare(`SELECT m.id,m.run_id AS runId,r.admission_sequence AS admissionSequence,
+      m.message_ordinal AS messageOrdinal,m.role,m.source,m.content,m.content_trust AS contentTrust,
+      m.instruction_authority AS instructionAuthority,m.provenance
+    FROM json_each(?) AS refs JOIN messages m ON m.id=refs.value JOIN runs r ON r.id=m.run_id
+    WHERE m.bot_id=? ORDER BY CAST(refs.key AS INTEGER)`).all(JSON.stringify(ids), botId) as Row[];
+  if (rows.length !== ids.length) throw new Error('Run history message reference is missing or belongs to another Bot.');
+  const byId = new Map(rows.map((row) => [String(row.id), row]));
+  const digests = new Map(messageRefs.map((ref) => [ref.id, ref.digest]));
+  for (const row of rows) {
+    if (historyMessageDigest(row) !== digests.get(String(row.id))) {
+      throw new Error('Run history message reference digest does not match its canonical message.');
+    }
+  }
+  return refs.map((ref) => {
+    if (ref.kind === 'inline') {
+      if (ref.message.id !== 'heartbeat:' + runId || ref.message.runId !== runId || ref.message.source !== 'heartbeat'
+        || historyMessageDigest(ref.message) !== ref.digest) {
+        throw new Error('Run history contains an unsupported inline message.');
+      }
+      return ref.message;
+    }
+    const row = byId.get(ref.id);
+    if (!row) throw new Error('Run history message reference could not be resolved.');
+    return row;
+  });
+}
+
+function compactAndResolveRunHistory(
+  db: import('node:sqlite').DatabaseSync,
+  run: Row,
+  originalSnapshot: StoredContextSnapshot,
+): { snapshot: ContextSnapshot } {
+  const runId = String(run.id), botId = String(run.bot_id);
+  let refs: HistoryMessageReference[];
+  let snapshot = originalSnapshot;
+  if (Object.hasOwn(originalSnapshot, 'historyMessageRefs')) {
+    if (!Array.isArray(originalSnapshot.historyMessageRefs)) throw new Error('Compact Run history references are invalid.');
+    if (!Array.isArray(originalSnapshot.messages) || originalSnapshot.messages.length !== 0) {
+      throw new Error('Compact Run history snapshot contains inline messages.');
+    }
+    refs = originalSnapshot.historyMessageRefs.map((value): HistoryMessageReference => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Run history reference is invalid.');
+      const ref = value as Row;
+      if (ref.kind === 'inline' && ref.message && typeof ref.message === 'object' && !Array.isArray(ref.message)) {
+        if (typeof ref.digest === 'string' && /^[a-f0-9]{64}$/.test(ref.digest)) {
+          return { kind: 'inline', message: ref.message as Row, digest: ref.digest };
+        }
+        throw new Error('Run inline history reference digest is invalid.');
+      }
+      if (ref.kind === 'message' && typeof ref.id === 'string' && ref.id.length > 0
+        && typeof ref.digest === 'string' && /^[a-f0-9]{64}$/.test(ref.digest)) {
+        return { kind: 'message', id: ref.id, digest: ref.digest };
+      }
+      throw new Error('Run history reference is invalid.');
+    });
+  } else {
+    if (!Array.isArray(originalSnapshot.messages)) throw new Error('Run history snapshot has no message list.');
+    refs = originalSnapshot.messages.map((value): HistoryMessageReference => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Run history message is invalid.');
+      const message = value as Row;
+      if (message.id === 'heartbeat:' + runId && message.runId === runId && message.source === 'heartbeat') {
+        return { kind: 'inline', message, digest: historyMessageDigest(message) };
+      }
+      if (typeof message.id !== 'string' || message.id.length === 0) throw new Error('Run history message has no stable ID.');
+      return { kind: 'message', id: message.id, digest: historyMessageDigest(message) };
+    });
+    const compact = { ...originalSnapshot, messages: [], historyMessageRefs: refs };
+    const changed = db.prepare("UPDATE runs SET input_snapshot=? WHERE id=? AND status='running' AND input_snapshot=?")
+      .run(JSON.stringify(compact), runId, String(run.input_snapshot));
+    if (changed.changes !== 1) throw new Error('Run history snapshot changed during compaction.');
+    snapshot = compact;
+  }
+  const historyMessages = resolveHistoryMessageReferences(db, botId, runId, refs);
+  return { snapshot: { ...snapshot, messages: historyMessages } };
+}
+
 export function registerModelInvocationStorageCommands(processor: StorageWriteCommandProcessor, getProviderStates: () => ProviderStateStore | undefined = () => undefined): void {
   processor.register('model.invocation.prepare', (value) => prepareSchema.parse(value), (db, input) => {
     const run = db.prepare('SELECT id,bot_id,context_version,status,input_snapshot,trigger_snapshot,checkpoint FROM runs WHERE id=?').get(input.runId) as Row | undefined;
@@ -65,14 +162,15 @@ export function registerModelInvocationStorageCommands(processor: StorageWriteCo
     const unresolved = Number(db.prepare("SELECT COUNT(*) AS n FROM model_invocations WHERE run_id=? AND status IN ('prepared','invoking','unknown')").get(input.runId)?.n);
     if (unresolved > 0) throw new Error('Run has an unresolved model invocation; automatic retry is unsafe.');
     if (typeof run.input_snapshot !== 'string') throw new Error('Run has no immutable input snapshot.');
-    const snapshot = JSON.parse(run.input_snapshot) as ContextSnapshot;
+    const snapshot = JSON.parse(run.input_snapshot) as StoredContextSnapshot;
+    const { snapshot: resolvedSnapshot } = compactAndResolveRunHistory(db, run, snapshot);
     const staged = db.prepare("SELECT m.id,m.run_id AS runId,r.admission_sequence AS admissionSequence,m.message_ordinal AS messageOrdinal,m.role,m.source,m.content,m.tool_call_id AS toolCallId,t.provider_tool_call_id AS providerToolCallId,(SELECT json_group_array(json_object('providerToolCallId',tc.provider_tool_call_id,'name',tc.tool_name,'arguments',json(tc.arguments))) FROM tool_calls tc WHERE tc.invocation_id=m.model_invocation_id) AS toolCalls,m.provenance,m.content_trust AS contentTrust,m.instruction_authority AS instructionAuthority,t.logical_result AS logicalResult,er.execution_id AS resultReceiptExecutionId,er.payload AS resultReceiptPayload,er.adopted_at AS resultReceiptAdoptedAt FROM messages m JOIN runs r ON r.id=m.run_id LEFT JOIN tool_calls t ON t.id=m.tool_call_id LEFT JOIN execution_receipts er ON er.execution_id=t.selected_execution_id AND er.adopted_at IS NOT NULL WHERE m.run_id=? AND m.visibility='staged' ORDER BY m.message_ordinal").all(input.runId) as Row[];
     const reservedOutputTokens = input.route.maxOutputTokens ?? 0;
     if (input.route.contextWindow !== undefined && reservedOutputTokens >= input.route.contextWindow) throw new ContextLimitError('token_limit');
-    const built = new ContextBuilder(input.contextCharacterLimit).build(snapshot, staged, {
+    const built = new ContextBuilder(input.contextCharacterLimit).build(resolvedSnapshot, staged, {
       ...(input.route.contextWindow === undefined ? {} : { maxInputTokens: input.route.contextWindow - reservedOutputTokens }),
     });
-    const allowedTools = permittedToolNames(snapshot.permissionProfile?.tools);
+    const allowedTools = permittedToolNames(resolvedSnapshot.permissionProfile?.tools);
     const invocationId = randomUUID();
     const providerOptions = configuredProviderOptions(input.route);
     const request = ModelRequestSchema.parse({
