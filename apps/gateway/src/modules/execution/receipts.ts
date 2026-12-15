@@ -2,6 +2,7 @@ import { createHash, verify } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { GatewayStore } from '../store/sqlite-store.js';
 import { mutationPlanDigest, parseNativeMessage } from '../../worker/protocol.js';
+import { parseStoredExecutionReceiptPayload, serializeStoredExecutionReceiptPayload } from './receipt-storage.js';
 import { verifyMutationAppliedReceipt } from '../../supervisor/mutation-receipt.js';
 import {
   canonicalJson,
@@ -276,7 +277,7 @@ export function adoptImportedExecutionReceipt(db: DatabaseSync, executionId: str
   } | undefined;
   if (!row) throw new ExecutionReceiptError('execution_not_found');
   let stored: unknown;
-  try { stored = JSON.parse(row.payload) as unknown; } catch { throw new ExecutionReceiptError('invalid_receipt'); }
+  try { stored = parseStoredExecutionReceiptPayload(row.payload); } catch { throw new ExecutionReceiptError('invalid_receipt'); }
   if (!stored || typeof stored !== 'object' || Array.isArray(stored)) throw new ExecutionReceiptError('invalid_receipt');
   const receipt = parseReceipt({ ...(stored as Omit<SignedExecutionReceipt, 'signature'>), signature: row.signature });
   const payload = verifiedReceiptPayload(receipt, row.supervisorPublicKey, row.receiptDigest);
@@ -437,7 +438,7 @@ export function importExecutionReceipt(target: GatewayStore | DatabaseSync, inpu
       return { receiptDigest, replayed: true };
     }
     db.prepare(`INSERT INTO execution_receipts(execution_id,receipt_digest,payload,signature,imported_at)
-      VALUES (?,?,?,?,?)`).run(receipt.executionId, receiptDigest, receiptPayload, receipt.signature, now);
+      VALUES (?,?,?,?,?)`).run(receipt.executionId, receiptDigest, serializeStoredExecutionReceiptPayload(unsigned), receipt.signature, now);
     return { receiptDigest, replayed: false };
   };
   return 'transaction' in target && typeof target.transaction === 'function'

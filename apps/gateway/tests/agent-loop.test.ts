@@ -410,7 +410,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
     'resolves a large Native Read Receipt into the next model context without duplicating its result', async () => {
       const workspace = join(dataDir, 'native-workspace');
       await mkdir(workspace, { recursive: true });
-      const fileContent = 'x'.repeat(2_048);
+      const fileContent = 'x'.repeat(16_384);
       await writeFile(join(workspace, 'hello.txt'), fileContent, { mode: 0o400 });
       store.transaction((db) => {
         const run = db.prepare('SELECT permission_profile_id AS profileId,input_snapshot FROM runs WHERE id=?').get(runId) as {
@@ -438,8 +438,8 @@ describe('A5 Agent Loop, governance, and recovery', () => {
         parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'], additionalProperties: false },
       };
 
-      expect(await service(adapter, {}, executor, 'sandboxed_read', readTool).run(runId))
-        .toMatchObject({ runId, status: 'completed', finalContent: 'I read the file.' });
+      const loopResult = await service(adapter, {}, executor, 'sandboxed_read', readTool).run(runId);
+      expect(loopResult).toMatchObject({ runId, status: 'completed', finalContent: 'I read the file.' });
       expect(secondTurnMessages).toContain(fileContent);
       expect(store.read((db) => db.prepare('SELECT t.status,t.logical_result,t.current_execution_id AS currentExecutionId, e.lifecycle_status AS lifecycleStatus,r.adopted_at AS adoptedAt,r.spool_deleted_at AS spoolDeletedAt FROM tool_calls t JOIN execution_instances e ON e.id=t.selected_execution_id JOIN execution_receipts r ON r.execution_id=e.id WHERE t.run_id=?').get(runId)))
         .toMatchObject({
@@ -448,12 +448,15 @@ describe('A5 Agent Loop, governance, and recovery', () => {
           adoptedAt: expect.any(Number), spoolDeletedAt: expect.any(Number),
         });
       const storageSizes = store.read((db) => db.prepare(`SELECT length(CAST(t.logical_result AS BLOB)) AS referenceBytes,
-        length(json_extract(r.payload,'$.result.content')) AS receiptResultBytes FROM tool_calls t
+        length(CAST(json_extract(r.payload,'$.result.content') AS BLOB)) AS receiptResultBytes,
+        json_type(r.payload,'$.result.content') AS receiptContentStorageType FROM tool_calls t
         JOIN execution_receipts r ON r.execution_id=t.selected_execution_id WHERE t.run_id=?`).get(runId)) as {
-          referenceBytes: number; receiptResultBytes: number;
+          referenceBytes: number; receiptResultBytes: number; receiptContentStorageType: string;
         };
       expect(storageSizes.referenceBytes).toBeLessThan(128);
       expect(storageSizes.referenceBytes).toBeLessThan(storageSizes.receiptResultBytes);
+      expect(storageSizes.receiptContentStorageType).toBe('object');
+      expect(storageSizes.receiptResultBytes).toBeLessThan(Buffer.byteLength(fileContent) / 2);
     }, 45_000,
   );
 

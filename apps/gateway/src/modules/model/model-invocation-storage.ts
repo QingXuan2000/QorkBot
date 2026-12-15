@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { StorageWriteCommandProcessor } from '../store/storage-write-processor.js';
 import { JsonValueSchema, ModelRequestSchema, ModelUsageSchema } from './protocol/index.js';
 import { ContextBuilder, ContextLimitError, type ContextSnapshot } from './context-builder.js';
+import { parseStoredExecutionReceiptPayload } from '../execution/receipt-storage.js';
 import type { ProviderStateStore } from './provider-state-store.js';
 
 type Row = Record<string, unknown>;
@@ -209,6 +210,9 @@ export function registerModelInvocationStorageCommands(processor: StorageWriteCo
     const snapshot = JSON.parse(run.input_snapshot) as StoredContextSnapshot;
     const { snapshot: resolvedSnapshot } = compactAndResolveRunHistory(db, run, snapshot);
     const staged = db.prepare("SELECT m.id,m.run_id AS runId,r.admission_sequence AS admissionSequence,m.message_ordinal AS messageOrdinal,m.role,m.source,m.content,m.tool_call_id AS toolCallId,t.provider_tool_call_id AS providerToolCallId,(SELECT json_group_array(json_object('providerToolCallId',tc.provider_tool_call_id,'name',tc.tool_name,'arguments',json(tc.arguments))) FROM tool_calls tc WHERE tc.invocation_id=m.model_invocation_id) AS toolCalls,m.provenance,m.content_trust AS contentTrust,m.instruction_authority AS instructionAuthority,t.logical_result AS logicalResult,er.execution_id AS resultReceiptExecutionId,er.payload AS resultReceiptPayload,er.adopted_at AS resultReceiptAdoptedAt FROM messages m JOIN runs r ON r.id=m.run_id LEFT JOIN tool_calls t ON t.id=m.tool_call_id LEFT JOIN execution_receipts er ON er.execution_id=t.selected_execution_id AND er.adopted_at IS NOT NULL WHERE m.run_id=? AND m.visibility='staged' ORDER BY m.message_ordinal").all(input.runId) as Row[];
+    for (const row of staged) {
+      if (typeof row.resultReceiptPayload === 'string') row.resultReceiptPayload = JSON.stringify(parseStoredExecutionReceiptPayload(row.resultReceiptPayload));
+    }
     const reservedOutputTokens = input.route.maxOutputTokens ?? 0;
     if (input.route.contextWindow !== undefined && reservedOutputTokens >= input.route.contextWindow) throw new ContextLimitError('token_limit');
     const built = new ContextBuilder(input.contextCharacterLimit).build(resolvedSnapshot, staged, {
