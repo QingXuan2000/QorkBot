@@ -57,7 +57,7 @@ beforeEach(async () => {
   const processor = new StorageWriteCommandProcessor(store);
   registerRuntimeStorageCommands(processor, runtime);
   registerModelInvocationStorageCommands(processor);
-  registerExecutionStorageCommands(processor);
+  registerExecutionStorageCommands(processor, authorizeToolForExecutionInTransaction);
   runtimeWrites = new StorageWriteCommandQueue(processor);
   runtime.createBot('admin', { id: 'bot-loop', name: 'Loop', workspacePath: '/tmp/loop-workspace', model: 'default', permissionProfile: { tools: ['mock.echo'] } });
   const admitted = runtime.admitMessage({ principalId: 'client', botId: 'bot-loop', idempotencyKey: 'loop-1', expectedHistoryRevision: 1, content: 'start' });
@@ -433,7 +433,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
       });
       workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000,
         receiptSpoolDirectory: join(dataDir, 'execution', 'receipts') });
-      const readExecutor = new NativeReadExecutor(store, dataDir, workerPool);
+      const readExecutor = new NativeReadExecutor(store, dataDir, workerPool, runtimeWrites);
       const mutationExecutor = new NativeMutationExecutor(store, dataDir, workerPool, runtimeWrites,
         { ensureProtection: async () => ({ status: 'protected' }) } as never,
         { ensureMutationHeadroom: async () => true } as never,
@@ -476,7 +476,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
         db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
       });
       workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDir, 'execution', 'receipts') });
-      const executor = new NativeReadExecutor(store, dataDir, workerPool);
+      const executor = new NativeReadExecutor(store, dataDir, workerPool, runtimeWrites);
       let ordinal = 0;
       let secondTurnMessages = '';
       const adapter = scriptedAdapter('native-read-e2e', async function* (request) {
@@ -530,7 +530,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
         db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
       });
       workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDir, 'execution', 'receipts') });
-      const executor = new NativeReadExecutor(store, dataDir, workerPool);
+      const executor = new NativeReadExecutor(store, dataDir, workerPool, runtimeWrites);
       let ordinal = 0;
       const adapter = scriptedAdapter('native-list-e2e', async function* () {
         if (ordinal++ === 0) yield { type: 'tool', id: 'real-read-1', name: 'list', arguments: { path: '.' } };
@@ -572,7 +572,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
         db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
       });
       workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDir, 'execution', 'receipts') });
-      const executor = new NativeReadExecutor(store, dataDir, workerPool);
+      const executor = new NativeReadExecutor(store, dataDir, workerPool, runtimeWrites);
       let ordinal = 0;
       const adapter = scriptedAdapter('native-glob-e2e', async function* () {
         if (ordinal++ === 0) yield { type: 'tool', id: 'real-read-1', name: 'glob', arguments: { pattern: '**/*.txt' } };
@@ -614,7 +614,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
         db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
       });
       workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDir, 'execution', 'receipts') });
-      const executor = new NativeReadExecutor(store, dataDir, workerPool);
+      const executor = new NativeReadExecutor(store, dataDir, workerPool, runtimeWrites);
       let ordinal = 0;
       const adapter = scriptedAdapter('native-grep-e2e', async function* () {
         if (ordinal++ === 0) yield { type: 'tool', id: 'real-read-1', name: 'grep', arguments: { pattern: 'AgentLoop' } };
@@ -656,7 +656,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
         db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
       });
       workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDir, 'execution', 'receipts') });
-      const executor = new NativeReadExecutor(store, dataDir, workerPool);
+      const executor = new NativeReadExecutor(store, dataDir, workerPool, runtimeWrites);
       let ordinal = 0;
       const adapter = scriptedAdapter('native-bash-e2e', async function* () {
         if (ordinal++ === 0) yield { type: 'tool', id: 'real-read-1', name: 'bash', arguments: { mode: 'process', command: '[[ -f hello.txt && -s hello.txt ]] && echo file; [[ -d . ]] && echo workspace; f(){ echo "$1"; }; f ok; cat < hello.txt | tr a-z A-Z | wc -w' } };
