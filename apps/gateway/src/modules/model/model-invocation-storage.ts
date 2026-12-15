@@ -305,7 +305,7 @@ export function registerModelInvocationStorageCommands(processor: StorageWriteCo
     for (const source of built.taintSources) sources.add(source);
     db.prepare('UPDATE runs SET tainted=CASE WHEN tainted=1 OR ?=1 THEN 1 ELSE 0 END,taint_sources=?,model_call_count=model_call_count+1,checkpoint=?,updated_at=? WHERE id=?')
       .run(built.tainted ? 1 : 0,JSON.stringify([...sources].sort()),JSON.stringify({ ...checkpoint,phase:'invocation_prepared',invocationId,
-        includedMessageIds:built.includedMessageIds,updatedAt:input.now }),input.now,input.runId);
+        updatedAt:input.now }),input.now,input.runId);
     return { invocationId, botId: String(run.bot_id), contextVersion: Number(run.context_version) };
   });
   function stageChunk(db: import('node:sqlite').DatabaseSync, input: z.infer<typeof responseChunkSchema>) {

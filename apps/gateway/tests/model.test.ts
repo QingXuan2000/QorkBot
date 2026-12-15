@@ -128,6 +128,8 @@ describe('A4 model invocation persistence', () => {
     });
     const service = serviceFor(adapter);
     await service.invoke(runId);
+    const checkpoint = store.read((db) => JSON.parse(String(db.prepare('SELECT checkpoint FROM runs WHERE id=?').get(runId)?.checkpoint)) as Record<string, unknown>);
+    expect(checkpoint).not.toHaveProperty('includedMessageIds');
 
     const compacted = store.read((db) => parseRunInputSnapshot(String(db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId)?.input_snapshot)) as {
       messages: unknown[]; historyMessageRefs: Array<{ kind: string; id: string; digest: string }>;
