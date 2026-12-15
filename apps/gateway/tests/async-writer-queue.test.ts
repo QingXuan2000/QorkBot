@@ -62,12 +62,28 @@ describe('AsyncStorageWriteQueue', () => {
       sizeOf: (request) => request.length,
       execute: (request) => { started.push(request); return request; },
     });
-    const background = queue.submit('background', { priority: 'streaming' });
+    const background = queue.submit('background', { priority: 'background' });
     const critical = queue.submit('critical', { priority: 'critical' });
     await expect(critical).resolves.toBe('critical');
     await expect(background).resolves.toBe('background');
     expect(started).toEqual(['critical', 'background']);
     expect(queue.diagnostics).toMatchObject({ active: false, queued: 0, items: 0, bytes: 0 });
+  });
+
+  it('serves a queued background command after at most sixteen streaming dispatches', async () => {
+    const hold = deferred<void>();
+    const started: string[] = [];
+    const queue = new AsyncStorageWriteQueue<string, string>({
+      sizeOf: (request) => request.length,
+      execute: async (request) => { started.push(request); if (request === 'active') await hold.promise; return request; },
+    });
+    const active = queue.submit('active', { priority: 'critical' });
+    const streaming = Array.from({ length: 20 }, (_, index) => queue.submit(`stream-${index}`, { priority: 'streaming' }));
+    const background = queue.submit('background', { priority: 'background' });
+    hold.resolve();
+    await Promise.all([active, ...streaming, background]);
+    expect(started.slice(0, 18)).toEqual(['active', ...Array.from({ length: 16 }, (_, index) => `stream-${index}`), 'background']);
+    expect(started).toHaveLength(22);
   });
 
   it('enforces item and byte caps before accepting work', async () => {
@@ -115,9 +131,11 @@ describe('AsyncStorageWriteQueue', () => {
     });
     const active = queue.submit('active', { priority: 'critical' });
     const stream = queue.submit('stream', { priority: 'streaming' });
+    const background = queue.submit('background', { priority: 'background' });
     const critical = queue.submit('critical', { priority: 'critical' });
     const closed = queue.close();
     await expect(stream).rejects.toBeInstanceOf(StorageWriteQueueClosedError);
+    await expect(background).rejects.toBeInstanceOf(StorageWriteQueueClosedError);
     hold.resolve();
     await expect(active).resolves.toBe('active');
     await expect(critical).resolves.toBe('critical');

@@ -1,4 +1,4 @@
-export type StorageWritePriority = 'critical' | 'streaming';
+export type StorageWritePriority = 'critical' | 'streaming' | 'background';
 
 export interface AsyncStorageWriteQueueOptions<Request, Result> {
   execute(request: Request): Promise<Result> | Result;
@@ -42,8 +42,8 @@ export class StorageWriteQueueClosedError extends Error {
  * Bounded scheduler for validated storage commands.
  *
  * The active command is never interrupted. Critical commands are selected
- * before queued streaming commands between dispatches, while each class remains
- * FIFO. Active transport requests are never interrupted. Aborting a queued
+ * before streaming work. Background work gets one dispatch after each sixteen
+ * streaming dispatches. Each class remains FIFO. Aborting a queued
  * command removes it; aborting an active command only detaches its caller while
  * the command continues to a definite result.
  */
@@ -56,6 +56,7 @@ export class AsyncStorageWriteQueue<Request, Result> {
   readonly #pending: PendingWrite<Request, Result>[] = [];
   readonly #idleWaiters: Array<() => void> = [];
   readonly #active = new Set<PendingWrite<Request, Result>>();
+  #streamingSinceBackground = 0;
   #streamingDispatchScheduled = false;
   #items = 0;
   #bytes = 0;
@@ -105,7 +106,7 @@ export class AsyncStorageWriteQueue<Request, Result> {
     if (options.rejectQueuedStreaming ?? true) {
       for (let index = this.#pending.length - 1; index >= 0; index -= 1) {
         const item = this.#pending[index]!;
-        if (item.priority !== 'streaming') continue;
+        if (item.priority === 'critical') continue;
         this.#pending.splice(index, 1);
         this.#finish(item, new StorageWriteQueueClosedError());
       }
@@ -144,8 +145,10 @@ export class AsyncStorageWriteQueue<Request, Result> {
 
   #pump(streamingTurnReady = false): void {
     if (this.#active.size >= this.#maxConcurrent) return;
-    const index = this.#pending.findIndex((item) => item.priority === 'critical');
-    if (index < 0 && this.#pending.length > 0 && !streamingTurnReady) {
+    const criticalIndex = this.#pending.findIndex((item) => item.priority === 'critical');
+    const streamingIndex = this.#pending.findIndex((item) => item.priority === 'streaming');
+    const backgroundIndex = this.#pending.findIndex((item) => item.priority === 'background');
+    if (criticalIndex < 0 && this.#pending.length > 0 && !streamingTurnReady) {
       if (this.#streamingDispatchScheduled) return;
       this.#streamingDispatchScheduled = true;
       setImmediate(() => {
@@ -154,7 +157,16 @@ export class AsyncStorageWriteQueue<Request, Result> {
       });
       return;
     }
-    const item = this.#pending.splice(index >= 0 ? index : 0, 1)[0];
+    let index: number;
+    if (criticalIndex >= 0) index = criticalIndex;
+    else if (backgroundIndex >= 0 && (streamingIndex < 0 || this.#streamingSinceBackground >= 16)) {
+      index = backgroundIndex;
+      this.#streamingSinceBackground = 0;
+    } else if (streamingIndex >= 0) {
+      index = streamingIndex;
+      this.#streamingSinceBackground += 1;
+    } else index = backgroundIndex;
+    const item = this.#pending.splice(index, 1)[0];
     if (!item) {
       if (this.#items === 0) {
         for (const resolve of this.#idleWaiters.splice(0)) resolve();
