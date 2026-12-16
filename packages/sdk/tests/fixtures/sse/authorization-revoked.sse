@@ -1,0 +1,3 @@
+event: authorization_revoked
+data: {"error":"unauthorized"}
+

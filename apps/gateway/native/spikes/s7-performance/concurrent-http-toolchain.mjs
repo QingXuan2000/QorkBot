@@ -26,7 +26,12 @@ const warmup = Number(process.env.QORKBOT_S7_WARMUP ?? 20);
 const measured = Number(process.env.QORKBOT_S7_SAMPLES ?? 200);
 const statusPollMs = Number(process.env.QORKBOT_S7_STATUS_POLL_MS ?? 50);
 const contextResetEvery = Number(process.env.QORKBOT_S7_CONTEXT_RESET_EVERY ?? 0);
+const unknownUsageAlertCount = Number(process.env.QORKBOT_S7_UNKNOWN_USAGE_ALERTS ?? 0);
+const minimumAvailableBytes = 5_368_709_120;
 if (!Number.isSafeInteger(contextResetEvery) || contextResetEvery < 0) throw new Error('Invalid context reset interval.');
+if (!Number.isSafeInteger(unknownUsageAlertCount) || unknownUsageAlertCount < 0 || unknownUsageAlertCount > 100_000) {
+  throw new Error('Invalid synthetic unknown-usage alert count.');
+}
 const dataDir = await mkdtemp(path.join(homedir(), '.qorkbot-s7-http-native-'));
 const workspaceRoot = path.join(dataDir, 'workspaces');
 const outputPath = path.resolve(process.argv[2] ?? path.join(dir,
@@ -330,6 +335,38 @@ async function seed() {
     store.transaction((db) => runtime.createBotInTransaction(db, "s7-http-admin", { id: botId, name: botId, workspacePath: path.join(workspaceRoot, "lane-" + lane), model: "default", permissionProfile: { tools: { read: true, glob: true, grep: true } } }));
     keys.set(botId, key);
   }
+  if (unknownUsageAlertCount > 0) {
+    store.transaction((db) => {
+      const bots = Array.from({ length: concurrency }, (_, lane) => {
+        const botId = 's7-http-bot-' + lane;
+        const bot = db.prepare('SELECT current_permission_profile_id AS profileId FROM bots WHERE id=?').get(botId);
+        if (!bot?.profileId) throw new Error('Missing permission profile for synthetic usage alert Bot.');
+        return { botId, profileId: String(bot.profileId) };
+      });
+      const insertRun = db.prepare(`INSERT INTO runs(id,bot_id,permission_profile_id,admission_sequence,context_version,status,trigger_type,trigger_snapshot,created_at,updated_at)
+        VALUES (?,?,?,? ,1,'completed','interactive','{}',?,?)`);
+      const insertInvocation = db.prepare(`INSERT INTO model_invocations(id,run_id,ordinal,provider,model,status,transport_status,usage_status,request_digest,request_snapshot,created_at)
+        VALUES (?, ?, 1, 'mock', 'default', 'completed', 'succeeded', 'unknown', ?, '{}', ?)`);
+      const insertUsage = db.prepare(`INSERT INTO usage(id,invocation_id,input_tokens,output_tokens,total_tokens,cached_input_tokens,cache_write_tokens,reasoning_tokens,cost_micros,currency,usage_status,cost_status,pricing_revision,usage_source,usage_completeness)
+        VALUES (?, ?, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'unknown','unknown',NULL,NULL,'unknown')`);
+      const insertAlert = db.prepare(`INSERT INTO alerts(id,dedup_key,kind,severity,status,title,details,first_seen_at,last_seen_at,occurrences,updated_at)
+        VALUES (?,?,'unknown_usage','warning','open','Provider usage or cost requires reconciliation',?,?,?,1,?)`);
+      const insertOpenedEvent = db.prepare("INSERT INTO events(bot_id,run_id,type,payload,created_at) VALUES (NULL,NULL,'ops.alert_opened',?,?)");
+      const now = Date.now();
+      for (let index = 0; index < unknownUsageAlertCount; index++) {
+        const { botId, profileId } = bots[index % bots.length];
+        const runId = 's7-unknown-usage-run-' + index;
+        const invocationId = 's7-unknown-usage-invocation-' + index;
+        const alertId = randomUUID();
+        insertRun.run(runId, botId, profileId, 10_000_000 + index, now, now);
+        insertInvocation.run(invocationId, runId, 's7-unknown-usage-digest-' + index, now);
+        insertUsage.run('s7-unknown-usage-record-' + index, invocationId);
+        insertAlert.run(alertId, 'usage:unknown:' + invocationId,
+          JSON.stringify({ invocationId, runId, botId }), now, now, now);
+        insertOpenedEvent.run(JSON.stringify({ alertId, kind: 'unknown_usage', severity: 'warning' }), now);
+      }
+    });
+  }
   store.close();
   return keys;
 }
@@ -477,6 +514,7 @@ async function main() {
   const keys = await seed();
   gateway = await startGateway({
     config: { server: { host: '127.0.0.1', port: 0 }, dataDir, logLevel: 'silent', default_provider: 'mock',
+      workspace: { global: { min_free_disk_bytes: minimumAvailableBytes } },
       providers: { mock: { api_mode: 'mock', models: { default: {} }, default_model: 'default', models_discovered: false, priority: 100 } },
       tools: { mode: 'sandboxed_read' } },
     logger: pino({ level: 'silent' }), authorizeAdministrator: (id) => {
@@ -490,7 +528,17 @@ async function main() {
     const { runSoak } = await import('./http-soak.mjs');
     collectingDiagnostics = phaseDiagnostics;
     return runSoak({ dataDir, seconds: Number(process.env.QORKBOT_S7_SOAK_SECONDS), outputPath, concurrency, contextResetEvery,
-      signal: soakAbort.signal, phaseSnapshot: soakPhaseSnapshot, finalSnapshot: summarizeWriterCommandStages,
+      scenario: { unknownUsageAlertCount },
+      minimumAvailableBytes,
+      signal: soakAbort.signal, phaseSnapshot: soakPhaseSnapshot, finalSnapshot: () => ({
+        writerCommandStages: summarizeWriterCommandStages(),
+        unknownUsageFixture: gateway.runtime.store.read((db) => ({
+          unknownUsageRows: Number(db.prepare("SELECT COUNT(*) AS count FROM usage WHERE usage_status='unknown' OR cost_status='unknown'").get()?.count ?? 0),
+          activeUnknownUsageAlerts: Number(db.prepare("SELECT COUNT(*) AS count FROM alerts WHERE kind='unknown_usage' AND status IN ('open','acknowledged')").get()?.count ?? 0),
+          activeAlertsMatchingUnknownUsage: Number(db.prepare(`SELECT COUNT(*) AS count FROM alerts a JOIN usage u ON a.dedup_key='usage:unknown:'||u.invocation_id
+            WHERE a.kind='unknown_usage' AND a.status IN ('open','acknowledged') AND (u.usage_status='unknown' OR u.cost_status='unknown')`).get()?.count ?? 0),
+        })),
+      }),
       store: gateway.runtime.store, summarize,
       resetContext: (lane) => resetBotContext('s7-http-bot-' + lane),
       sample: (lane, tool, wave) => sample(base, keys, lane, tool, wave) });

@@ -1,0 +1,20 @@
+[package]
+name = "qorkbot-engine"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+qorkbot-bash = { path = "../bash" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+libc.workspace = true
+globset.workspace = true
+ignore.workspace = true
+grep-regex.workspace = true
+grep-searcher.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -1,0 +1,70 @@
+import type { Logger } from 'pino';
+import type { Context } from 'cordis';
+import type { GatewayConfig } from '../config.js';
+import type { ReadinessService } from '../modules/core/readiness.js';
+import type { GatewayStore } from '../modules/store/sqlite-store.js';
+import type { CanonicalModelAdapter } from '../modules/model/service.js';
+import type { ModelAdapterRegistry } from '../modules/model/service.js';
+import type { ModelRoutingCatalog } from '../modules/model/routing-catalog.js';
+import type { ModelPricingCatalog } from '../modules/model/pricing-catalog.js';
+import type { StorageWriteCommandQueue } from '../modules/store/storage-write-command-queue.js';
+import type { StorageWriteCommandProcessor } from '../modules/store/storage-write-processor.js';
+import type { ModelInvocationService } from '../modules/model/model-invocation.js';
+import type { AgentLoop } from '../modules/runtime/agent-loop.js';
+import type { IntervalScheduler } from '../modules/runtime/scheduler.js';
+import type { MockTools } from '../modules/execution/mock-tools.js';
+import type { BotRuntime } from "../modules/runtime/bot-runtime.js";
+import type { HttpAccess } from '../modules/api/http-access.js';
+import type { AdminSocket } from '../modules/api/admin-socket.js';
+import type { PersistentAlertService } from '../modules/ops/alerts.js';
+import type { BudgetReconciliationService } from '../modules/ops/budget-reconciliation.js';
+import type { WorkspaceUsageService } from '../modules/ops/workspace-usage.js';
+import type { WalMaintenanceService } from '../modules/ops/wal-maintenance.js';
+import type { QuiescentBackupService } from '../modules/ops/backup.js';
+import type { EventRetentionService } from '../modules/ops/event-retention.js';
+import type { RunStorageCapacityService } from '../modules/ops/run-storage-capacity.js';
+import type { WorkerPool } from '../worker/pool.js';
+import type { NativeReadExecutor } from '../modules/execution/native-read-executor.js';
+import type { NativeMutationExecutor } from '../modules/execution/native-mutation-executor.js';
+import type { ControlPlaneCapacityProtection } from '../modules/ops/control-plane-capacity-protection.js';
+import type { ExecutionReceiptSpool } from '../modules/execution/receipt-spool.js';
+
+declare module 'cordis' {
+  interface Context {
+    gatewayConfig: GatewayConfig;
+    gatewayLogger: Logger;
+    startupSignal: AbortSignal;
+    readiness: ReadinessService;
+    store: GatewayStore;
+    modelAdapter: CanonicalModelAdapter;
+    modelAdapters: ModelAdapterRegistry;
+    modelRouting: ModelRoutingCatalog;
+    modelPricing: ModelPricingCatalog;
+    storageWriteProcessor: StorageWriteCommandProcessor;
+    modelWrites: StorageWriteCommandQueue;
+    modelAdapterOverride: { adapter?: CanonicalModelAdapter };
+    modelInvocations: ModelInvocationService;
+    agentLoop: AgentLoop;
+    workerPool: WorkerPool;
+    nativeReadExecutor: NativeReadExecutor;
+    nativeMutationExecutor: NativeMutationExecutor;
+    controlPlaneCapacityProtection: ControlPlaneCapacityProtection;
+    executionReceiptSpool: ExecutionReceiptSpool;
+    scheduler: IntervalScheduler;
+    tools: MockTools;
+    access: HttpAccess;
+    adminSocket: AdminSocket;
+    persistentAlerts: PersistentAlertService;
+    budgetReconciliation: BudgetReconciliationService;
+    workspaceUsage: WorkspaceUsageService;
+    walMaintenance: WalMaintenanceService;
+    quiescentBackup: QuiescentBackupService;
+    eventRetention: EventRetentionService;
+    runStorageCapacity: RunStorageCapacityService;
+    botRuntime: BotRuntime;
+    administratorAuthorizer: (principalId: string) => void;
+    systemAvailability: (workspacePath?: string) => boolean;
+  }
+}
+
+export type GatewayContext = Context;

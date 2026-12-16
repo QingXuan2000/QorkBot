@@ -93,7 +93,9 @@ export function registerStorageWriterCommands(options: StorageWriterCommandRegis
   const retentionDays = Number((retention?.streaming_events ?? '7d').slice(0, -1));
   const settledJobRunDays = Number((retention?.settled_job_runs ?? '30d').slice(0, -1));
   const toolOutputDays = Number((retention?.unreferenced_tool_output ?? '30d').slice(0, -1));
+  const operationLedgerDays = Number((retention?.operation_ledger ?? '7d').slice(0, -1));
   new EventRetentionService(store, logger, retentionDays * 86_400_000, 60_000, Date.now,
-    retention?.enabled ?? true, settledJobRunDays * 86_400_000, toolOutputDays * 86_400_000, writes, processor);
+    retention?.enabled ?? true, settledJobRunDays * 86_400_000, toolOutputDays * 86_400_000, writes, processor, true,
+    operationLedgerDays * 86_400_000);
   new RecoveryGate(store, Date.now, writes, processor);
 }

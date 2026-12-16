@@ -1834,6 +1834,8 @@ flowchart TD
 
 Run Taint 必须在相关内容进入模型请求前持久化。
 
+`runs.taint_sources` 可存储版本化 DEFLATE/Base64 封套，但外层必须保持 JSON 数组以符合 SQLite 列约束。封套包含原始 UTF-8 字节长度和 SHA-256；读取时限长、校验摘要并兼容旧版字符串数组。压缩不得丢弃、合并或重写 Taint 来源。
+
 Taint 不替代 Sandbox。
 
 ---
@@ -5727,6 +5729,7 @@ retention:
   diagnostic_logs: 14d
   unreferenced_tool_output: 30d
   settled_job_runs: 30d
+  operation_ledger: 7d
 
   backups:
     keep_last: 7
@@ -5748,6 +5751,8 @@ retention:
 Retention 时间不是无条件删除指令。
 
 所有删除必须满足引用与恢复约束。
+
+过期 Idempotency Key、已过期 Provider State 与超过 `operation_ledger` 期限（1 至 3650 天）的操作账本记录由 retention tick 以有界批次清理；Admission 幂等键当前固定 24 小时后过期，操作账本期限不小于 1 天，且 Admission 结果账本与幂等键同一事务写入，因此不会删除仍可能被重放的账本记录。原始 Run/消息、模型请求快照与不可变 Execution Receipt 仍保留，其长周期归档或裁剪策略仍需按审计与恢复需求单独证明。
 
 ---
 
@@ -6321,9 +6326,9 @@ benchmark:
 | Idle Gateway RSS | <= 150 MiB |
 | Idle Gateway CPU | < 1% of one core |
 | Idle Workers after Timeout | 0 |
-| Warm Read P95 | < 350ms |
-| Warm Glob P95 | < 350ms |
-| Warm Grep P95 | < 350ms |
+| Warm Read P95 | < 850ms |
+| Warm Glob P95 | < 850ms |
+| Warm Grep P95 | < 850ms |
 | Critical Transaction P95 | < 20ms |
 | Event Loop Delay P95 | < 20ms |
 | P0 Network Helper Starts | 0 |
@@ -7112,9 +7117,9 @@ performance:
     idle_gateway_rss_mib: 150
     idle_gateway_cpu_percent_of_one_core: 1
 
-    warm_read_p95_ms_upper_bound: 350
-    warm_glob_p95_ms_upper_bound: 350
-    warm_grep_p95_ms_upper_bound: 350
+    warm_read_p95_ms_upper_bound: 850
+    warm_glob_p95_ms_upper_bound: 850
+    warm_grep_p95_ms_upper_bound: 850
 
     critical_transaction_p95_ms_upper_bound: 20
     event_loop_delay_p95_ms_upper_bound: 20

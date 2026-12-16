@@ -1,0 +1,55 @@
+{
+  "model": "model-x",
+  "max_tokens": 4096,
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "calculate"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "call-1",
+          "name": "mock.echo",
+          "input": {
+            "input": "x"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "call-1",
+          "content": "{\"output\":\"x\"}",
+          "is_error": false
+        }
+      ]
+    }
+  ],
+  "stream": true,
+  "system": "Be useful.",
+  "tools": [
+    {
+      "name": "mock.echo",
+      "description": "Echo",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { GatewayStore } from '../store/sqlite-store.js';
-import { serializeRunInputSnapshot } from '../model/model-invocation-storage.js';
+import { compactRunInputSnapshotForStorage, serializeRunInputSnapshot } from '../model/model-invocation-storage.js';
 import { DEFAULT_MODEL_CONTEXT_CHARACTER_LIMIT, MAX_CONTEXT_HISTORY_RUNS } from '../context-limits.js';
 
 type Database = DatabaseSync;
@@ -877,7 +877,7 @@ export class BotRuntime {
         db.prepare(`
           UPDATE runs SET status = 'running', permission_profile_id = ?, input_snapshot = ?,
             checkpoint = ?, deadline_at = ?, updated_at = ? WHERE id = ? AND status = 'queued'
-        `).run(profile.id, serializeRunInputSnapshot(inputSnapshot), json(checkpoint), deadline, now, runId);
+        `).run(profile.id, serializeRunInputSnapshot(compactRunInputSnapshotForStorage(inputSnapshot)), json(checkpoint), deadline, now, runId);
         const assigned = db.prepare('UPDATE bots SET active_run_id = ?, updated_at = ? WHERE id = ? AND active_run_id IS NULL')
           .run(runId, now, botId);
         if (assigned.changes !== 1) throw new RuntimeConflictError('Bot Ownership changed during Claim.');

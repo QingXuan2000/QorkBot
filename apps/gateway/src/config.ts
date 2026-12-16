@@ -53,8 +53,9 @@ const configSchema = z.strictObject({
     streaming_events: z.string().regex(/^[1-9][0-9]*d$/).refine((value)=>Number(value.slice(0,-1))<=3650,'Must be at most 3650 days.').default('7d'),
     unreferenced_tool_output: z.string().regex(/^[1-9][0-9]*d$/).refine((value)=>Number(value.slice(0,-1))<=3650,'Must be at most 3650 days.').default('30d'),
     settled_job_runs: z.string().regex(/^[1-9][0-9]*d$/).refine((value)=>Number(value.slice(0,-1))<=3650,'Must be at most 3650 days.').default('30d'),
+    operation_ledger: z.string().regex(/^[1-9][0-9]*d$/).refine((value)=>Number(value.slice(0,-1))<=3650,'Must be at most 3650 days.').default('7d'),
     backups: z.strictObject({ keep_last: z.number().int().min(1).max(100).default(7) }).default({ keep_last: 7 }),
-  }).default({ enabled: true, streaming_events: '7d', unreferenced_tool_output: '30d', settled_job_runs: '30d', backups: { keep_last: 7 } }),
+  }).default({ enabled: true, streaming_events: '7d', unreferenced_tool_output: '30d', settled_job_runs: '30d', operation_ledger: '7d', backups: { keep_last: 7 } }),
   workspace: z.strictObject({
     protection: z.strictObject({
       mode: z.literal('best_effort').default('best_effort'),

@@ -9,12 +9,61 @@ import { parseStoredExecutionReceiptPayload } from '../execution/receipt-storage
 import type { ProviderStateStore } from './provider-state-store.js';
 
 type Row = Record<string, unknown>;
-type HistoryMessageReference = { kind: 'message'; id: string; digest: string } | { kind: 'inline'; message: Row; digest: string };
+type HistoryMessageReference = { kind: 'message'; id: string; digest: string; admissionSequence?: number } | { kind: 'inline'; message: Row; digest: string };
 type StoredContextSnapshot = ContextSnapshot & { historyMessageRefs?: unknown };
 const REQUEST_SNAPSHOT_COMPRESSION_THRESHOLD_BYTES = 4_096;
 const MAX_REQUEST_SNAPSHOT_BYTES = 8 * 1024 * 1024;
 const RUN_INPUT_SNAPSHOT_COMPRESSION_THRESHOLD_BYTES = 4_096;
 const MAX_RUN_INPUT_SNAPSHOT_BYTES = 8 * 1024 * 1024;
+const RUN_TAINT_SOURCES_COMPRESSION_THRESHOLD_BYTES = 1_024;
+const MAX_RUN_TAINT_SOURCES_BYTES = 8 * 1024 * 1024;
+
+function validateRunTaintSources(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > 100_000
+    || value.some((source) => typeof source !== 'string' || source.length > 4_096)) {
+    throw new Error('Run taint sources are invalid.');
+  }
+  return value as string[];
+}
+
+export function serializeRunTaintSources(sources: readonly string[]): string {
+  const serialized = JSON.stringify(validateRunTaintSources(sources));
+  const bytes = Buffer.from(serialized, 'utf8');
+  if (bytes.byteLength > MAX_RUN_TAINT_SOURCES_BYTES) throw new Error('Run taint sources exceed the storage limit.');
+  if (bytes.byteLength <= RUN_TAINT_SOURCES_COMPRESSION_THRESHOLD_BYTES) return serialized;
+  const compressed = deflateSync(bytes);
+  // Keep the persisted value an array to satisfy the schema's json_type(...)=array constraint.
+  const envelope = JSON.stringify([{
+    kind: 'compressed_run_taint_sources', version: 1, encoding: 'deflate-base64',
+    byteLength: bytes.byteLength, sha256: createHash('sha256').update(bytes).digest('hex'),
+    data: compressed.toString('base64'),
+  }]);
+  return Buffer.byteLength(envelope, 'utf8') < bytes.byteLength * 0.9 ? envelope : serialized;
+}
+
+export function parseRunTaintSources(serialized: string): string[] {
+  const parsed = JSON.parse(serialized) as unknown;
+  if (!Array.isArray(parsed)) throw new Error('Run taint sources are invalid.');
+  const marker = parsed.length === 1 && parsed[0] && typeof parsed[0] === 'object' && !Array.isArray(parsed[0])
+    ? parsed[0] as Row : undefined;
+  if (!marker || marker.kind !== 'compressed_run_taint_sources') return validateRunTaintSources(parsed);
+  if (marker.version !== 1 || marker.encoding !== 'deflate-base64'
+    || !Number.isSafeInteger(marker.byteLength) || Number(marker.byteLength) < 0
+    || Number(marker.byteLength) > MAX_RUN_TAINT_SOURCES_BYTES
+    || typeof marker.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(marker.sha256)
+    || typeof marker.data !== 'string' || marker.data.length > MAX_RUN_TAINT_SOURCES_BYTES * 2) {
+    throw new Error('Compressed Run taint source metadata is invalid.');
+  }
+  const compressed = Buffer.from(marker.data, 'base64');
+  if (compressed.toString('base64') !== marker.data) throw new Error('Compressed Run taint source encoding is invalid.');
+  let bytes: Buffer;
+  try { bytes = inflateSync(compressed, { maxOutputLength: MAX_RUN_TAINT_SOURCES_BYTES }); }
+  catch (error) { throw new Error('Compressed Run taint sources cannot be inflated.', { cause: error }); }
+  if (bytes.byteLength !== marker.byteLength || createHash('sha256').update(bytes).digest('hex') !== marker.sha256) {
+    throw new Error('Compressed Run taint source digest does not match.');
+  }
+  return validateRunTaintSources(JSON.parse(bytes.toString('utf8')) as unknown);
+}
 
 export function serializeRunInputSnapshot(value: unknown): string {
   const serialized = JSON.stringify(value);
@@ -149,7 +198,7 @@ function configuredProviderOptions(route: z.infer<typeof routeSchema>): Record<s
   return { [route.protocol]: selected as Record<string, import('./protocol/index.js').JsonValue> };
 }
 
-function historyMessageDigest(row: Row): string {
+export function historyMessageDigest(row: Row): string {
   const message = {
     id: String(row.id), runId: String(row.runId), admissionSequence: Number(row.admissionSequence),
     messageOrdinal: Number(row.messageOrdinal), role: String(row.role), source: String(row.source),
@@ -157,6 +206,27 @@ function historyMessageDigest(row: Row): string {
     instructionAuthority: String(row.instructionAuthority), provenance: row.provenance,
   };
   return createHash('sha256').update(JSON.stringify(message)).digest('hex');
+}
+
+export function compactRunInputSnapshotForStorage(value: unknown): StoredContextSnapshot {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Run input snapshot is invalid.');
+  const snapshot = value as StoredContextSnapshot;
+  if (Object.hasOwn(snapshot, 'historyMessageRefs')) return snapshot;
+  if (typeof snapshot.runId !== 'string' || !Array.isArray(snapshot.messages)) {
+    throw new Error('Run history snapshot has no Run ID or message list.');
+  }
+  const refs = snapshot.messages.map((value): HistoryMessageReference => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Run history message is invalid.');
+    const message = value as Row;
+    if (message.id === 'heartbeat:' + snapshot.runId && message.runId === snapshot.runId && message.source === 'heartbeat') {
+      return { kind: 'inline', message, digest: historyMessageDigest(message) };
+    }
+    if (typeof message.id !== 'string' || message.id.length === 0) throw new Error('Run history message has no stable ID.');
+    return { kind: 'message', id: message.id, digest: historyMessageDigest(message),
+      ...(Number.isSafeInteger(message.admissionSequence) && Number(message.admissionSequence) > 0
+        ? { admissionSequence: Number(message.admissionSequence) } : {}) };
+  });
+  return { ...snapshot, messages: [], historyMessageRefs: refs };
 }
 
 function resolveHistoryMessageReferences(
@@ -168,16 +238,24 @@ function resolveHistoryMessageReferences(
   const messageRefs = refs.filter((ref): ref is Extract<HistoryMessageReference, { kind: 'message' }> => ref.kind === 'message');
   const ids = messageRefs.map((ref) => ref.id);
   if (new Set(ids).size !== ids.length) throw new Error('Run history contains duplicate message references.');
-  const rows = ids.length === 0 ? [] : db.prepare(`SELECT m.id,m.run_id AS runId,r.admission_sequence AS admissionSequence,
+  const hasAdmissionSequences = messageRefs.every((ref) => Number.isSafeInteger(ref.admissionSequence) && Number(ref.admissionSequence) > 0);
+  const rows = ids.length === 0 ? [] : hasAdmissionSequences
+    ? db.prepare(`SELECT m.id,m.run_id AS runId,m.message_ordinal AS messageOrdinal,m.role,m.source,m.content,
+        m.content_trust AS contentTrust,m.instruction_authority AS instructionAuthority,m.provenance
+      FROM json_each(?) AS refs JOIN messages m ON m.id=refs.value WHERE m.bot_id=?`)
+      .all(JSON.stringify(ids), botId) as Row[]
+    : db.prepare(`SELECT m.id,m.run_id AS runId,r.admission_sequence AS admissionSequence,
       m.message_ordinal AS messageOrdinal,m.role,m.source,m.content,m.content_trust AS contentTrust,
       m.instruction_authority AS instructionAuthority,m.provenance
     FROM json_each(?) AS refs JOIN messages m ON m.id=refs.value JOIN runs r ON r.id=m.run_id
-    WHERE m.bot_id=? ORDER BY CAST(refs.key AS INTEGER)`).all(JSON.stringify(ids), botId) as Row[];
+    WHERE m.bot_id=?`).all(JSON.stringify(ids), botId) as Row[];
   if (rows.length !== ids.length) throw new Error('Run history message reference is missing or belongs to another Bot.');
   const byId = new Map(rows.map((row) => [String(row.id), row]));
-  const digests = new Map(messageRefs.map((ref) => [ref.id, ref.digest]));
+  const refById = new Map(messageRefs.map((ref) => [ref.id, ref]));
   for (const row of rows) {
-    if (historyMessageDigest(row) !== digests.get(String(row.id))) {
+    const ref = refById.get(String(row.id));
+    if (hasAdmissionSequences && ref) row.admissionSequence = ref.admissionSequence;
+    if (historyMessageDigest(row) !== ref?.digest) {
       throw new Error('Run history message reference digest does not match its canonical message.');
     }
   }
@@ -219,22 +297,15 @@ function compactAndResolveRunHistory(
       }
       if (ref.kind === 'message' && typeof ref.id === 'string' && ref.id.length > 0
         && typeof ref.digest === 'string' && /^[a-f0-9]{64}$/.test(ref.digest)) {
-        return { kind: 'message', id: ref.id, digest: ref.digest };
+        return { kind: 'message', id: ref.id, digest: ref.digest,
+          ...(Number.isSafeInteger(ref.admissionSequence) && Number(ref.admissionSequence) > 0
+            ? { admissionSequence: Number(ref.admissionSequence) } : {}) };
       }
       throw new Error('Run history reference is invalid.');
     });
   } else {
-    if (!Array.isArray(originalSnapshot.messages)) throw new Error('Run history snapshot has no message list.');
-    refs = originalSnapshot.messages.map((value): HistoryMessageReference => {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Run history message is invalid.');
-      const message = value as Row;
-      if (message.id === 'heartbeat:' + runId && message.runId === runId && message.source === 'heartbeat') {
-        return { kind: 'inline', message, digest: historyMessageDigest(message) };
-      }
-      if (typeof message.id !== 'string' || message.id.length === 0) throw new Error('Run history message has no stable ID.');
-      return { kind: 'message', id: message.id, digest: historyMessageDigest(message) };
-    });
-    const compact = { ...originalSnapshot, messages: [], historyMessageRefs: refs };
+    const compact = compactRunInputSnapshotForStorage({ ...originalSnapshot, runId });
+    refs = compact.historyMessageRefs as HistoryMessageReference[];
     const changed = db.prepare("UPDATE runs SET input_snapshot=? WHERE id=? AND status='running' AND input_snapshot=?")
       .run(serializeRunInputSnapshot(compact), runId, String(run.input_snapshot));
     if (changed.changes !== 1) throw new Error('Run history snapshot changed during compaction.');
@@ -312,10 +383,10 @@ export function registerModelInvocationStorageCommands(
       .run(randomUUID(),invocationId,input.reservationMicros,input.now);
     const checkpoint = JSON.parse(String(run.checkpoint || '{}')) as Row;
     const rawSources = db.prepare('SELECT taint_sources FROM runs WHERE id=?').get(input.runId)?.taint_sources;
-    const sources = new Set<string>(JSON.parse(String(rawSources || '[]')) as string[]);
+    const sources = new Set<string>(parseRunTaintSources(String(rawSources || '[]')));
     for (const source of built.taintSources) sources.add(source);
     db.prepare('UPDATE runs SET tainted=CASE WHEN tainted=1 OR ?=1 THEN 1 ELSE 0 END,taint_sources=?,model_call_count=model_call_count+1,checkpoint=?,updated_at=? WHERE id=?')
-      .run(built.tainted ? 1 : 0,JSON.stringify([...sources].sort()),JSON.stringify({ ...checkpoint,phase:'invocation_prepared',invocationId,
+      .run(built.tainted ? 1 : 0,serializeRunTaintSources([...sources].sort()),JSON.stringify({ ...checkpoint,phase:'invocation_prepared',invocationId,
         updatedAt:input.now }),input.now,input.runId);
     return { invocationId, botId: String(run.bot_id), contextVersion: Number(run.context_version) };
   });

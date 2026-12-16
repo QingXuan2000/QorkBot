@@ -26,7 +26,7 @@ sudo deploy/linux/provision-workspace-quota.sh \
 
 The arguments are Bot ID, canonical workspace path, unique project ID, hard byte limit, and hard inode limit. The helper refuses non-ext4 filesystems, missing project quota support, non-empty or symlinked workspaces, reused IDs, and limits that do not appear in project-scoped `statfs`.
 
-It records a read-only manifest at `/etc/qorkbot/project-quotas.tsv` with Bot ID, project ID, SHA-256 of the canonical workspace path, and byte/inode limits. It does not store the workspace path in the manifest.
+It records a read-only manifest at `/etc/qorkbot/project-quotas.tsv` with Bot ID, project ID, SHA-256 of the canonical workspace path, and byte/inode limits. It does not store the workspace path in the manifest. The helper never changes the registry directory mode: install `/etc/qorkbot` as `root:qorkbot` mode `0750` (as in the systemd deployment steps) so the unprivileged Gateway can read the manifest, and keep the manifest mode `0644`. It contains no secrets or workspace paths.
 
 ## Gateway integration status
 

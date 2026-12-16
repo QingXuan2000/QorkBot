@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "filesystem": {
+    "workspaceRoot": "/workspace/bot",
+    "readableRoots": ["/workspace/bot"],
+    "writableRoots": [],
+    "runtimeRoots": ["/usr"],
+    "privateTemporaryDirectory": true,
+    "maxTemporaryDirectoryBytes": 8388608,
+    "allowExternalFilesystem": false
+  },
+  "process": {
+    "allowProcessExecution": false,
+    "noNewPrivileges": true,
+    "isolatedPidNamespace": true
+  },
+  "network": {
+    "mode": "none",
+    "independentNamespace": true
+  },
+  "resources": {
+    "maxMemoryBytes": 134217728,
+    "maxProcesses": 32,
+    "cpuQuotaPercent": 50,
+    "maxDurationMs": 15000,
+    "maxOpenFiles": 64,
+    "maxSingleFileBytes": 65536
+  },
+  "environment": {
+    "inheritHostEnvironment": false,
+    "allowedVariables": {}
+  },
+  "output": {
+    "maxStdoutBytes": 1048576,
+    "maxStderrBytes": 262144,
+    "maxResultBytes": 1048576
+  }
+}

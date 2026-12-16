@@ -8,6 +8,8 @@ import { GatewayStore } from '../../../src/modules/store/sqlite-store.ts';
 import { BotRuntime } from '../../../src/modules/runtime/bot-runtime.ts';
 import { ModelRoutingCatalog } from '../../../src/modules/model/routing-catalog.ts';
 import { NativeReadExecutor } from '../../../src/modules/execution/native-read-executor.ts';
+import { NativeMutationExecutor } from '../../../src/modules/execution/native-mutation-executor.ts';
+import { createExecutionWriteQueue } from '../../../src/modules/execution/storage-commands.ts';
 import { WorkerPool } from '../../../src/worker/pool.ts';
 
 const gatewayRoot = fileURLToPath(new URL('../../../', import.meta.url));
@@ -18,6 +20,7 @@ const outputPath = path.resolve(process.argv[2] ?? path.join(path.dirname(fileUR
 const WARMUP = Number(process.env.QORKBOT_S7_WARMUP ?? 20);
 const SAMPLES = Number(process.env.QORKBOT_S7_SAMPLES ?? 200);
 const TOOL_NAMES = (process.env.QORKBOT_S7_TOOLS ?? 'read,glob,grep,bash').split(',').map((name) => name.trim()).filter(Boolean);
+const SUPPORTED_TOOLS = ['read', 'glob', 'grep', 'bash', 'write', 'edit'];
 const FILES = 1000;
 const TOTAL_BYTES = 16 * 1024 * 1024;
 const BINARY = path.join(gatewayRoot, 'native/bin/qorkbot-engine');
@@ -25,6 +28,8 @@ const ENGINE_BINARY = path.join(dataDirectory, 'qorkbot-engine');
 
 let store;
 let workerPool;
+let mutationWriteQueue;
+let mutationExecutor;
 let timingCapture;
 
 function percentile(values, p) {
@@ -54,6 +59,9 @@ async function createDataset() {
     await writeFile(path.join(workspace, `fixture-${String(index).padStart(4, '0')}.txt`), content, { mode: 0o400 });
     total += bytes;
   }
+  for (const toolName of ['write', 'edit']) {
+    await writeFile(path.join(workspace, `mutation-${toolName}.txt`), 'before\n', { mode: 0o600 });
+  }
   if (total !== TOTAL_BYTES) throw new Error(`Dataset size mismatch: ${total}`);
 }
 
@@ -75,9 +83,11 @@ function seedRuns() {
     db.prepare("INSERT INTO principals(id,type,name,scope,status,created_at) VALUES ('s7-client','user','S7 Client','{}','active',?)").run(now);
   });
   const runtime = new BotRuntime(store, { authorizeAdministrator: (id) => { if (id !== 's7-admin') throw new Error('not_admin'); } });
+  const toolPermissions = { read: true, glob: true, grep: true, bash: true,
+    ...(TOOL_NAMES.includes('write') ? { write: true } : {}), ...(TOOL_NAMES.includes('edit') ? { edit: true } : {}) };
   store.transaction((db) => runtime.createBotInTransaction(db, 's7-admin', {
     id: 's7-benchmark-bot', name: 'S7 Benchmark Bot', workspacePath: workspace, model: 'default',
-    permissionProfile: { tools: { read: true, glob: true, grep: true, bash: true } },
+    permissionProfile: { tools: toolPermissions },
   }));
   const admitted = store.transaction((db) => runtime.admitMessageInTransaction(db, {
     principalId: 's7-client', botId: 's7-benchmark-bot', idempotencyKey: 's7-benchmark-run',
@@ -91,8 +101,9 @@ function seedRuns() {
     grep: { pattern: 'UNIQUE_CRASH_MARKER' },
     bash: { command: "value='qorkbot-2026'; pattern='^qorkbot-[0-9]+$'; if [[ \"$value\" =~ $pattern ]]; then printf 'qorkbot bash benchmark\\n'; else exit 1; fi" },
   };
-  const counts = { read: 1 + WARMUP + SAMPLES, glob: WARMUP + SAMPLES, grep: WARMUP + SAMPLES, bash: WARMUP + SAMPLES };
-  const ids = { runId: claim.runId, byTool: { read: [], glob: [], grep: [], bash: [] } };
+  const seedTools = [...new Set(['read', ...TOOL_NAMES])];
+  const counts = Object.fromEntries(seedTools.map((toolName) => [toolName, WARMUP + SAMPLES + (toolName === 'read' ? 1 : 0)]));
+  const ids = { runId: claim.runId, byTool: Object.fromEntries(seedTools.map((toolName) => [toolName, []])) };
   store.transaction((db) => {
     db.prepare('UPDATE runs SET deadline_at=? WHERE id=?').run(Date.now() + 3_600_000, claim.runId);
     let messageOrdinal = 2;
@@ -102,7 +113,9 @@ function seedRuns() {
         const invocationId = randomUUID();
         const toolCallId = randomUUID();
         const providerToolCallId = randomUUID();
-        const args = specifications[toolName];
+        const args = toolName === 'write' || toolName === 'edit'
+          ? { path: `mutation-${toolName}.txt`, content: `qorkbot mutation benchmark ${toolName} ${ordinal}\n` }
+          : specifications[toolName];
         const requestDigest = createHash('sha256').update(JSON.stringify(args)).digest('hex');
         const createdAt = Date.now();
         db.prepare(`INSERT INTO model_invocations(id,run_id,ordinal,provider,model,status,transport_status,usage_status,
@@ -113,12 +126,13 @@ function seedRuns() {
         db.prepare(`INSERT INTO tool_calls(id,bot_id,run_id,invocation_id,provider_tool_call_id,ordinal,tool_name,arguments,
           request_digest,status,idempotency_class,created_at,updated_at)
           VALUES (?,'s7-benchmark-bot',?,?,?,1,?,?,?,'intent_committed',?,?,?)`)
-          .run(toolCallId, claim.runId, invocationId, providerToolCallId, toolName, JSON.stringify(args), requestDigest, 'read_only', createdAt, createdAt);
+          .run(toolCallId, claim.runId, invocationId, providerToolCallId, toolName, JSON.stringify(args), requestDigest,
+            toolName === 'write' || toolName === 'edit' ? 'conditional_idempotent' : 'read_only', createdAt, createdAt);
         db.prepare(`INSERT INTO messages(id,bot_id,run_id,tool_call_id,model_invocation_id,message_ordinal,role,source,content,
           visibility,content_trust,instruction_authority,provenance,created_at)
           VALUES (?, 's7-benchmark-bot', ?, ?, ?, ?, 'tool', 'tool_reference', NULL, 'staged', 'unknown', 'data', '[]', ?)`)
           .run(randomUUID(), claim.runId, toolCallId, invocationId, messageOrdinal++, createdAt);
-        ids.byTool[toolName].push({ invocationId, toolCallId });
+        ids.byTool[toolName].push({ invocationId, toolCallId, arguments: args });
       }
     }
   });
@@ -138,13 +152,23 @@ async function runTool(executor, ids, index, toolName) {
   let result;
   let elapsedMs;
   try {
-    result = await executor.execute({ toolCallId: item.toolCallId });
+    result = toolName === 'write' || toolName === 'edit'
+      ? await mutationExecutor.execute({ toolCallId: item.toolCallId })
+      : await executor.execute({ toolCallId: item.toolCallId });
     elapsedMs = Number(process.hrtime.bigint() - start) / 1e6;
   } finally { timingCapture = undefined; }
   if (toolName === 'bash' && result.stdout !== 'qorkbot bash benchmark\n') throw new Error('Bash benchmark returned unexpected output.');
   if (toolName === 'read' && result.bytesRead !== 64 * 1024) throw new Error('Read fixture returned the wrong byte count.');
   if (toolName === 'glob' && result.matches.length !== 100) throw new Error('Glob fixture did not return the expected matches.');
   if (toolName === 'grep' && !result.matches.some((match) => match.path === 'fixture-0399.txt')) throw new Error('Grep fixture marker was not found.');
+  if (toolName === 'write' || toolName === 'edit') {
+    const content = item.arguments.content;
+    const expectedDigest = createHash('sha256').update(content).digest('hex');
+    if (result.toolName !== toolName || result.path !== item.arguments.path || result.noOp
+      || result.contentDigest !== expectedDigest || await readFile(path.join(workspace, item.arguments.path), 'utf8') !== content) {
+      throw new Error(`${toolName} benchmark did not apply the expected mutation.`);
+    }
+  }
   const measuredRequestsMs = Object.values(phases.requestsMs).reduce((sum, value) => sum + value, 0);
   return { elapsedMs, phases: { ...phases, localOtherMs: Math.max(0, elapsedMs - phases.workerAcquireMs - measuredRequestsMs) } };
 }
@@ -172,6 +196,10 @@ async function main() {
   if (!Number.isSafeInteger(WARMUP) || WARMUP < 0 || !Number.isSafeInteger(SAMPLES) || SAMPLES < 1) {
     throw new Error('QORKBOT_S7_WARMUP must be non-negative and QORKBOT_S7_SAMPLES must be positive integers.');
   }
+  if (!TOOL_NAMES.length || TOOL_NAMES.some((tool) => !SUPPORTED_TOOLS.includes(tool))
+    || new Set(TOOL_NAMES).size !== TOOL_NAMES.length) {
+    throw new Error(`QORKBOT_S7_TOOLS must contain unique supported tools: ${SUPPORTED_TOOLS.join(', ')}`);
+  }
   const filesystem = execFileSync('/usr/bin/findmnt', ['-T', workspace, '-no', 'FSTYPE'], { encoding: 'utf8' }).trim();
   if (filesystem !== 'ext4') throw new Error(`Benchmark workspace must be on Linux ext4, found ${filesystem}.`);
   if (!await stat(workerEntry).then(() => true, () => false)
@@ -188,6 +216,7 @@ async function main() {
     receiptSpoolDirectory: path.join(dataDirectory, 'execution/receipts'),
     engineBinaryPath: ENGINE_BINARY,
   });
+  mutationWriteQueue = createExecutionWriteQueue(store);
   const measuredPool = {
     get size() { return workerPool.size; },
     async acquire(signal) {
@@ -212,7 +241,11 @@ async function main() {
       };
     },
   };
-  const executor = new NativeReadExecutor(store, dataDirectory, measuredPool);
+  mutationExecutor = new NativeMutationExecutor(store, dataDirectory, measuredPool, mutationWriteQueue,
+    { ensureProtection: async () => ({ status: 'protected' }) },
+    { ensureMutationHeadroom: async () => true },
+    { verify: async () => true });
+  const executor = new NativeReadExecutor(store, dataDirectory, measuredPool, mutationWriteQueue);
   const coldFirstExecution = await runTool(executor, ids, 0, 'read');
   const coldWorkerFirstExecutionMs = coldFirstExecution.elapsedMs;
   const fullToolLatency = {};
@@ -231,6 +264,9 @@ async function main() {
     SUM(CASE WHEN e.outcome='succeeded' AND r.adopted_at IS NOT NULL AND r.spool_deleted_at IS NOT NULL THEN 1 ELSE 0 END) AS adoptedAndCleaned
     FROM execution_instances e LEFT JOIN execution_receipts r ON r.execution_id=e.id`).get());
   const counts = executionState;
+  await mutationWriteQueue.close({ rejectQueuedStreaming: false });
+  mutationWriteQueue = undefined;
+  mutationExecutor = undefined;
   store.close();
   store = undefined;
   const allP95Passed = Object.values(fullToolLatency).every((metric) => metric.summary.p95Ms < 350);
@@ -258,7 +294,7 @@ async function main() {
       engineCrossExecutionReuse: Number(counts.count) - Number(counts.uniqueResourceGroups),
     },
     targets: {
-      warmNativeToolsAndBashP95Ms: 350,
+      perToolP95LimitMs: 350,
       allSelectedLatencyTargetsPassed: allP95Passed,
       workerRetiredAfterIdleTimeout: idleWorkersAfterTimeout === 0,
       everyExecutionClosedAndAdopted: Number(counts.closedSucceeded) === Number(counts.count)
@@ -269,9 +305,12 @@ async function main() {
       'Gateway process idle RSS/CPU and event-loop delay',
       'queue wait, concurrent Gateway admission, Read-only production capability release',
       'concurrency 2/4, 1,000-sample release measurement, and 72-hour soak',
-      'Write and Edit, which remain unavailable under the current verified profile',
+      ...((TOOL_NAMES.includes('write') || TOOL_NAMES.includes('edit'))
+        ? ['live hard workspace-quota, mutation-headroom and control-plane capacity gates'] : []),
+      ...(!TOOL_NAMES.includes('write') ? ['Write mutation execution'] : []),
+      ...(!TOOL_NAMES.includes('edit') ? ['Edit mutation execution'] : []),
     ],
-    interpretation: 'Measures NativeReadExecutor end to end through Worker dispatch, Supervisor, Bubblewrap, Engine startup/operation (including the default Rust Bash evaluator), signed Receipt import/adoption, resource cleanup, and Worker lease release. Uses a direct authorized tool fixture, so Provider latency and Gateway queue time are excluded. This is a WSL spike, not release acceptance.',
+    interpretation: 'Measures selected native tools through Worker dispatch, Supervisor, Bubblewrap, Engine startup/operation, signed Receipt import/adoption, resource cleanup, and Worker lease release. Write/Edit use NativeMutationExecutor with deterministic successful quota/headroom/capacity fixtures; live hard quotas and capacity protection remain unmeasured. Uses direct authorized tool fixtures, so Provider latency and Gateway HTTP admission/queue time are excluded. This is a WSL spike, not release acceptance.',
   };
   await mkdir(path.dirname(outputPath), { recursive: true });
   await writeFile(outputPath, JSON.stringify(output, null, 2) + '\n');
@@ -288,6 +327,7 @@ try {
   await main();
 } finally {
   if (workerPool) await workerPool.close().catch(() => undefined);
+  if (mutationWriteQueue) await mutationWriteQueue.close({ rejectQueuedStreaming: false }).catch(() => undefined);
   store?.close();
   await Promise.all([
     rm(dataDirectory, { recursive: true, force: true }),

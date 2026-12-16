@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 2,
+  "startedAt": "2026-12-11T14:57:55.353Z",
+  "host": {
+    "release": "6.18.58.1-microsoft-standard-WSL2",
+    "node": "v26.13.0"
+  },
+  "scenario": "One Writer was terminated with DML and ledger writes inside an uncommitted transaction; another committed atomically but exited before its result ACK.",
+  "operationIds": {
+    "interruptedTransaction": "de35e4fa-a03f-441f-ade8-f97b0f2e65c9",
+    "committedBeforeAckLoss": "780e589a-b020-484d-8c7f-39f56295b56c"
+  },
+  "checks": {
+    "faultInsideTransactionBeforeCommit": true,
+    "interruptedTransactionEffectRowsAfterReopen": 0,
+    "interruptedTransactionLedgerRowsAfterReopen": 0,
+    "missingLedgerOperationSafelyAppliedAfterReopen": true,
+    "duplicateOperationReturnedFromLedger": true,
+    "faultAfterCommitBeforeAck": true,
+    "replayReturnedCommittedResult": true,
+    "differentPayloadForSameOperationIdRejected": true,
+    "domainEffects": 2,
+    "ledgerRows": 2,
+    "persistedValueTotal": 28,
+    "gatewayStoreIntegrityAndOwnershipChecksPassedOnReopen": true
+  },
+  "limitation": "Isolated protocol spike on actual Gateway schema with spike-only side tables; Worker Thread termination is not process SIGKILL or power-loss injection during SQLite COMMIT, and production transaction families are not migrated."
+}

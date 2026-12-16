@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-11T23:10:41.096Z",
+  "host": {
+    "release": "6.18.58.1-microsoft-standard-WSL2",
+    "node": "v26.13.0"
+  },
+  "fixtureSchemaVersion": 28,
+  "scenario": "Production Storage Writer command registry handled BotRuntime Admission, Claim, and Settlement commands in an isolated Linux process. SIGKILL was injected before COMMIT and after COMMIT but before ACK.",
+  "checks": {
+    "finalRunStatus": "failed",
+    "finalAdmissionSequence": 1,
+    "rollbackRunStatus": "failed",
+    "rollbackAdmissionSequence": 1,
+    "botOwnershipReleased": true,
+    "storageReservationReleased": true,
+    "committedCommandLedgerRows": 6,
+    "durableRunEvents": 6,
+    "eventsPerRuntimeRun": [
+      3,
+      3
+    ],
+    "processAckLossRecoveredForAdmissionClaimAndSettlement": true,
+    "preCommitSigkillRecoveredForAdmissionClaimAndSettlement": true,
+    "idempotentAdmissionAndSettlementReplay": true,
+    "changedAdmissionPayloadRejected": true,
+    "eventCursorsReturnedAfterCommit": [
+      {
+        "dataEpoch": "873d2449-7d78-4e0f-8d5b-0e279993d17c",
+        "eventId": 3
+      },
+      {
+        "dataEpoch": "873d2449-7d78-4e0f-8d5b-0e279993d17c",
+        "eventId": 4
+      },
+      {
+        "dataEpoch": "873d2449-7d78-4e0f-8d5b-0e279993d17c",
+        "eventId": 5
+      }
+    ],
+    "fullStoreReopenChecksPassed": true
+  },
+  "limitation": "This fixture uses the complete production Writer command registry and StorageWriteCommandProcessor, but a dedicated crash-fault process transport rather than the live storePlugin and StorageWriterProcessClient. It verifies all three Runtime commands at controlled points before COMMIT and after COMMIT but before ACK, then explicitly replays the same operation IDs in a replacement process. It does not test automatic production Writer restart, actor queue behavior across process loss, or process death during the SQLite COMMIT syscall."
+}

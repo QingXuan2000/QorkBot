@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+/.config.before-probe.yaml
+/config.yaml
+.qorkbot-data/
+target/
+*.node
+*.log
+apps/gateway/native/bin/

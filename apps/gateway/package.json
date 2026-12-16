@@ -1,0 +1,38 @@
+{
+  "name": "@qorkbot/gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "files": ["dist", "config", "native/bin/qorkbot-engine"],
+  "scripts": {
+    "predev": "pnpm --filter @qorkbot/gateway-contracts build",
+    "dev": "tsx watch src/main.ts",
+    "start": "node dist/main.js",
+    "build": "pnpm --filter @qorkbot/gateway-contracts build && tsc -b",
+    "precheck": "pnpm --filter @qorkbot/gateway-contracts build",
+    "check:storage-writes": "node scripts/check-storage-write-inventory.mjs",
+    "check": "pnpm check:storage-writes && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.tests.json",
+    "pretest": "pnpm --filter @qorkbot/gateway-contracts build",
+    "test": "vitest run",
+    "preprovider:smoke": "pnpm --filter @qorkbot/gateway-contracts build",
+    "provider:smoke": "tsx scripts/provider-smoke.ts",
+    "benchmark:model": "tsx scripts/model-latency.mjs",
+    "worker:smoke": "node scripts/worker-smoke.mjs",
+    "compare:sqlite": "node scripts/sqlite-driver-comparison.mjs"
+  },
+  "dependencies": {
+    "@qorkbot/gateway-contracts": "workspace:*",
+    "@qorkbot/native-binding": "workspace:*",
+    "cordis": "3.18.1",
+    "pino": "10.4.0",
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2",
+    "vite": "8.4.2",
+    "vitest": "5.1.2",
+    "tsx": "4.23.15"
+  }
+}

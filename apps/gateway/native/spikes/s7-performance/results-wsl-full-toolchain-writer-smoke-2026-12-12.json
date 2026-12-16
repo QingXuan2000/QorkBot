@@ -1,0 +1,377 @@
+{
+  "schemaVersion": 1,
+  "date": "2026-12-11T23:24:25.401Z",
+  "host": {
+    "platform": "linux",
+    "release": "6.18.58.1-microsoft-standard-WSL2",
+    "distribution": "Ubuntu 26.04.1 LTS",
+    "architecture": "x64",
+    "node": "v26.13.0",
+    "cpuCount": 12,
+    "memoryGiB": 7.719501495361328,
+    "filesystem": "ext4",
+    "workerEntry": "/mnt/c/Users/QingXuanJun/Documents/Projects/JSProjects/QorkBot/apps/gateway/dist/worker/index.js",
+    "engineBinary": "/mnt/c/Users/QingXuanJun/Documents/Projects/JSProjects/QorkBot/apps/gateway/native/bin/qorkbot-engine"
+  },
+  "dataset": {
+    "files": 1000,
+    "totalBytes": 16777216,
+    "readSampleBytes": 65536,
+    "globMatchesExpected": 100,
+    "grepSearchableFiles": 400,
+    "grepMarker": "fixture-0399.txt"
+  },
+  "method": {
+    "warmupSamplesPerMetric": 1,
+    "measuredSamplesPerMetric": 3,
+    "workerPoolSize": 1,
+    "workerIdleTimeoutMs": 1000
+  },
+  "coldWorkerFirstExecutionMs": 4159.176231,
+  "coldWorkerFirstExecutionPhases": {
+    "workerAcquireMs": 3774.288945,
+    "requestsMs": {
+      "execution.prepare": 143.317056,
+      "execution.launch": 13.484218,
+      "execution.stop": 59.486258,
+      "execution.receipt_available": 18.418001
+    },
+    "localOtherMs": 150.18175300000058
+  },
+  "fullToolLatency": {
+    "read": {
+      "summary": {
+        "count": 3,
+        "minMs": 266.851657,
+        "medianMs": 276.483257,
+        "p95Ms": 288.693499,
+        "p99Ms": 288.693499,
+        "maxMs": 288.693499,
+        "meanMs": 277.34280433333333
+      },
+      "samplesMs": [
+        266.851657,
+        276.483257,
+        288.693499
+      ],
+      "phaseSummary": {
+        "execution.prepare": {
+          "count": 3,
+          "minMs": 82.774311,
+          "medianMs": 83.972803,
+          "p95Ms": 91.154698,
+          "p99Ms": 91.154698,
+          "maxMs": 91.154698,
+          "meanMs": 85.96727066666666
+        },
+        "execution.launch": {
+          "count": 3,
+          "minMs": 4.456491,
+          "medianMs": 5.943874,
+          "p95Ms": 6.838483,
+          "p99Ms": 6.838483,
+          "maxMs": 6.838483,
+          "meanMs": 5.746282666666667
+        },
+        "execution.stop": {
+          "count": 3,
+          "minMs": 39.302904,
+          "medianMs": 51.122922,
+          "p95Ms": 55.650068,
+          "p99Ms": 55.650068,
+          "maxMs": 55.650068,
+          "meanMs": 48.69196466666667
+        },
+        "execution.receipt_available": {
+          "count": 3,
+          "minMs": 15.621271,
+          "medianMs": 15.725232,
+          "p95Ms": 19.418401,
+          "p99Ms": 19.418401,
+          "maxMs": 19.418401,
+          "meanMs": 16.921634666666666
+        },
+        "workerAcquireMs": {
+          "count": 3,
+          "minMs": 0.0746,
+          "medianMs": 0.114299,
+          "p95Ms": 0.117618,
+          "p99Ms": 0.117618,
+          "maxMs": 0.117618,
+          "meanMs": 0.10217233333333332
+        },
+        "localOtherMs": {
+          "count": 3,
+          "minMs": 111.63158399999995,
+          "medianMs": 123.590735,
+          "p95Ms": 124.51811900000001,
+          "p99Ms": 124.51811900000001,
+          "maxMs": 124.51811900000001,
+          "meanMs": 119.91347933333331
+        }
+      },
+      "phaseSamplesMs": {
+        "execution.prepare": [
+          82.774311,
+          91.154698,
+          83.972803
+        ],
+        "execution.launch": [
+          4.456491,
+          6.838483,
+          5.943874
+        ],
+        "execution.stop": [
+          39.302904,
+          51.122922,
+          55.650068
+        ],
+        "execution.receipt_available": [
+          15.725232,
+          15.621271,
+          19.418401
+        ],
+        "workerAcquireMs": [
+          0.0746,
+          0.114299,
+          0.117618
+        ],
+        "localOtherMs": [
+          124.51811900000001,
+          111.63158399999995,
+          123.590735
+        ]
+      }
+    },
+    "glob": {
+      "summary": {
+        "count": 3,
+        "minMs": 258.984766,
+        "medianMs": 264.859359,
+        "p95Ms": 266.763609,
+        "p99Ms": 266.763609,
+        "maxMs": 266.763609,
+        "meanMs": 263.53591133333333
+      },
+      "samplesMs": [
+        258.984766,
+        266.763609,
+        264.859359
+      ],
+      "phaseSummary": {
+        "execution.prepare": {
+          "count": 3,
+          "minMs": 70.789367,
+          "medianMs": 72.938154,
+          "p95Ms": 73.947681,
+          "p99Ms": 73.947681,
+          "maxMs": 73.947681,
+          "meanMs": 72.55840066666667
+        },
+        "execution.launch": {
+          "count": 3,
+          "minMs": 16.698972,
+          "medianMs": 19.863705,
+          "p95Ms": 19.901006,
+          "p99Ms": 19.901006,
+          "maxMs": 19.901006,
+          "meanMs": 18.82122766666667
+        },
+        "execution.stop": {
+          "count": 3,
+          "minMs": 38.853091,
+          "medianMs": 41.303542,
+          "p95Ms": 44.583254,
+          "p99Ms": 44.583254,
+          "maxMs": 44.583254,
+          "meanMs": 41.579962333333334
+        },
+        "execution.receipt_available": {
+          "count": 3,
+          "minMs": 13.255522,
+          "medianMs": 14.760382,
+          "p95Ms": 14.976689,
+          "p99Ms": 14.976689,
+          "maxMs": 14.976689,
+          "meanMs": 14.330864333333333
+        },
+        "workerAcquireMs": {
+          "count": 3,
+          "minMs": 0.063199,
+          "medianMs": 0.07806,
+          "p95Ms": 0.097859,
+          "p99Ms": 0.097859,
+          "maxMs": 0.097859,
+          "meanMs": 0.07970600000000001
+        },
+        "localOtherMs": {
+          "count": 3,
+          "minMs": 115.78073799999999,
+          "medianMs": 116.12258099999997,
+          "p95Ms": 116.593932,
+          "p99Ms": 116.593932,
+          "maxMs": 116.593932,
+          "meanMs": 116.16575033333332
+        }
+      },
+      "phaseSamplesMs": {
+        "execution.prepare": [
+          70.789367,
+          73.947681,
+          72.938154
+        ],
+        "execution.launch": [
+          19.901006,
+          19.863705,
+          16.698972
+        ],
+        "execution.stop": [
+          38.853091,
+          41.303542,
+          44.583254
+        ],
+        "execution.receipt_available": [
+          13.255522,
+          14.976689,
+          14.760382
+        ],
+        "workerAcquireMs": [
+          0.063199,
+          0.07806,
+          0.097859
+        ],
+        "localOtherMs": [
+          116.12258099999997,
+          116.593932,
+          115.78073799999999
+        ]
+      }
+    },
+    "grep": {
+      "summary": {
+        "count": 3,
+        "minMs": 284.766863,
+        "medianMs": 299.022876,
+        "p95Ms": 308.789551,
+        "p99Ms": 308.789551,
+        "maxMs": 308.789551,
+        "meanMs": 297.52643
+      },
+      "samplesMs": [
+        308.789551,
+        284.766863,
+        299.022876
+      ],
+      "phaseSummary": {
+        "execution.prepare": {
+          "count": 3,
+          "minMs": 78.269024,
+          "medianMs": 81.907802,
+          "p95Ms": 85.164116,
+          "p99Ms": 85.164116,
+          "maxMs": 85.164116,
+          "meanMs": 81.780314
+        },
+        "execution.launch": {
+          "count": 3,
+          "minMs": 24.241696,
+          "medianMs": 27.324471,
+          "p95Ms": 28.063092,
+          "p99Ms": 28.063092,
+          "maxMs": 28.063092,
+          "meanMs": 26.543086333333335
+        },
+        "execution.stop": {
+          "count": 3,
+          "minMs": 49.358521,
+          "medianMs": 50.904613,
+          "p95Ms": 56.54517,
+          "p99Ms": 56.54517,
+          "maxMs": 56.54517,
+          "meanMs": 52.26943466666666
+        },
+        "execution.receipt_available": {
+          "count": 3,
+          "minMs": 12.698786,
+          "medianMs": 12.844315,
+          "p95Ms": 16.760281,
+          "p99Ms": 16.760281,
+          "maxMs": 16.760281,
+          "meanMs": 14.101127333333332
+        },
+        "workerAcquireMs": {
+          "count": 3,
+          "minMs": 0.055419,
+          "medianMs": 0.067859,
+          "p95Ms": 0.074059,
+          "p99Ms": 0.074059,
+          "maxMs": 0.074059,
+          "meanMs": 0.06577899999999999
+        },
+        "localOtherMs": {
+          "count": 3,
+          "minMs": 111.44061500000001,
+          "medianMs": 123.66430199999999,
+          "p95Ms": 133.19514900000004,
+          "p99Ms": 133.19514900000004,
+          "maxMs": 133.19514900000004,
+          "meanMs": 122.76668866666667
+        }
+      },
+      "phaseSamplesMs": {
+        "execution.prepare": [
+          81.907802,
+          78.269024,
+          85.164116
+        ],
+        "execution.launch": [
+          24.241696,
+          27.324471,
+          28.063092
+        ],
+        "execution.stop": [
+          56.54517,
+          50.904613,
+          49.358521
+        ],
+        "execution.receipt_available": [
+          12.844315,
+          16.760281,
+          12.698786
+        ],
+        "workerAcquireMs": [
+          0.055419,
+          0.067859,
+          0.074059
+        ],
+        "localOtherMs": [
+          133.19514900000004,
+          111.44061500000001,
+          123.66430199999999
+        ]
+      }
+    }
+  },
+  "invariants": {
+    "executionCount": 13,
+    "uniqueResourceGroupCount": 13,
+    "closedSucceeded": 13,
+    "adoptedAndSpoolCleaned": 13,
+    "idleWorkersAfterTimeout": 0,
+    "engineCrossExecutionReuse": 0
+  },
+  "targets": {
+    "warmReadGlobGrepP95Ms": 300,
+    "allSearchLatencyTargetsPassed": false,
+    "workerRetiredAfterIdleTimeout": true,
+    "everyExecutionClosedAndAdopted": true,
+    "engineCrossExecutionReuse": 0
+  },
+  "notMeasured": [
+    "Gateway process idle RSS/CPU and event-loop delay",
+    "queue wait, concurrent Gateway admission, Read-only production capability release",
+    "concurrency 2/4, 1,000-sample release measurement, and 72-hour soak",
+    "Write, Edit, and Bash, which remain unavailable under the current verified profile"
+  ],
+  "interpretation": "Measures NativeReadExecutor end to end through Worker dispatch, Supervisor, Bubblewrap, Engine startup/operation, signed Receipt import/adoption, resource cleanup, and Worker lease release. Uses a direct authorized tool fixture, so Provider latency and Gateway queue time are excluded. This is a WSL spike, not release acceptance."
+}

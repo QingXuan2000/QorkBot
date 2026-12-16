@@ -1,16 +1,26 @@
 import { open, mkdir, statfs, stat } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { assertOwnershipInvariant } from '../../../src/modules/store/sqlite-store.ts';
 
-export async function runSoak({ seconds, outputPath, concurrency, contextResetEvery = 0, dataDir, store, sample, summarize,
-  signal, phaseSnapshot, finalSnapshot, resetContext }) {
+export async function runSoak({ seconds, outputPath, concurrency, contextResetEvery = 0, scenario = {}, dataDir, store, sample, summarize,
+  signal, phaseSnapshot, finalSnapshot, resetContext, minimumAvailableBytes = 5_368_709_120 }) {
   if (!Number.isSafeInteger(seconds) || seconds <= 0) throw new Error('Invalid soak duration');
+  if (!Number.isSafeInteger(minimumAvailableBytes) || minimumAvailableBytes < 1) throw new Error('Invalid minimum available disk reserve');
   if (contextResetEvery > 0 && typeof resetContext !== 'function') throw new Error('Context rotation callback is required.');
   await mkdir(dirname(outputPath), { recursive: true });
   const file = await open(outputPath, 'wx', 0o600);
   const start = performance.now();
   const elapsed = () => Math.floor(performance.now() - start);
+  const databasePath = join(dataDir, 'gateway.db');
+  const initialDatabase = await stat(databasePath);
+  const initialWal = await stat(databasePath + '-wal').catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return { size: 0 };
+  });
+  const initialFilesystem = await statfs(dataDir);
+  const initialStorage = { databaseBytes: initialDatabase.size, walBytes: initialWal.size,
+    availableBytes: initialFilesystem.bavail * initialFilesystem.bsize, freeInodes: initialFilesystem.ffree };
   const delay = monitorEventLoopDelay({ resolution: 1 });
   const record = async data => {
     await file.writeFile(JSON.stringify({ at: new Date().toISOString(), elapsedMs: elapsed(), ...data }) + '\n');
@@ -66,8 +76,8 @@ export async function runSoak({ seconds, outputPath, concurrency, contextResetEv
   const tools = ['read', 'glob', 'grep'];
   const rows = [];
   try {
-    await record({ type: 'start', elapsedMs: 0, seconds, concurrency, contextResetEvery,
-      mockProvider: true, node: process.version });
+    await record({ type: 'start', elapsedMs: 0, seconds, concurrency, contextResetEvery, scenario, minimumAvailableBytes,
+      initialStorage, mockProvider: true, node: process.version });
     delay.enable();
     do {
       signal?.throwIfAborted();

@@ -1,0 +1,150 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-12T02:32:11.991Z",
+  "host": {
+    "release": "6.18.58.1-microsoft-standard-WSL2",
+    "node": "v26.13.0",
+    "cpuCount": 12,
+    "memoryGiB": 7.719501495361328,
+    "filesystem": "ext4"
+  },
+  "method": {
+    "path": "Gateway HTTP -> Admission -> AgentLoop -> NativeReadExecutor -> Worker/Supervisor/Engine -> Receipt -> Settlement",
+    "concurrency": 2,
+    "warmupWaves": 20,
+    "measuredWaves": 200,
+    "workerPoolSize": 4,
+    "mockedProvider": true
+  },
+  "metrics": {
+    "byTool": {
+      "read": {
+        "admissionLatencyMs": {
+          "count": 400,
+          "p50Ms": 18.029202,
+          "p95Ms": 30.911897,
+          "p99Ms": 36.479233,
+          "maxMs": 39.951271,
+          "meanMs": 18.628862069999997
+        },
+        "nativeExecutorMs": {
+          "count": 400,
+          "p50Ms": 290.324587,
+          "p95Ms": 337.300842,
+          "p99Ms": 352.254354,
+          "maxMs": 372.373684,
+          "meanMs": 290.73016653250016
+        },
+        "nativeLifecycleMs": {
+          "count": 400,
+          "p50Ms": 190,
+          "p95Ms": 223,
+          "p99Ms": 238,
+          "maxMs": 246,
+          "meanMs": 190.2725
+        },
+        "httpEndToEndLatencyMs": {
+          "count": 400,
+          "p50Ms": 543.803919,
+          "p95Ms": 618.084866,
+          "p99Ms": 691.769998,
+          "maxMs": 782.888218,
+          "meanMs": 547.422918935
+        }
+      },
+      "glob": {
+        "admissionLatencyMs": {
+          "count": 400,
+          "p50Ms": 17.906494,
+          "p95Ms": 31.061724,
+          "p99Ms": 38.210959,
+          "maxMs": 46.140498,
+          "meanMs": 18.845029545000003
+        },
+        "nativeExecutorMs": {
+          "count": 400,
+          "p50Ms": 294.43771,
+          "p95Ms": 343.457617,
+          "p99Ms": 386.956846,
+          "maxMs": 519.654594,
+          "meanMs": 297.48453776250005
+        },
+        "nativeLifecycleMs": {
+          "count": 400,
+          "p50Ms": 203,
+          "p95Ms": 245,
+          "p99Ms": 262,
+          "maxMs": 293,
+          "meanMs": 204.6525
+        },
+        "httpEndToEndLatencyMs": {
+          "count": 400,
+          "p50Ms": 605.522941,
+          "p95Ms": 720.665284,
+          "p99Ms": 811.331252,
+          "maxMs": 931.260066,
+          "meanMs": 612.6880825425002
+        }
+      },
+      "grep": {
+        "admissionLatencyMs": {
+          "count": 400,
+          "p50Ms": 18.804644,
+          "p95Ms": 32.871762,
+          "p99Ms": 37.952443,
+          "maxMs": 43.1323,
+          "meanMs": 19.572693340000015
+        },
+        "nativeExecutorMs": {
+          "count": 400,
+          "p50Ms": 293.427742,
+          "p95Ms": 347.297934,
+          "p99Ms": 385.098458,
+          "maxMs": 578.657164,
+          "meanMs": 296.35416384499996
+        },
+        "nativeLifecycleMs": {
+          "count": 400,
+          "p50Ms": 201,
+          "p95Ms": 239,
+          "p99Ms": 286,
+          "maxMs": 493,
+          "meanMs": 203.6125
+        },
+        "httpEndToEndLatencyMs": {
+          "count": 400,
+          "p50Ms": 645.159084,
+          "p95Ms": 756.706709,
+          "p99Ms": 885.207901,
+          "maxMs": 975.635629,
+          "meanMs": 659.0812452674999
+        }
+      }
+    },
+    "waveLatencyMs": {
+      "count": 600,
+      "p50Ms": 610.292483,
+      "p95Ms": 727.293545,
+      "p99Ms": 847.523083,
+      "maxMs": 975.887396,
+      "meanMs": 614.3134060666667
+    },
+    "gatewayEventLoopDelayMs": {
+      "p95": 1.896447,
+      "p99": 3.379199,
+      "max": 24.199167
+    }
+  },
+  "invariants": {
+    "expectedExecutions": 1320,
+    "actualExecutions": 1320,
+    "uniqueResourceGroups": 1320,
+    "closedSucceeded": 1320,
+    "adoptedAndCleaned": 1320
+  },
+  "targets": {
+    "allNativeExecutorP95Below300ms": false,
+    "everyExecutionClosedAndReceiptCleaned": true
+  },
+  "limitation": "WSL2 ext4 deterministic in-process Mock Provider; excludes upstream network and 4-core/8-GiB/local-SSD reference host; not release acceptance."
+}

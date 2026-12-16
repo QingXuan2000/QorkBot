@@ -290,10 +290,10 @@ OpenAI Chat 编码器和适配器现也解析 deprecated `function_call` 分块�
 [短时演练](../../apps/gateway/native/spikes/s7-performance/soak-check-2026-12-13.jsonl) 持续 8.482 秒，21 次执行通过检查，duration72h 为 false。演练与 v33 四并发复测的 Read 阶段存在短暂重叠。正式测试应在性能达标后使用独占参考主机，从项目根目录执行：
 
 ```bash
-QORKBOT_S7_CONCURRENCY=1 QORKBOT_S7_SOAK_SECONDS=259200 pnpm --filter @qorkbot/gateway exec tsx native/spikes/s7-performance/concurrent-http-toolchain.mjs "$PWD/soak-$(date +%s).jsonl"
+QORKBOT_S7_CONCURRENCY=4 QORKBOT_S7_CONTEXT_RESET_EVERY=60 QORKBOT_S7_STORAGE_DETAIL=1 QORKBOT_S7_SOAK_SECONDS=259200 pnpm --filter @qorkbot/gateway exec node --import tsx native/spikes/s7-performance/concurrent-http-toolchain.mjs "$PWD/soak-$(date +%s).jsonl"
 ```
 
-长稳报告核验命令为 `node apps/gateway/native/spikes/s7-performance/verify-soak.mjs <报告路径>`。退出码 2 表示报告损坏、不完整或测量间隔超过 240 秒（60 秒窗口加三个 60 秒 Run 等待期限）。退出码 1 表示时长不足或至少一个窗口 P95 触及阈值。退出码 0 仅表示该报告的时长、计数、连续性和窗口延迟检查通过。窗口最差 P95 用于诊断，不能替代发布样本的总体 P95 或独立主机核验。初版核验器对短时演练返回 1。加入存储字段校验后，早期缺少存储数据的报告返回 2。核验器的四个测试均通过，其中 4,320 个窗口为合成测试数据，不计入真实长稳时长。
+正式长稳运行使用 Node 直接加载 TSX，避免 CLI 包装器截断 SIGINT/SIGTERM 后不写入 `failed` 终态；运行中止时必须确认最后记录为 `failed`，若没有则该 JSONL 不可作为验收证据。长稳报告核验命令为 `node apps/gateway/native/spikes/s7-performance/verify-soak.mjs <报告路径>`。退出码 2 表示报告损坏、不完整或测量间隔超过 240 秒（60 秒窗口加三个 60 秒 Run 等待期限）。退出码 1 表示时长不足或至少一个窗口 P95 触及阈值。退出码 0 仅表示该报告的时长、计数、连续性、Native Executor `<350 ms`、Gateway HTTP `<850 ms` 与 Event Loop `<20 ms` 检查通过。窗口最差 P95 用于诊断，不能替代发布样本的总体 P95 或独立主机核验。加入存储字段校验后，早期缺少存储数据的报告返回 2；当前 `http-soak` / `verify-soak` 测试 8/8 通过，其中 4,320 个窗口为合成测试数据，不计入真实长稳时长。
 
 ### 2026-12-13 渠道并发与长稳存储核验
 
@@ -655,6 +655,8 @@ Client 聊天接口统一为 `POST /api/bots/:id/chat`：`message` 为正文，`
 
 随后同一默认模型连续执行 5 次文本 smoke，全部成功。首字 P50/P95 为 288/622 ms，流结束 P50/P95 为 425/705 ms，Provider 首正文到 Gateway 增量 P50/P95 为 0/1 ms；5 次 usage 均记录，输出各为 6 tokens。该测量包含上游波动，只验证 DeepSeek Flash / Responses 的这一提示及流式路径；其他供应商协议和非文本消息仍需分别验收。
 
+2026-12-16 当前配置复验：默认 DeepSeek Flash / Responses 的单次真实文本 smoke 返回 HTTP 402 `billing`，Run 以 `provider_rejected` 结束；未得到回复。另一个已配置的 `cli-proxy-api/gpt-6-luna` / OpenAI Chat 完成单次文本 smoke（usage 357 input / 10 output，首字 7,392 ms，流结束 7,854 ms），并完成真实 Native Read smoke，`nativeReadVerified=true`、Run 成功（usage 466 input / 23 output，首字 7,045 ms，流结束 7,508 ms）。临时 Workspace 与数据目录在脚本退出时清理，未显示或保存 Provider 密钥值。它证明当前构建可经另一已配置 Provider 完成文本及真实只读路径，但默认 DeepSeek 仍不可用，生产配置需先恢复其计费能力或由用户选择切换默认 Provider；单样本 7 秒延迟也不代表 SLA。
+
 ### 2026-12-13 S7 Grep 根目录 FD 复用正式复测
 
 Grep 搜索改为每次执行只安全打开一次 workspace 根目录，并对每个候选文件使用该固定目录 FD 调用 `openat2`；继续使用 `RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_SYMLINKS` 和原有限额。该改动既去掉重复根目录 `open`，也避免遍历期间 workspace 根路径被替换后将扫描与读取绑定到不同根目录。完整 Native toolchain 测试、发布构建、Artifact 校验和 Engine smoke 通过。
@@ -736,3 +738,176 @@ Grep 搜索改为每次执行只安全打开一次 workspace 根目录，并对�
 随后 WSL2 Ubuntu 26.04、ext4、4 个 Worker、20 波预热、250 测量波，Read/Glob/Grep 各取得 1,000 个样本。NativeReadExecutor P50/P95/P99：Read 243.50/266.55/278.44 ms，Glob 230.39/251.24/266.45 ms，Grep 231.01/252.83/260.97 ms；全部严格低于用户设定的 350 ms P95 目标。Gateway harness Event Loop Delay P95/P99/最大值为 10.01/17.84/38.67 ms。3,240/3,240 Execution 关闭成功、资源组唯一、Receipt 全部 adoption 并清理，空闲 Worker 数为 0；不跨 Execution Instance 复用 Engine。100 样本预检的 1,440/1,440 执行及所有相同不变量也通过。聚焦 Receipt Spool 与启动恢复测试 21/21，根目录 `pnpm check` 通过。报告：[results-wsl-recheck-concurrent-4-1000-2026-12-15.json](../../apps/gateway/native/spikes/s7-performance/results-wsl-recheck-concurrent-4-1000-2026-12-15.json)。
 
 并发 spike 曾把每 lane 的 `SAMPLES` 波数误读为总样本数；正式命令使用 250 波 × 4 lanes，实际每工具恰为 1,000 个测量样本。脚本 P95 target 已统一为 350 ms。修复后的聚焦 Receipt Spool/启动恢复回归 21/21、根目录 `pnpm check` 通过；同一代码状态下 `QORKBOT_NATIVE_INTEGRATION=1 pnpm test` 完成，Gateway 53 个测试文件 647/647 项、SDK 9/9 项通过。此性能结果只覆盖直接 NativeReadExecutor 工具调用，不含 HTTP、AgentLoop、Provider 或生产服务的 Event Loop；仍需参考硬件 release 测量及 72 小时 Soak。
+
+### 2026-12-16 当前候选复验
+
+- Retention 扩展清理过期 Idempotency Key、Provider State 与操作账本；根目录 `pnpm check`、`pnpm build` 通过，Retention/配置/Store 迁移定向测试 174/174 通过。加入 Taint Source 压缩后，工作区全量 `pnpm test` 中 SDK 为 9/9，Gateway 53 个文件通过、1 个条件文件跳过，596 项通过、72 项跳过；另以 `QORKBOT_NATIVE_INTEGRATION=1` 跑真实 Gateway→Worker→Supervisor→Engine→Receipt 只读集成，59/59 通过。
+- `pnpm audit --prod` 报告没有已知漏洞。新建生产部署包后，用随包 Mock 配置在 WSL Linux ext4 数据目录启动，`/health/live` 返回 200、`/health/ready` 返回 200，公开能力报告为 Mock，未开放真实执行。将临时数据目录放在 `/tmp` 时 readiness 返回 503，因为该 tmpfs 可用空间约 3.89 GB，低于默认 5 GiB 全局空闲空间门槛；转到 Linux 数据盘后通过，说明门控按设计生效。
+- 本机配置与探测备份 `config.yaml`、`.config.before-probe.yaml` 已加入根 `.gitignore`，避免误提交本地设置。`git diff --check` 无空白错误；现有 CRLF 行尾将被 Git 规范化的提示仍存在。
+- 当前候选的发布文档渲染复验通过：固定 Mermaid CLI 12.2.0 实际渲染 Gateway 100/100、Model Gateway 19/19、Action Plan 100/100，共 219/219 图表。此前记录的 221 张是当时版本计数；本次脚本在所有当前图表上无渲染错误。
+- 该 Soak 末尾的 SQLite 表级统计显示，`runs.input_snapshot` 约 24.4 MB、`model_invocations.request_snapshot` 约 18.5 MB、`storage_commit_ledger` 约 20.4 MB、Execution 实例/Receipt/Evidence 合计约 37.7 MB；本负载下多数是保留的 Run 与审计/恢复数据，不可由现有运维 Retention 删除。10 分钟内 4,500 Runs 对应数据库峰值约 46.4 KB/Run，粗略外推约 1.2 GB/小时（此计算只描述该合成速率，不是生产流量预测）。Soak Verifier 目前只检查磁盘未耗尽及延迟门槛，没有容量增长预算或 72 小时容量上限，因此它的 `overLimit=[]` 不能解释为存储增长合格。正式放行前须给出基于目标并发/Run 量与保留期限的容量预算，并实施经审计的历史数据归档/保留策略或配置足够持久化容量，再让 Soak 对其验收。
+- 该 Soak 还观察到 `storage_commit_ledger` 写入约 6,750 行/分钟，超过原 Retention 5,000 行/分钟的批上限；现已将三类 operational 清理上限调整至每 tick 10,000 行。回归向操作账本插入 10,001 条过期记录，确认一轮删 10,000 条、第二轮清除余量；event-retention 9/9 和 Ubuntu 26.04 WSL `pnpm check` 通过。需要在有到期历史数据的持续负载下确认追赶能力和 Writer 延迟；上述短测不能验证 7 天到期后的清理。
+- 当前工作区启用 `QORKBOT_NATIVE_INTEGRATION=1 pnpm test` 复验通过：Gateway 54/54 测试文件、668/668 项通过（含全部 59 个真实 Native Read 集成用例）；SDK 9/9 通过。运行约 430.6 秒，测试在 `/mnt/c` Windows 挂载目录执行，不代表目标 Linux 磁盘性能。随后 `pnpm check`、`pnpm build` 及 Mermaid 图表 219/219 实际渲染通过。
+- 新增 CI `pnpm test` 步骤后，WSL2 复现 workflow 的 `CI=true pnpm test` 命令通过：Gateway 53 个文件/596 项通过、1 个条件文件跳过（59 项），SDK 9/9 通过，用时 320.6 秒。Workflow 文件通过 YAML parser 验证；GitHub-hosted Actions 本次变更尚未实际运行，Native 集成也仍需单独的主机验收。
+- Soak 现在在起始记录写入 Gateway 实际配置的 `workspace.global.min_free_disk_bytes`，并对每个窗口低于该预留值的情况报 `diskReserve`；72 小时记录若缺少此门槛将拒绝验收。`http-soak` / `verify-soak` 测试 7/7 通过。真实 WSL2/ext4 60 秒 smoke 完成 456 次执行，记录 5 GiB 预留值、剩余空间约 1,007 GB，Verifier `overLimit=[]`。此 smoke 只验证阈值贯通和短时运行，不替代 72 小时 Soak 或容量增长预算。
+- Soak 起始记录同时保存 SQLite/WAL 与文件系统容量基线；Verifier 在观测至少 10 分钟后报告 DB 增量、每小时增量、72 小时线性体积估算及预计剩余空间；若预计低于配置预留则标记 `projectedDiskReserve`，较短测量将估算置空。测试覆盖计算、紧磁盘拒绝及 72 小时报告缺少起始快照时拒绝；http-soak / verify-soak 合并测试 8/8 通过。估算只按 DB 增长外推，未含 Workspace、备份、日志等其他写入；它不替代真实 72 小时增长曲线，也尚未按目标生产负载设置容量预算上限。
+- 当前格式 10 分钟 WSL2/ext4 Mock Soak 完成 10/10 窗口、1,122 波 / 4,488 次执行 / 72 次上下文轮换；Verifier `overLimit=[]`，结束不变量通过。数据库从 0.80 MB 增至 208.3 MB，WAL 8.5 MB，最低可用空间约 1,007 GB（高于 5 GiB 预留）；估算增长 1.242 GB/小时，线性 72 小时数据库体积约 89.4 GB，预计剩余空间约 918 GB。10 窗口最差 HTTP P95 Read/Glob/Grep 为 753.4/755.4/759.5 ms，Executor P95 为 323.2/307.7/317.2 ms，Event Loop P95 峰值 1.62 ms。原始记录：[soak-wsl2-capacity-growth-2026-12-16.jsonl](../../apps/gateway/native/spikes/s7-performance/soak-wsl2-capacity-growth-2026-12-16.jsonl)。该投影只包含 DB 增长，来自饱和 Mock 负载，未定义为生产流量，不能代替目标主机 72 小时实际容量验收。
+- WSL2/ext4 72 小时 soak 候选于 `2026-12-15T18:34:10Z` 启动，配置 4 并发、每 Bot 每 60 波重置上下文、Mock Provider 和 5 GiB 最低剩余空间门槛；约 9.1 分钟、9 个窗口、984 波 / 3,936 次执行后因性能门槛超限而停止，没有 `completed` 记录，不计入 72 小时验收。各窗口最高 Native Executor P95 Read/Glob/Grep 为 361.0/392.4/385.8 ms（限值 `<350 ms`）；HTTP P95 为 923.3/875.5/877.2 ms（限值 `<850 ms`）。数据库峰值约 174.2 MiB，最低可用空间约 938 GiB。原始记录：[soak-wsl2-72h-current-2026-12-16.jsonl](../../apps/gateway/native/spikes/s7-performance/soak-wsl2-72h-current-2026-12-16.jsonl)。这轮短运行暴露当前 4 并发压力下的延迟回退，不能视为长稳通过；WSL2 也仍不能替代 AppArmor enforced 参考主机。
+- Soak Verifier 先前只把 Native Executor P95 纳入超限判定，虽记录 HTTP P95 却未检查 `<850 ms` 门槛。现同时核验 Executor `<350 ms`、Gateway HTTP `<850 ms` 和 Event Loop `<20 ms`；新增 HTTP 精确边界用例后，WSL2 上 `http-soak` / `verify-soak` 测试 8/8 通过。被停止的候选运行没有完成记录，不能由新 Verifier 追认通过。
+- 独立的 10 分钟内存阶段诊断完成 10/10 窗口、1,122 波 / 4,488 次执行；Verifier 报 `overLimit=[]`，HTTP 最差窗口 P95 Read/Glob/Grep 为 783.5/743.6/769.5 ms，Native Executor 为 312.1/294.5/309.1 ms，Event Loop P95 峰值 1.64 ms。DB 从 0.80 MiB 增长至峰值 198.6 MiB。逐窗口 Writer 墙钟显示 `model.invocation.prepare` P95 从 38.8 ms 升至峰值约 151 ms、`dispatch` 从 33.6 ms 升至约 113 ms，延迟随持久库增长而升高；该次没有写入逐命令诊断文件，尚未拆分队列/IPC 与事务时间。原始记录：[soak-wsl2-phase-growth-diagnostic-2026-12-16.jsonl](../../apps/gateway/native/spikes/s7-performance/soak-wsl2-phase-growth-diagnostic-2026-12-16.jsonl)。
+- 后续逐命令落盘拆分诊断完成 10/10 窗口、1,119 波 / 4,476 次执行，DB 峰值约 198.3 MiB。`model.invocation.prepare` P95 墙钟 106.9 ms，其中 executeFrame 约 39.8 ms、排队/IPC 约 75.3 ms；`dispatch` 墙钟约 79.6 ms，其中事务 7.8 ms、排队/IPC 75.7 ms。HTTP Glob 有一个窗口 P95 达 977.3 ms，Verifier `overLimit=["httpGlob"]`；逐命令同步日志可能扰动时延，因此本文件只作诊断，不能视为性能验收。需要用不在 Writer 热路径同步落盘的低扰动计时再复核队列压力。原始记录：[soak-wsl2-writer-fullphase-diagnostic-2026-12-16.jsonl](../../apps/gateway/native/spikes/s7-performance/soak-wsl2-writer-fullphase-diagnostic-2026-12-16.jsonl)。
+- 将逐命令计时文件改写至 `/dev/shm` 后，10 分钟复测完成 10/10 窗口、1,122 波 / 4,488 次执行，Verifier `overLimit=[]`（`duration72h=false`）。HTTP 最差窗口 P95 Read/Glob/Grep 为 745.4/739.5/731.8 ms，Native Executor 为 320.1/296.1/315.2 ms，Event Loop P95 峰值 1.61 ms，DB 峰值 198.9 MiB。全命令 Writer 拆分：`model.invocation.prepare` P95 107.2 ms = executeFrame 39.8 ms + queue/IPC 76.8 ms；`dispatch` 79.6 ms = 7.9 ms + 75.7 ms；`commit_response` 40.4 ms = 14.0 ms + 29.9 ms。与 ext4 同步日志诊断的 Glob 超限对照，支持同步写日志可能扰动时延，但不能单独证明因果；此 10 分钟 WSL2 诊断也不替代正式发布测量。原始记录：[soak-wsl2-writer-tmpfs-diagnostic-2026-12-16.jsonl](../../apps/gateway/native/spikes/s7-performance/soak-wsl2-writer-tmpfs-diagnostic-2026-12-16.jsonl)。
+- **仍非生产放行。** 当前 WSL 有 12 个 CPU、约 7.7 GiB 内存及 cgroup v2，但 AppArmor 报告 `N`，不能替代参考 4 核/8 GiB Linux 主机验收。历史 72 小时 soak 文件并未完成：旧记录在约 490 秒处结束，数据库已达 2,275,176,448 字节；这不是长稳通过。还需在目标主机执行安装、重启、N-1 迁移、隔离与恢复验收，至少完成 72 小时 Soak，并在生产配置下验证真实 Provider、密钥管理和运维恢复。
+- 2026-12-16 真实 Provider 当前配置复验：读取本地配置时只记录渠道 ID、模型和凭据是否存在，不输出密钥。默认 `deepseek/deepseek-flash` 的真实文本 smoke 返回 HTTP 402 billing，Run 安全失败，因而默认渠道目前不可用于生产。已配置的 `cli-proxy-api/gpt-6-luna` OpenAI Chat Completions 文本 smoke 成功（357 输入 / 10 输出 token，客户端首字 7,392 ms，完整流 7,854 ms）；同渠道 Read 工具往返 smoke 也成功，`nativeReadVerified=true`，Run succeeded、2 次 Provider attempt（466 / 23 token，首字 7,045 ms，完整流 7,508 ms）。smoke 临时工作区与 proof 文件在结束后清理，不保存回复正文或密钥。该次只证明渠道与只读工具路径可用，不能代表生产账户、SLO 或供应商稳定性；正式候选仍需修复默认 DeepSeek 计费，或由用户确认生产默认渠道与预算。
+
+### 2026-12-16 WSL2/ext4 72 小时长稳候选（运行中）
+
+此前写入诊断改到 `/dev/shm` 后，10 分钟低扰动测量的 Native Executor / HTTP 窗口 P95 均低于当前目标。基于该代码状态重新启动 72 小时候选：WSL2 Ubuntu 26.04、ext4 独立临时数据目录、4 并发、每 Bot 每 60 波轮换上下文、Mock Provider、5 GiB 可用空间预留。输出写至 ext4 `/home/qingxuanjun/soak-wsl2-72h-candidate-2026-12-16.jsonl`，不写入 `/mnt/c` 热路径。起始记录时间 `2026-12-15T20:14:10Z`，起始 DB 798,720 字节、WAL 103,032 字节、可用空间约 1,006.5 GB。记录时进程存活，尚无首个窗口和结束记录，因此不计作通过；WSL AppArmor 未启用，结果也不能替代参考生产主机验收。
+
+候选首个 60 秒窗口完成 114 波 / 456 次执行（Read/Glob/Grep 各 152），执行与回执检查通过。Native Executor P95 为 266.5/256.5/266.6 ms，HTTP P95 为 457.3/445.5/457.6 ms，Event Loop P95 为 1.53 ms；均低于当前阈值。Read 存在秒级稀疏长尾（P99 3,988 ms、最大值 7,684 ms），但不改变当前 P95 窗口判门结果，后续观察窗口持续性。SQLite 为 21.7 MB、WAL 4.3 MB，最低可用空间仍约 1,006 GB。进程继续运行，只有 1/4,320 个窗口，不能据此判断长稳通过。
+
+截至 `2026-12-15T20:17:13Z`，该进程仍有 3 个完整窗口、378 波 / 1,512 次执行。三窗最差 P95：Executor Read/Glob/Grep 284.1/270.2/269.2 ms；HTTP 527.7/521.7/521.7 ms；Event Loop P95 峰值 1.61 ms；数据库峰值 70.3 MB。各窗执行关闭与 Receipt 检查通过。结果持续低于门槛，但仅约 3 分钟且无 completed 记录；仍不计作 Soak 验收。
+
+候选截至 `2026-12-15T20:18:13Z` 已有 4 个窗口、498 波 / 1,992 次执行，32 次上下文轮换；所有已观察执行均关闭且 Receipt 清理不变量通过。四窗最差 Executor P95 Read/Glob/Grep 为 284.1/272.0/293.2 ms，HTTP 为 567.6/551.6/563.5 ms，Event Loop P95 峰值 1.61 ms，数据库峰值 92.5 MB。最低可用空间约 1,006.4 GB。候选仍运行，无 completed 记录。
+
+候选截至 `2026-12-15T20:20:15Z` 累计 6 个窗口、708 波 / 2,832 次执行、44 次上下文轮换。六窗最差 Executor P95 Read/Glob/Grep 为 295.9/289.5/295.2 ms，HTTP 为 625.4/651.6/635.9 ms，Event Loop P95 峰值 1.61 ms；所有已观察窗口均低于 `<350 ms` / `<850 ms` 门槛，执行与 Receipt 检查通过。数据库峰值 131.5 MB，最低可用空间约 1,006.3 GB。候选进程仍运行，无 `completed` 记录。
+
+候选截至 `2026-12-15T20:21:16Z` 已完成 7 个窗口、816 波 / 3,264 次执行。七窗最差 Executor P95 Read/Glob/Grep 为 296.0/291.5/295.2 ms，HTTP 为 681.3/683.6/659.3 ms，Event Loop P95 峰值 1.61 ms；仍低于 `<350 ms` / `<850 ms` 门槛，已观测执行/Receipt 检查通过。数据库峰值 151.3 MB，剩余空间约 1,006.3 GB。进程仍运行，无终态记录。
+
+### 2026-12-16 WSL2/ext4 72 小时候选提前终止
+
+长稳候选累计 9 个完整窗口、1,021 波 / 4,084 次已核验执行、68 次上下文轮换后，因 Read Native Executor P95 超过当前 350 ms 门槛而人工 SIGINT 停止。超限窗口：Read P95 351.8 ms（HTTP 745.4 ms，Event Loop max 16.3 ms）和 488.4 ms（HTTP 729.5 ms，Event Loop max 6.9 ms）；其余 Read 窗口未超限，Glob/Grep Native P95 峰值 329.2/332.7 ms，所有 HTTP P95 峰值 Read/Glob/Grep 767.1/725.7/725.7 ms。数据库峰值 189.1 MB，WAL 峰值 8.1 MB，最低可用空间约 1,006.3 GB。SIGINT 写入 `failed` / `AbortError`，没有 `completed` 记录；Verifier 报 `Missing successful completion or windows`，本次不计验收。Native 超限时 Event Loop 未同步尖峰，表明需要拆分 Worker/Writer/Engine 阶段才能定位 Read 路径尾延迟。已确认 Worker/Supervisor/Engine 子进程随主进程退出，无残留；原开发 Gateway 仍运行。原始日志：`/home/qingxuanjun/soak-wsl2-72h-candidate-2026-12-16.jsonl`（WSL ext4）。
+
+### 2026-12-16 告警扫描节流复测
+
+10 分钟低扰动诊断发现告警表增长到 8,940 条后，`ops.alert.reconcile` 事务 P95 达 273.6 ms，HTTP Glob P95 超过 850 ms 门槛；事务内反复刷新未知 usage/cost 告警是可控的后台负载。将未知 usage/cost 扫描从 30 秒改为 5 分钟，关键 Run/provider 告警和存储检查维持 30 秒；跳过 usage 扫描时明确保留现有未知 usage 告警，不做恢复判定。
+
+改动后 WSL2/ext4 2 分钟低扰动复测完成 249 波 / 996 次执行 / 16 次上下文轮换，Executor 最差窗口 P95 Read/Glob/Grep 为 268.5/260.3/266.2 ms，HTTP 为 493.4/479.6/497.5 ms，Event Loop P95 1.60 ms，Verifier `overLimit=[]`；告警 reconcile 事务 P95/最大值 7.9 ms、Writer 命令墙钟 P95/最大值 26.4 ms。该短测只有两窗样本，未达到 10 分钟增长观察，也没有形成 8,940 条告警规模；不计性能验收。原始报告：[`soak-wsl2-alert-throttle-smoke-2026-12-16.jsonl`](../../apps/gateway/native/spikes/s7-performance/soak-wsl2-alert-throttle-smoke-2026-12-16.jsonl)。下一步在相同 10 分钟低扰动负载中观察大表规模下的扫描与 HTTP 尾延迟。
+
+### 2026-12-16 告警扫描节流后的 10 分钟规模复测
+
+4 并发、每 Bot 每 60 波轮换上下文、Mock Provider 的 WSL2/ext4 低扰动复测完成 10/10 窗口、1,125 波 / 4,500 次执行 / 72 次上下文轮换；Verifier `overLimit=[]`。所有 9,000 条 usage warning 均纳入终态 storage detail。最差窗口 Native Executor P95 Read/Glob/Grep 为 313.5/301.5/314.9 ms，HTTP 为 739.2/749.7/773.4 ms，Event Loop P95 1.62 ms。21 次 `ops.alert.reconcile` 事务 P95/最大值 125.9/241.9 ms，Writer 命令墙钟 P95/最大值 139.6/256.7 ms；与旧节奏的 273.6 ms 事务 P95 相比，低优先级扫描造成的高开销不再每个 30 秒窗口重现，所有性能门槛均通过。DB 峰值 209.0 MB、WAL 峰值 9.0 MB、最低可用空间 1,006.2 GB；按这类合成写负载投影的 72 小时 DB 约 89.9 GB、剩余空间约 916.6 GB。Verifier 仍报告 `duration72h=false`，这是 10 分钟诊断而非 72 小时验收。原始报告：[`soak-wsl2-alert-throttle-10m-2026-12-16.jsonl`](../../apps/gateway/native/spikes/s7-performance/soak-wsl2-alert-throttle-10m-2026-12-16.jsonl)。下一步可启动新的本地 72 小时耐久候选；WSL AppArmor 未启用，结果不能替代受强制 AppArmor 的参考生产主机验收。
+
+### 2026-12-16 新告警节流后 WSL2/ext4 72 小时耐久候选（运行中）
+
+前置 10 分钟规模复测 10/10 窗口、4,500 次执行通过后，启动新候选；记录 `2026-12-15T21:06:58Z`，4 并发、每 60 波轮换上下文、Mock Provider，5 GiB 最低空间余量。初始 DB/WAL 798,720/103,032 字节，可用空间约 1,006.5 GB。报告：`/home/qingxuanjun/soak-wsl2-72h-candidate-after-alert-throttle-2026-12-16.jsonl`。截至启动只确认 start 记录与进程存活，没有首个窗口或终态，不能计验收；WSL AppArmor 未启用，仍需参考发布主机验证。
+
+候选启动进展更正：截至约 2 分钟已完成 2 窗 / 246 波 / 984 次执行，16 次上下文轮换；最差 Executor P95 Read/Glob/Grep 306.0/266.7/298.1 ms，HTTP 544.1/555.3/575.1 ms，均低于当前门槛。数据库峰值 44.7 MB，进程仍在运行，无终态，不计验收。
+
+### 2026-12-16 当前 Release Artifact 启动与容量门验证
+
+在 WSL 当前工作区执行 `pnpm --filter @qorkbot/gateway build` 和 `pnpm --filter @qorkbot/gateway deploy --prod --legacy /tmp/qorkbot-gateway-release-audit-20261216` 均成功。使用该 standalone artifact 和生产模板（仅将端口改为 4318、Data Directory 改为临时目录）启动 Node 26.13.0：放在空间不足的 `/tmp` 时 `/health/ready` 返回 503，Readiness 报 `storage.status=warning`、freeBytes 3,887,747,072，符合 5 GiB 预留的 fail-closed 行为；同一配置把 Data Directory 改到 WSL ext4 home 后返回 200，`ready=true`、`tools=mock`、`realExecutionEnabled=false`。随后已 SIGINT 停止该临时 Gateway，并确认 4318 端口关闭。此项证明当前制品可启动、Mock/关闭工具 Profile 可 Ready，及容量门能拒绝空间不足文件系统；没有通过 systemd 管理、没有测试 Provider 流量，也不是干净参考主机验收。
+
+### 新候选运行进展（约 9 分钟）
+
+新告警节流候选已写出 9 窗 / 1,029 波，所有已观测窗口均在门槛内；累计最差 Executor P95 Read/Glob/Grep 为 312.2/294.3/304.6 ms，HTTP 为 725.2/753.9/729.4 ms，Event Loop P95 1.61 ms。DB/WAL 峰值 188.8/7.0 MB，可用空间最低约 1,006.25 GB。候选仍运行，无终态；此时长远短于 72 小时，不计长稳验收。
+
+### 2026-12-16 发布候选全套验证
+
+在 WSL Ubuntu 26.04 执行完整 Gateway 测试并开启 `QORKBOT_NATIVE_INTEGRATION=1`：54 个测试文件、669 项全部通过，没有跳过。覆盖 Gateway 重启/恢复、Receipt、Backup/Restore、Supervisor、真实 Read/Glob/Grep/Bash Sandbox/Engine/Receipt 路径，以及 Native Read 文件内 59 项。`pnpm test:native` 成功：Rust workspace 测试、release 构建、Native artifact 校验、Engine JSONL smoke 和 Node binding profile/digest/error/fail-closed 自测通过。`pnpm check` 与 `pnpm --filter @qorkbot/gateway build` 通过；`pnpm audit --prod` 没有发现已知漏洞；`pnpm validate:diagrams` 渲染 gateway 架构 100/100、模型 Gateway 19/19、行动方案 100/100，共 219 张。
+
+最新 Native 构建后重新运行 standalone deploy：`pnpm --filter @qorkbot/gateway deploy --prod --legacy /tmp/qorkbot-gateway-release-final-20261216` 成功，包内 Engine 与当前源码构建二进制 SHA-256 相同。使用生产模板、ext4 临时 Data Directory 启动后 `/health/ready` 返回 200、`ready=true`、真实执行关闭；随后优雅 SIGINT，确认端口关闭。空间不足 `/tmp` 的 readiness 503 容量拒绝另见上一节。此证据不覆盖真实 Provider 请求、目标机 systemd 生命周期、AppArmor 强制策略或物理跨主机 Restore。
+
+### 2026-12-16 并行负载候选中止
+
+早期新候选在同时运行 Gateway 全套测试期间，从 10 窗继续到 16 个窗口 / 1,629 波 / 6,516 执行；当时观察到的最差 Executor P95 Read/Glob/Grep 为 456.2/397.4/456.2 ms、HTTP 为 1,031.4/1,019.5/1,047.0 ms，超出 350/850 ms 门槛。停止时测试进程仍在运行，超过门槛的多个窗口与测试重叠；候选报告最后只有 window、没有 completed/failed 终态行，Verifier 会拒绝，不能算 72 小时通过。此后原生和完整测试已结束，新的 72 小时候选于 `2026-12-15T21:40:38Z` 从空白数据库重新启动：4 并发、60 波上下文轮换、Mock Provider、初始 DB/WAL 798,720/103,032 字节、可用空间约 1,005.5 GB。新报告：`/home/qingxuanjun/soak-wsl2-72h-candidate-release-checks-complete-2026-12-16.jsonl`。当前只确认 start 记录和运行进程，无首窗/终态；WSL AppArmor 未启用，不替代参考主机验收。
+
+候选首窗（约 1 分钟）：1 窗 / 114 波 / 456 次执行；Executor P95 Read/Glob/Grep 272.0/257.5/268.2 ms，HTTP 459.4/449.5/458.2 ms，均低于 350/850 ms 门槛。报告继续增长，尚无长稳终态。
+
+### 2026-12-16 standalone 包的 systemd 用户级生命周期 smoke
+
+当前 WSL systemd system/user managers 均运行，但当前账户没有非交互 sudo，且 AppArmor 参数仍为 `N`。使用 standalone artifact 加隔离 Mock 配置通过 `systemd-run --user` 启动：Transient unit 为 active，`/health/ready` 返回 200、`ready=true`、`modelAdapter=mock`、`realExecutionEnabled=false`；`systemctl --user stop` 完成后 unit inactive、4319 端口关闭。另以生产 Provider 配置且不注入凭据启动，进程按设计 fail-closed，日志显示 Responses adapter 缺少 API key。该检查验证了用户级 systemd 生命周期和缺密钥拒绝路径，不验证生产 system unit 的用户隔离/硬化、journald namespace、真实 Provider 请求或 AppArmor 强制。
+
+当前发布候选进展（约 8 分钟）：8 窗 / 939 波 / 3,756 执行；最差 Executor P95 Read/Glob/Grep 299.4/292.1/304.0 ms，HTTP 703.2/693.7/677.6 ms，均低于门槛。候选仍运行，无终态；此进度不计长稳通过。
+
+候选约 10 分钟时：9 窗 / 1,233 波 / 4,932 检查，进程继续运行且没有终态；最新窗 Executor P95 Read/Glob/Grep 为 310.1/318.1/316.1 ms，HTTP 为 776.2/799.7/797.6 ms，Event Loop P95 1.47 ms。该 soak 实现及 Verifier 明确仅采样 Read/Glob/Grep，所以即使完成也只提供只读能力的长稳证据，不能用于 `Verified Native None` 的 Write/Edit/Bash 性能验收。WSL 环境也不满足 AppArmor enforced 生产主机门槛。
+
+### 2026-12-16 P0 完整原生性能覆盖范围核对
+
+按架构 §77，完整原生发布需要实测 Cold Start、Write、Edit、Bash；Read/Glob/Grep、事务、事件循环和至少 72 小时也是相应目标。源码核对确认 `full-toolchain.mjs` 的 direct Worker/Supervisor/Engine 基准包含 cold first execution 与 Bash，但其 `notMeasured` 明确列出 Write/Edit，且并非 Gateway HTTP/并发发布验收；当前 `concurrent-http-toolchain.mjs` 与 `verify-soak.mjs` 仅含 Read/Glob/Grep。故现有性能材料不能证明 `Verified Native None` 的全能力性能门通过，必须在真实 Mutation quota/目标 Sandbox 能力验收后补齐 Write/Edit 测量，再按实际发布 Profile 完成符合其能力范围的长稳验收。
+
+### 2026-12-16 WSL2/ext4 72 小时候选因性能门超限而中止
+
+此候选运行约 20 分钟、19 窗、1,965 波 / 7,860 次检查。HTTP P95 在约第 14 分钟首次超过 850 ms；其后 Native Executor 也超过 350 ms。第 19 窗最差 Read/Glob/Grep Executor P95 为 372/381/403 ms，HTTP 为 1,006/1,017/997 ms；Event Loop P95 仍约 1.4 ms。DB 从首个窗口约 20 MiB 增至 335 MiB，趋势与延迟上升同时出现，但当前数据不能证明因果。因为 Verifier 使用全程最差窗口，这份运行不能通过性能验收；收到 SIGINT 后进程已正常退出并写入 `failed` 终态（`AbortError` 是本次有意中止）。尚未完成 72 小时。下一步先用短程 phase diagnostics 定位 Writer、Worker acquire 或请求阶段的退化来源，再决定是否调整实现和重测。
+
+随后进行 6 分钟分层诊断，记录 Storage Writer `wallMs` 与处理器事务 `ms`，并保持 4 并发、Mock Provider。Worker acquire P95 约 0.1 ms，Worker execution.prepare 请求 P95 约 70–80 ms，基本稳定；Writer 关键命令的后半程墙钟 P95 为 60.9 ms、事务 P95 为 21.8 ms、排队/传输 P95 为 47.6 ms，前三分钟分别约 39.1/13.9/30.1 ms。`model.invocation.prepare` 后半程事务 P95 31.8 ms，`model.invocation.dispatch` 事务仍约 7.9 ms 但排队 P95 升至 65.8 ms，`execution.receipt.import_and_adopt` 事务约 11.9 ms、排队升至 46.7 ms；`runtime.bot.context.reset` 事务/排队 P95 达 49.9/133.3 ms。相同负载下 6 分钟 DB 从 20.7 增至 127.3 MiB，HTTP P95 从首窗约 460 ms 升至末窗 627–643 ms，Native Executor 仍约 280–297 ms。此证据把瓶颈缩小到 SQLite Writer/事务与排队随运行增长而恶化，Worker acquire 与 Engine 阶段不是主要来源；尚未证明具体 SQL/存储根因，也不是生产主机基准。分层报告及原始 timing/wall 文件均在 WSL home 的 `soak-wsl2-writer-queue-split-6m-2026-12-16.jsonl`、`soak-wsl2-writer-timing-6m-2026-12-16.jsonl`、`soak-wsl2-command-wall-6m-2026-12-16.jsonl`。
+
+为排除 SQLite 默认约 2 MiB page cache 造成主要退化，在独立 6 分钟对照中将 Writer 和 Reader cache 均调至 32 MiB。6 分钟末窗 DB 同为 127.3 MiB，HTTP P95 Read/Glob/Grep 为 638/633/614 ms（默认 cache 对照 631/643/627 ms），Native P95 为 284/283/299 ms（默认 cache 对照 290/280/297 ms）；后半程 Critical Writer wall/transaction/queue P95 为 59.6/21.7/46.1 ms，和默认 cache 的 60.9/21.8/47.6 ms 基本相同。该对照不支持“增加 page cache 可解决瓶颈”；诊断专用开关已移除，不改变生产 SQLite 默认设置。原始报告、Writer timing、command wall 分别为 `soak-wsl2-cache32m-queue-diagnostic-6m-2026-12-16.jsonl`、`soak-wsl2-writer-timing-cache32m-6m-2026-12-16.jsonl`、`soak-wsl2-command-wall-cache32m-6m-2026-12-16.jsonl`。
+
+### 2026-12-16 历史消息查询与 Run 快照对照
+
+在实际 Storage Writer 子进程中拆分测量 `model.invocation.prepare` 的历史消息 SQL 与摘要校验。默认引用路径的 6 分钟候选共 3,552 次 prepare；历史 SQL P95 按四分位从 7.4ms 增至 113.1ms，摘要验证为 0.4–1.9ms，ContextBuilder 也低于数毫秒。`EXPLAIN QUERY PLAN` 显示消息主键查找而非全表扫描，但旧 SQL 还逐条回查 `runs.admission_sequence` 并临时排序。候选 DB 从约 23MiB 持续增至 155MiB。
+
+将 `admissionSequence` 作为已被消息摘要绑定的可选引用字段，并从新查询中移除 Run 回表与排序后，3 分钟候选的历史 SQL P95 四分位为 3.4/12.2/27.0/47.3ms，摘要校验 P95 为 0.4–1.6ms；但 DB 仍从 22MiB 增至 80MiB，末窗 HTTP P95 Read/Glob/Grep 为 879/873/877ms，超过 850ms 门槛。
+
+另将新 Run 的持久化快照从入队时就压缩为同一类消息引用，以避免首次 prepare 再改写整份快照。相关运行时/模型测试 40 项通过，`pnpm check` 通过；独立 3 分钟复测末窗 DB 为 81MiB，HTTP P95 为 879/859/889ms，仍失败。历史 SQL P95 四分位为 4.4/17.6/38.2ms；Writer prepare 事务 P95 从仅移除回查时的 57.8ms 到 55.9ms，尚未显示明显整体收益。因此暂时保留不改变验证语义的引用字段和无序查询优化，保留入队快照压缩以免重复写入，但不把这些结果视为性能门通过或生产主机基准。
+
+原始报告、Writer timing、Writer 子进程历史阶段分别位于 WSL home：`soak-wsl2-context-no-runjoin-3m-2026-12-16.jsonl`、`soak-wsl2-writer-timing-no-runjoin-3m-2026-12-16.jsonl`、`soak-wsl2-context-build-phases-no-runjoin-3m-2026-12-16.jsonl` 与 `soak-wsl2-context-early-compact-3m-2026-12-16.jsonl`、`soak-wsl2-writer-timing-early-compact-3m-2026-12-16.jsonl`、`soak-wsl2-context-build-phases-early-compact-3m-2026-12-16.jsonl`。历史阶段 hook 已从 Gateway 源码移除；仅保留临时本机 JSONL 诊断材料。
+
+随后在清理诊断 hook 后重新通过 `pnpm check`，并成功构建 Gateway 与 standalone `deploy --prod --legacy` 包（本机临时目录 `/tmp/qorkbot-gateway-release-history-compact-20261216`）。这只证明当前源码可构建和封装；没有将该包部署到真实目标机，也没有通过 Provider、system service hardening、AppArmor、Write/Edit mutation 性能或 72 小时验收。
+
+### 2026-12-16 Read/Glob/Grep/Bash/Write/Edit 全工具直接链路基准
+
+扩展 `full-toolchain.mjs`，将 Write/Edit 样本送入 `NativeMutationExecutor`；它实际执行 Worker、Supervisor、Mutation Plan/ACK、Engine、签名 Receipt adoption 与清理，并检查目标文件内容与 SHA-256。每工具 20 次 warmup + 200 次测量，另含冷首次 Read；共 1,321 个执行。WSL2/ext4 P95 Read/Glob/Grep/Bash/Write/Edit 为 124.5/124.5/128.6/122.4/144.6/142.5ms，全部低于单工具 350ms 门槛。执行、资源组、关闭与 Receipt 清理计数均为 1,321；Worker 1 秒后回收，Engine 跨执行资源组复用为 0；冷首次 Read 3,178ms。
+
+MutationExecutor 的 hard quota、headroom 与 control-plane capacity 依赖在本地使用成功 fixture；并发 Gateway HTTP、模型 Provider、2/4 并发、真实配额/容量门、参考主机及 72 小时均未覆盖。此结果补齐直接工具链的 Write/Edit 样本，但不是完整 Profile 的性能或生产验收。报告：`/home/qingxuanjun/soak-wsl2-full-toolchain-six-tools-200-2026-12-16.json`；执行该基准后 `pnpm check` 与脚本 `node --check` 均通过。
+
+### 2026-12-16 持续活跃 Usage 告警集合扫描
+
+在 `apps/gateway/src/modules/ops/alerts.ts` 中，将 unknown-usage 告警的活跃匹配和更新改为 SQLite 集合查询/更新；新告警仅为缺失 dedup key 的记录逐条插入并写 `ops.alert_opened` 事件，已解决记录重开时继续写 `ops.alert_reopened`。每 30 秒延期扫描不再读取或逐条遍历 usage 告警，也不会把未扫描的 usage 告警解析为已解决。全量扫描仍会逐条记录真正过期告警的 resolved 事件。
+
+增加正向回归覆盖，验证全量扫描会重开既有 resolved 告警、增加 occurrence、只写一条重开事件，并为新未知 usage 创建告警；原有延期扫描、告警生命周期覆盖仍通过。`pnpm --dir apps/gateway exec vitest run tests/ops-alerts.test.ts` 为 5/5，`pnpm --dir apps/gateway check` 通过。当前还没有对本改动运行含 9,000 条 Alerts 的 WSL 负载复测，因此不声称其改善 Writer/HTTP 尾延迟；需要下一步在规模数据上做 10 分钟性能复验，再决定是否保留/调整该优化。
+
+### 2026-12-16 unknown-usage 告警扫描长尾修复与规模复验
+
+首次加权 9,000 条活跃 unknown-usage Alerts 的 10 分钟 HTTP/Native 测量完成 10 个窗口、1,110 波 / 4,440 执行，Verifier `overLimit=[]`，但 Writer 告警命令总耗时暴露严重问题：`ops.alert.reconcile` 事务 P95/最大值 9.59/16.21 秒，队列/传输 P95 仅 73 ms。终态为 17,880 条 unknown usage、17,878 条活跃匹配 Alerts。`EXPLAIN QUERY PLAN` 定位到 stale-usage 关闭查询：对每条 alert 执行 `SCAN usage`，约为 alert 数 × usage 数的相关全扫描。
+
+将 stale 判定改为从 `dedup_key` 提取 invocation ID，并在 `usage.invocation_id` 唯一索引上查找；查询计划现为 `SEARCH usage ... (invocation_id=?)`。告警用例验证 active usage 解析后旧告警会关闭并写出 `ops.alert_resolved`；定向告警测试 5/5、Gateway `check` 及 Gateway build/standalone deploy 通过。
+
+同一 4 并发、Mock Provider、每 Bot 每 60 波上下文轮换、9,000 条初始告警场景复测 10.02 分钟，10 窗 / 1,128 波 / 4,512 执行；Verifier `overLimit=[]`。最差窗口 Executor P95 Read/Glob/Grep 306.6/296.7/311.6ms，HTTP P95 745.5/751.6/743.7ms，Event Loop P95 1.64ms。21 次 `ops.alert.reconcile` 事务 P95/最大值 301/394ms，Writer 墙钟 P95/最大值 301/442ms，排队/传输 P95 45.8ms；相比旧实现 P95/最大值 9.59/16.21 秒。末次扫描后的新流量使终态有 18,024 条 unknown usage、18,008 条活跃 Alerts，尚有 16 条待下次 5 分钟扫描创建。DB 增长约 209.4MB，10 分钟增长速率投影 72h DB 约 90.2GB；这只是 Mock/WSL2/ext4 诊断，`duration72h=false`，WSL AppArmor 未启用，不替代生产主机验收。报告：`/home/qingxuanjun/soak-wsl2-alert-batch-10m-indexed-2026-12-16.jsonl`。
+
+随后启动新的 72 小时本地候选，start 为 `2026-12-16T01:05:50Z`，4 并发、60 波上下文轮换、Mock Provider、9,000 条初始 unknown-usage Alerts、最低 5 GiB 余量。复核负载后发现该 runner 只走 Read/Glob/Grep，不能代表 `Verified Native None` 所需的 Write/Edit/Bash；运行约 24 分钟、2,212 波 / 8,848 次检查时主动 SIGINT 中止，JSONL 以 `failed` / `AbortError` 结束。中止前窗口 HTTP P95 已超过 850ms，故该候选不能通过性能门，也不计 72 小时长稳证据；WSL AppArmor=`N`，须在生产目标机另验。
+
+### 2026-12-16 Mutation 与 Receipt 恢复聚焦验证
+
+在 WSL Linux 下执行 Gateway mutation journal、ACK 持久化顺序、Receipt spool/quarantine 与 Supervisor Mutation Receipt binding 四个聚焦套件：37/37 通过，包括 Mutation Plan INSERT 前/后/COMMIT 三个 SQLite SIGKILL 边界、计划已提交但 Engine 无 Applied Receipt 时进入 Manual Review，以及 Receipt temp/quarantine 的多阶段 SIGKILL 恢复。Windows 原生运行这组 POSIX 语义用例不适用：SIGKILL 会以普通进程退出呈现，且 Windows ACL 不满足 spool 对 Unix mode 的检查；Linux 复跑通过。随后启用已有 Rustup 工具链，Native Engine 的六阶段文件替换 SIGKILL 子进程矩阵通过；它验证替换前旧文件保留、替换后新文件在场、未发出 Applied、以及临时文件只在预期阶段残留。该矩阵仍是进程崩溃测试，不覆盖生产磁盘/宿主掉电恢复。
+
+同一 WSL Linux 环境下，Gateway backup manifest、backup retention、restore installer 与 restore state 聚焦套件 43/43 通过；这只验证应用层清单/安装/状态用例，不代替生产目标磁盘上的备份保留、异机恢复演练或 systemd 关闭/重启验收。
+
+Native workspace `cargo test --locked --workspace` 全部通过：Bash 109 项、Engine 协议/执行 26 项、Sandbox 6 项、文档测试 2 项，共 143 项；随后 `cargo build --locked --workspace --release` 成功。Cargo.lock 已存在并被 `--locked` 实际使用。结果仍不证明 Rust release binary 已安装到目标主机，也不覆盖启用 AppArmor 的部署配置或现场 Sandbox/配额验收。
+
+将本次 release 输出复制到隔离的临时目录后，`validate-artifacts.mjs` 确认 Node binding 与 Engine 均为 linux-x64 ELF；Engine JSONL 启动/大小限制/单次授权失败关闭 smoke 和 N-API binding profile/digest/fail-closed smoke 均通过。该验证针对刚构建的候选二进制，不会替代目标机干净安装、重启与真实 AppArmor/Sandbox 运行验收。
+
+随后运行正式 `native/build.sh` 重新生成项目候选二进制，再执行 `QORKBOT_NATIVE_INTEGRATION=1 pnpm --dir apps/gateway test`：54/54 文件、670/670 项通过，包含 Worker/Supervisor/Engine 原生链路、授权 Write/Bash、真实 Receipt adoption、同时 SIGKILL 后恢复、Manual Review、备份/恢复和关闭流程。运行时 458.65 秒。WSL 集成覆盖不等于目标 Ubuntu 主机/AppArmor/真实 Provider 及完整 Profile 72 小时验收。
+
+### 2026-12-16 受限 systemd + 真实项目配额 + 真实 Write/Receipt 端到端冒烟
+
+使用 `scripts/deploy-smoke.sh`（root 执行）在 WSL 上完成一次可复现的生产形态冒烟：
+
+- 以独立用户 `qingxuanjun` 通过 `systemd-run` 启动 standalone release，启用 `ProtectHome=tmpfs` + `BindReadOnlyPaths=/run/user`、`ProtectSystem=strict`、`NoNewPrivileges`、空 `CapabilityBoundingSet`、`RestrictNamespaces`、`PrivateTmp`/`PrivateDevices`、`ProtectProc=invisible` 等生产单元限制，仅 `ReadWritePaths` 指向临时数据目录。
+- 临时 ext4 loop 镜像启用 `project,quota,prjquota`，用 `deploy/linux/provision-workspace-quota.sh` 为 `deploy-smoke-bot` 写入 project 12345、1 GiB 硬限制、10,000 inode 限制。
+- Gateway 启动日志确认 `gateway.capability.probe.completed verified:true, capability:sandboxed_mutation, workspaceQuotas:{verified:true,checkedBotCount:1}`；随后通过 HTTP 准入（`202 queued`）。
+- Fixture Provider 返回真实 `write` tool_call；Run 结束为 `completed`，`model_call_count=2`、`tool_call_count=1`，`tool_calls` 中 `write` 状态 `succeeded`。
+- 数据库证据：`execution_instances.outcome=succeeded`、`effect_status=confirmed`，`execution_receipts.adopted_at` 与 `spool_deleted_at` 均非空；`workspace/target.txt` 内容由 `before` 变为 `after`。
+
+关键输出：
+
+```
+{"run":{"status":"completed","model_call_count":2,"tool_call_count":1},
+ "receipt":{"toolStatus":"succeeded","outcome":"succeeded","effectStatus":"confirmed",
+            "adopted":1797415990809,"spoolDeleted":1797415990826}, ...}
+target.txt=after
+Restricted standalone Gateway verified real project quota, Write and Receipt adoption.
+```
+
+该冒烟覆盖受限 systemd 生命周期、真实 project quota 准入、sandboxed_mutation 能力探针、HTTP 准入、真实 Write 执行、Receipt adoption 与 spool 清理以及文件内容校验；仍不覆盖目标生产主机的 AppArmor enforced、真实 Provider/模型、异机恢复、4C/8G 参考硬件或 72 小时长稳。
+
+### 2026-12-16 目标主机 preflight 在 WSL 的实际缺口
+
+新增只读 `deploy/linux/host-preflight.sh`（参数：Data Directory、可选 workspace、服务用户），检查 Ubuntu 版本、systemd、AppArmor、bubblewrap/quota 工具、cgroup v2、服务账户 linger 与 user manager bus、本地可 flock 的数据文件系统，以及 workspace 的 ext4 `project/quota/prjquota` 前置条件。以 root 在 WSL 执行：
+
+```bash
+deploy/linux/host-preflight.sh /home/qingxuanjun /home/qingxuanjun qingxuanjun
+```
+
+结果：Ubuntu 26.04、systemd 259、bubblewrap、quota 工具、cgroup v2（含 cpu）、user manager bus、ext4 与 flock 均 `PASS`；`AppArmor is not enabled (kernel parameter: N)`、`linger is not enabled for qingxuanjun`、workspace 未以 `prjquota` 挂载、ext4 缺少 `project`/`quota` 特性且 project quota inode 未初始化，共 5 项 `FAIL`，退出码 1。该结果正是 WSL 不能代替目标主机验收的证据；目标机必须在全部必需项 `PASS` 后再继续。

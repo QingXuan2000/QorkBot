@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-13T04:54:26.223Z",
+  "elapsedMs": 120000.148865,
+  "host": {
+    "platform": "linux",
+    "release": "6.18.58.1-microsoft-standard-WSL2",
+    "distribution": "Ubuntu 26.04.1 LTS",
+    "architecture": "x64",
+    "node": "v26.13.0",
+    "cpuCount": 12,
+    "memoryGiB": 7.7194976806640625,
+    "filesystem": "ext4",
+    "gatewayAddress": "127.0.0.1:44447"
+  },
+  "method": {
+    "warmupMs": 10000,
+    "durationMs": 120000,
+    "sampleIntervalMs": 1000,
+    "eventLoopResolutionMs": 10,
+    "provider": "mock",
+    "requestsDuringMeasure": 0
+  },
+  "idleRssMiB": {
+    "count": 120,
+    "min": 98.90625,
+    "p50": 115.27734375,
+    "p95": 115.90234375,
+    "p99": 115.90234375,
+    "max": 115.90234375,
+    "mean": 111.03776041666667
+  },
+  "cpu": {
+    "userMs": 294.195,
+    "systemMs": 150.203,
+    "totalMs": 444.398,
+    "percentOfOneCore": 0.3703312072553736
+  },
+  "eventLoopDelayMs": {
+    "min": 9.060352,
+    "p50": 10.108927,
+    "p95": 10.149887,
+    "p99": 10.297343,
+    "max": 13.320191,
+    "mean": 10.10397106391579
+  },
+  "targets": {
+    "idleRssUnderOrEqual150MiB": true,
+    "idleCpuUnder1PercentOfOneCore": true,
+    "eventLoopDelayP95Under20Ms": true
+  }
+}

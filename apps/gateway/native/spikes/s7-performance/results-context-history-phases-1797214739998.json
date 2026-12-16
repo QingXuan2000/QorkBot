@@ -1,0 +1,56 @@
+{
+  "measuredAt": "2026-12-14T02:18:59.996Z",
+  "store": "wsl-tmpdir",
+  "historyRuns": 750,
+  "messageShape": {
+    "userChars": 120,
+    "answerChars": 240,
+    "excludedToolResultChars": 1511
+  },
+  "characterBudget": 80000,
+  "historyRunCap": 512,
+  "samples": [
+    {
+      "depth": 50,
+      "selectedMessages": 100,
+      "includedByBuilder": 100,
+      "snapshotBytes": 48001,
+      "sqlMedianMs": 0.466,
+      "serializeMedianMs": 0.094,
+      "commitMedianMs": 0.228,
+      "contextBuildMs": 1.625
+    },
+    {
+      "depth": 250,
+      "selectedMessages": 444,
+      "includedByBuilder": 444,
+      "snapshotBytes": 213910,
+      "sqlMedianMs": 2.687,
+      "serializeMedianMs": 1.215,
+      "commitMedianMs": 1.08,
+      "contextBuildMs": 2.939
+    },
+    {
+      "depth": 512,
+      "selectedMessages": 444,
+      "includedByBuilder": 444,
+      "snapshotBytes": 214336,
+      "sqlMedianMs": 2.732,
+      "serializeMedianMs": 0.539,
+      "commitMedianMs": 0.513,
+      "contextBuildMs": 2.094
+    },
+    {
+      "depth": 750,
+      "selectedMessages": 444,
+      "includedByBuilder": 444,
+      "snapshotBytes": 214336,
+      "sqlMedianMs": 2.804,
+      "serializeMedianMs": 0.508,
+      "commitMedianMs": 0.572,
+      "contextBuildMs": 1.869
+    }
+  ],
+  "writerClaimMs": 9.933,
+  "claimedSnapshotBytes": 215006
+}

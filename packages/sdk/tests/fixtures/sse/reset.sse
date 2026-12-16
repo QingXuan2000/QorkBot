@@ -1,0 +1,3 @@
+event: reset
+data: {"reason":"data_epoch_changed","dataEpoch":"abcdefab-cdef-abcd-efab-cdefabcdefab"}
+

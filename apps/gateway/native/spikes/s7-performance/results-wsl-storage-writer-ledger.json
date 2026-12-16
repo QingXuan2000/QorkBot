@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-11T15:46:24.592Z",
+  "host": {
+    "release": "6.18.58.1-microsoft-standard-WSL2",
+    "node": "v26.13.0"
+  },
+  "fixtureSchemaVersion": 27,
+  "scenario": "Separate Writer processes use the production bounded storage protocol and migration-backed commit ledger with a test-only allow-listed increment command over system_state.",
+  "checks": {
+    "preCommitExitSignal": "SIGKILL",
+    "preCommitDomainStateAfterReopen": 0,
+    "preCommitLedgerRowsAfterReopen": 0,
+    "preCommitRetryAppliedOnce": true,
+    "duplicateReturnedCommittedResult": true,
+    "postCommitExitSignal": "SIGKILL",
+    "postCommitResultReplayedFromProductionLedger": true,
+    "changedPayloadRejected": true,
+    "finalDomainValue": 28,
+    "finalOperationLedgerRows": 2,
+    "integrityForeignKeysMigrationsAndOwnershipPassedOnEveryReopen": true
+  },
+  "limitation": "The commit ledger and IPC schemas are production migrations; the increment handler and Writer process remain a spike, not a Gateway production write-path cutover. Fault injection is at controlled points around COMMIT, not inside the SQLite COMMIT syscall or during power loss."
+}

@@ -39,9 +39,66 @@ describe('C3 persistent operational Alerts', () => {
     const submit = vi.spyOn(writes!, 'submitCommand');
     const service = new PersistentAlertService(store!, pino({ level: 'silent' }), dataDir, writes!, 30_000, Number.MAX_SAFE_INTEGER);
     await service.reconcile();
+    await service.reconcile();
     expect(submit).toHaveBeenCalledWith('ops.alert.reconcile', expect.any(Object), { priority: 'background' });
+    expect(submit.mock.calls.map(([, input]) => (input as { includeUnknownUsage: boolean }).includeUnknownUsage)).toEqual([true, false]);
     expect(service.list(100).find((candidate) => candidate.kind === 'low_storage'))
       .toMatchObject({ details: { warningThresholdBytes: Number.MAX_SAFE_INTEGER } });
+  });
+
+  it('does not resolve unknown-usage alerts during a deferred usage scan', async () => {
+    const now = Date.now();
+    store!.transaction((db) => {
+      db.prepare(`INSERT INTO alerts(id,dedup_key,kind,severity,status,title,details,first_seen_at,last_seen_at,occurrences,updated_at)
+        VALUES ('usage-alert','usage:unknown:invocation','unknown_usage','warning','open','Usage needs reconciliation','{}',?,?,1,?)`)
+        .run(now, now, now);
+    });
+
+    await writes!.submitCommand('ops.alert.reconcile', { now: now + 1, storageProbeSucceeded: true, includeUnknownUsage: false });
+
+    expect(store!.read((db) => db.prepare('SELECT status FROM alerts WHERE id=?').get('usage-alert')))
+      .toMatchObject({ status: 'open' });
+  });
+
+  it('opens and reopens unknown-usage alerts during a full usage scan', async () => {
+    const now = Date.now();
+    store!.transaction((db) => {
+      db.prepare(`INSERT INTO bots(id,name,lifecycle_status,workspace_path,model,current_permission_profile_id,created_at,updated_at)
+        VALUES ('usage-bot','Usage Bot','enabled',?,'mock/default','usage-profile',?,?)`).run(join(dataDir, 'workspace'), now, now);
+      db.prepare(`INSERT INTO permission_profiles(id,bot_id,version,profile,created_at) VALUES ('usage-profile','usage-bot',1,'{}',?)`).run(now);
+      db.prepare(`INSERT INTO runs(id,bot_id,permission_profile_id,admission_sequence,context_version,status,trigger_type,trigger_snapshot,created_at,updated_at)
+        VALUES ('usage-run','usage-bot','usage-profile',1,1,'completed','interactive','{}',?,?)`).run(now, now);
+      const insertInvocation = db.prepare(`INSERT INTO model_invocations(id,run_id,ordinal,provider,model,status,transport_status,usage_status,request_digest,request_snapshot,created_at)
+        VALUES (?, 'usage-run', ?, 'mock', 'default', 'completed', 'succeeded', ?, 'digest', '{}', ?)`);
+      insertInvocation.run('reopen-invocation', 1, 'unknown', now);
+      insertInvocation.run('new-invocation', 2, 'unknown', now);
+      insertInvocation.run('resolved-invocation', 3, 'reported', now);
+      const insertUsage = db.prepare(`INSERT INTO usage(id,invocation_id,input_tokens,output_tokens,total_tokens,cached_input_tokens,cache_write_tokens,reasoning_tokens,cost_micros,currency,usage_status,cost_status,pricing_revision,usage_source,usage_completeness)
+        VALUES (?, ?, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'unknown','unknown',NULL,NULL,'unknown')`);
+      insertUsage.run('reopen-usage', 'reopen-invocation');
+      insertUsage.run('new-usage', 'new-invocation');
+      db.prepare(`INSERT INTO usage(id,invocation_id,input_tokens,output_tokens,total_tokens,cost_micros,currency,usage_status,cost_status,usage_source,usage_completeness)
+        VALUES ('resolved-usage','resolved-invocation',1,1,2,0,'USD','known','reconciled','provider','complete')`).run();
+      db.prepare(`INSERT INTO alerts(id,dedup_key,kind,severity,status,title,details,first_seen_at,last_seen_at,occurrences,resolved_at,updated_at)
+        VALUES ('resolved-usage-alert','usage:unknown:reopen-invocation','unknown_usage','warning','resolved','Old usage alert','{}',?,?,2,?,?)`)
+        .run(now, now, now, now);
+      db.prepare(`INSERT INTO alerts(id,dedup_key,kind,severity,status,title,details,first_seen_at,last_seen_at,occurrences,updated_at)
+        VALUES ('stale-usage-alert','usage:unknown:resolved-invocation','unknown_usage','warning','open','Recovered usage alert','{}',?,?,1,?)`)
+        .run(now, now, now);
+    });
+
+    await writes!.submitCommand('ops.alert.reconcile', { now: now + 1, storageProbeSucceeded: true, includeUnknownUsage: true });
+
+    expect(store!.read((db) => db.prepare("SELECT status,occurrences FROM alerts WHERE id='resolved-usage-alert'").get()))
+      .toMatchObject({ status: 'open', occurrences: 3 });
+    expect(store!.read((db) => db.prepare("SELECT COUNT(*) AS count FROM alerts WHERE dedup_key='usage:unknown:new-invocation' AND status='open'").get()))
+      .toMatchObject({ count: 1 });
+    expect(store!.read((db) => db.prepare("SELECT COUNT(*) AS count FROM events WHERE type='ops.alert_reopened'").get()))
+      .toMatchObject({ count: 1 });
+    expect(store!.read((db) => db.prepare("SELECT status FROM alerts WHERE id='stale-usage-alert'").get()))
+      .toMatchObject({ status: 'resolved' });
+    expect(store!.read((db) => db.prepare("SELECT COUNT(*) AS count FROM events WHERE type='ops.alert_resolved' AND payload LIKE '%stale-usage-alert%'").get()))
+      .toMatchObject({ count: 1 });
   });
 
   it('deduplicates, acknowledges with audit, and resolves a recovered manual-review Run', async () => {

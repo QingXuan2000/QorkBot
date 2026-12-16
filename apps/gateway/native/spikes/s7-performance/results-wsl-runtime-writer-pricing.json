@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-11T15:56:04.492Z",
+  "host": {
+    "release": "6.18.58.1-microsoft-standard-WSL2",
+    "node": "v26.13.0"
+  },
+  "fixtureSchemaVersion": 27,
+  "operation": "ModelPricingCatalog.createRevisionInTransaction through a versioned Storage Write command",
+  "checks": {
+    "onePricingRevision": 1,
+    "oneAuditEntry": 1,
+    "oneCommitLedgerEntry": 1,
+    "duplicateReturnedSameRevision": true,
+    "changedPayloadRejected": true,
+    "fullStoreReopenChecksPassed": true
+  },
+  "limitation": "The transaction family command is exercised through the Storage Writer in an isolated fixture. The production Admin route remains on the existing GatewayStore until the full single-writer cutover; no mixed writer path is enabled in the running Gateway."
+}

@@ -1,0 +1,228 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-11T15:38:07.074Z",
+  "host": {
+    "release": "6.18.58.1-microsoft-standard-WSL2",
+    "node": "v26.13.0",
+    "cpuCount": 12,
+    "memoryGiB": 7.719501495361328
+  },
+  "dataset": {
+    "files": 1000,
+    "totalBytes": 16777216,
+    "grepSearchableFiles": 400,
+    "readSampleBytes": 65536,
+    "globMatchesExpected": 100
+  },
+  "method": {
+    "concurrency": 4,
+    "warmupWaves": 20,
+    "measuredWaves": 200,
+    "workerPoolSize": 4,
+    "workerIdleTimeoutMs": 10000,
+    "sharedReadOnlyWorkspace": true
+  },
+  "metrics": {
+    "read": {
+      "operationLatencyMs": {
+        "count": 800,
+        "p50Ms": 531.004695,
+        "p95Ms": 596.234536,
+        "p99Ms": 628.97781,
+        "maxMs": 670.529003,
+        "meanMs": 534.5000389587501
+      },
+      "waveLatencyMs": {
+        "count": 200,
+        "p50Ms": 557.853231,
+        "p95Ms": 622.298945,
+        "p99Ms": 646.434239,
+        "maxMs": 684.301209,
+        "meanMs": 562.2850370850002
+      },
+      "workerAcquireWaitMs": {
+        "count": 800,
+        "p50Ms": 0.05529,
+        "p95Ms": 0.092379,
+        "p99Ms": 0.119118,
+        "maxMs": 0.318056,
+        "meanMs": 0.058942252500000035
+      },
+      "requestPhaseMs": {
+        "execution.prepare": {
+          "count": 800,
+          "p50Ms": 133.031222,
+          "p95Ms": 194.631371,
+          "p99Ms": 222.480527,
+          "maxMs": 280.574006,
+          "meanMs": 132.05963985875005
+        },
+        "execution.launch": {
+          "count": 800,
+          "p50Ms": 24.454188,
+          "p95Ms": 112.506794,
+          "p99Ms": 124.86009,
+          "maxMs": 136.814135,
+          "meanMs": 42.25383091874996
+        },
+        "execution.stop": {
+          "count": 800,
+          "p50Ms": 60.968918,
+          "p95Ms": 136.992034,
+          "p99Ms": 155.139676,
+          "maxMs": 187.063965,
+          "meanMs": 73.77923074624997
+        },
+        "execution.receipt_available": {
+          "count": 800,
+          "p50Ms": 32.109777,
+          "p95Ms": 87.509265,
+          "p99Ms": 96.960222,
+          "maxMs": 109.734488,
+          "meanMs": 42.378588572500014
+        }
+      }
+    },
+    "glob": {
+      "operationLatencyMs": {
+        "count": 800,
+        "p50Ms": 513.076135,
+        "p95Ms": 567.146417,
+        "p99Ms": 652.850207,
+        "maxMs": 712.633519,
+        "meanMs": 515.5345684137504
+      },
+      "waveLatencyMs": {
+        "count": 200,
+        "p50Ms": 541.289457,
+        "p95Ms": 588.989093,
+        "p99Ms": 666.75195,
+        "maxMs": 725.944229,
+        "meanMs": 543.1086532899999
+      },
+      "workerAcquireWaitMs": {
+        "count": 800,
+        "p50Ms": 0.05377,
+        "p95Ms": 0.082989,
+        "p99Ms": 0.109959,
+        "maxMs": 0.183288,
+        "meanMs": 0.05562531250000002
+      },
+      "requestPhaseMs": {
+        "execution.prepare": {
+          "count": 800,
+          "p50Ms": 134.363962,
+          "p95Ms": 196.505942,
+          "p99Ms": 240.455877,
+          "maxMs": 304.965503,
+          "meanMs": 133.16679750750006
+        },
+        "execution.launch": {
+          "count": 800,
+          "p50Ms": 28.58055,
+          "p95Ms": 110.34875,
+          "p99Ms": 120.410711,
+          "maxMs": 130.762044,
+          "meanMs": 42.579585771249974
+        },
+        "execution.stop": {
+          "count": 800,
+          "p50Ms": 64.841184,
+          "p95Ms": 128.792267,
+          "p99Ms": 139.921255,
+          "maxMs": 165.243579,
+          "meanMs": 72.45310374499999
+        },
+        "execution.receipt_available": {
+          "count": 800,
+          "p50Ms": 29.104696,
+          "p95Ms": 84.348261,
+          "p99Ms": 94.643161,
+          "maxMs": 106.528426,
+          "meanMs": 40.06654807374992
+        }
+      }
+    },
+    "grep": {
+      "operationLatencyMs": {
+        "count": 800,
+        "p50Ms": 517.50709,
+        "p95Ms": 564.88126,
+        "p99Ms": 594.663745,
+        "maxMs": 604.730251,
+        "meanMs": 517.6876715674996
+      },
+      "waveLatencyMs": {
+        "count": 200,
+        "p50Ms": 543.10203,
+        "p95Ms": 587.856408,
+        "p99Ms": 613.724305,
+        "maxMs": 618.603463,
+        "meanMs": 544.1820309199999
+      },
+      "workerAcquireWaitMs": {
+        "count": 800,
+        "p50Ms": 0.05194,
+        "p95Ms": 0.08274,
+        "p99Ms": 0.121569,
+        "maxMs": 2.020405,
+        "meanMs": 0.057126587500000055
+      },
+      "requestPhaseMs": {
+        "execution.prepare": {
+          "count": 800,
+          "p50Ms": 129.869613,
+          "p95Ms": 192.134288,
+          "p99Ms": 216.341855,
+          "maxMs": 278.645533,
+          "meanMs": 130.01319703875006
+        },
+        "execution.launch": {
+          "count": 800,
+          "p50Ms": 34.752939,
+          "p95Ms": 107.053361,
+          "p99Ms": 118.595166,
+          "maxMs": 128.799092,
+          "meanMs": 45.371004612499966
+        },
+        "execution.stop": {
+          "count": 800,
+          "p50Ms": 66.931001,
+          "p95Ms": 122.880104,
+          "p99Ms": 138.858297,
+          "maxMs": 160.851976,
+          "meanMs": 71.89556291499999
+        },
+        "execution.receipt_available": {
+          "count": 800,
+          "p50Ms": 28.645831,
+          "p95Ms": 84.465787,
+          "p99Ms": 98.542732,
+          "maxMs": 128.264702,
+          "meanMs": 38.676416756250006
+        }
+      }
+    }
+  },
+  "gatewayHarnessEventLoopDelayMs": {
+    "p95": 16.842751,
+    "p99": 43.909119,
+    "max": 101.908479
+  },
+  "invariants": {
+    "expectedExecutions": 2640,
+    "totalExecutions": 2640,
+    "uniqueResourceGroups": 2640,
+    "closedSucceeded": 2640,
+    "adoptedAndCleaned": 2640,
+    "idleWorkersAfterTimeout": 0
+  },
+  "targets": {
+    "noCrossExecutionReuse": true,
+    "everyExecutionClosedAndReceiptCleaned": true,
+    "noIdleWorkersAfterTimeout": true,
+    "allReadToolP95Below300ms": false,
+    "expectedExecutionCount": true
+  },
+  "limitation": "Direct NativeReadExecutor fixture on WSL ext4; excludes HTTP parsing, AgentLoop and Provider. Gateway harness ELD is not the production HTTP Event Loop measurement. This is not reference-host or release acceptance."
+}

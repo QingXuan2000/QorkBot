@@ -1,0 +1,988 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-11T22:38:17.292Z",
+  "host": {
+    "platform": "linux",
+    "release": "6.18.58.1-microsoft-standard-WSL2",
+    "distribution": "Ubuntu 26.04.1 LTS",
+    "architecture": "x64",
+    "node": "v26.13.0",
+    "cpuCount": 12,
+    "memoryGiB": 7.719501495361328,
+    "filesystem": "ext4"
+  },
+  "method": {
+    "warmupWaves": 1,
+    "measuredWaves": 1,
+    "concurrency": [
+      1,
+      2,
+      4
+    ],
+    "admissionTransport": "real HTTP API; independent Bot/Principal per concurrent lane; external load-generator process",
+    "provider": "in-process deterministic mock; no network or billing",
+    "queueWait": "Gateway monotonic duration from admitMessage transaction return to claimNext transaction return",
+    "gatewayProcessMetrics": "measured inside isolated Gateway child; RSS read from /proc by external parent",
+    "noBacklogBetweenWaves": true
+  },
+  "results": [
+    {
+      "concurrency": 1,
+      "warmupWaves": 1,
+      "measuredWaves": 1,
+      "requests": 1,
+      "admissionLatencyMs": {
+        "count": 1,
+        "minMs": 12.618155,
+        "p50Ms": 12.618155,
+        "p95Ms": 12.618155,
+        "p99Ms": 12.618155,
+        "maxMs": 12.618155,
+        "meanMs": 12.618155
+      },
+      "batchAdmissionMs": {
+        "count": 1,
+        "minMs": 12.913611,
+        "p50Ms": 12.913611,
+        "p95Ms": 12.913611,
+        "p99Ms": 12.913611,
+        "maxMs": 12.913611,
+        "meanMs": 12.913611
+      },
+      "admissionToClaimQueueWaitMs": {
+        "count": 1,
+        "minMs": 6.291678,
+        "p50Ms": 6.291678,
+        "p95Ms": 6.291678,
+        "p99Ms": 6.291678,
+        "maxMs": 6.291678,
+        "meanMs": 6.291678
+      },
+      "completionFromBatchStartMs": {
+        "count": 1,
+        "minMs": 69.196345,
+        "p50Ms": 69.196345,
+        "p95Ms": 69.196345,
+        "p99Ms": 69.196345,
+        "maxMs": 69.196345,
+        "meanMs": 69.196345
+      },
+      "gatewayProcessCpu": {
+        "userMs": 42.388,
+        "systemMs": 5.104,
+        "percentOfOneCore": 27.283308033425048
+      },
+      "gatewayProcessEventLoopDelayMs": {
+        "p95": 2.445311,
+        "p99": 4.177919,
+        "max": 4.648959
+      },
+      "gatewayProcessMaxRssMiB": 119.671875,
+      "gatewaySyncPhaseTimingsMs": {
+        "sqliteReadSyncMs": {
+          "count": 24,
+          "minMs": 0.01945,
+          "p50Ms": 0.091739,
+          "p95Ms": 0.301627,
+          "p99Ms": 0.469875,
+          "maxMs": 0.469875,
+          "meanMs": 0.11686870833333333
+        },
+        "writerCommandAck.runtime.admission.admitMs": {
+          "count": 2,
+          "minMs": 8.760839,
+          "p50Ms": 8.760839,
+          "p95Ms": 10.467619,
+          "p99Ms": 10.467619,
+          "maxMs": 10.467619,
+          "meanMs": 9.614229
+        },
+        "writerCommandAck.runtime.run.claimMs": {
+          "count": 3,
+          "minMs": 5.611295,
+          "p50Ms": 5.785419,
+          "p95Ms": 8.876919,
+          "p99Ms": 8.876919,
+          "maxMs": 8.876919,
+          "meanMs": 6.757877666666666
+        },
+        "writerCommandAck.runtime.run.reserve_storageMs": {
+          "count": 2,
+          "minMs": 5.561354,
+          "p50Ms": 5.561354,
+          "p95Ms": 6.942451,
+          "p99Ms": 6.942451,
+          "maxMs": 6.942451,
+          "meanMs": 6.2519025
+        },
+        "modelInvokeSyncMs": {
+          "count": 2,
+          "minMs": 0.268796,
+          "p50Ms": 0.268796,
+          "p95Ms": 1.076117,
+          "p99Ms": 1.076117,
+          "maxMs": 1.076117,
+          "meanMs": 0.6724565
+        },
+        "writerCommandAck.model.channel_health.expire_rate_limitsMs": {
+          "count": 2,
+          "minMs": 5.277568,
+          "p50Ms": 5.277568,
+          "p95Ms": 5.990893,
+          "p99Ms": 5.990893,
+          "maxMs": 5.990893,
+          "meanMs": 5.634230499999999
+        },
+        "writerCommandAck.model.invocation.prepareMs": {
+          "count": 2,
+          "minMs": 7.654103,
+          "p50Ms": 7.654103,
+          "p95Ms": 15.048367,
+          "p99Ms": 15.048367,
+          "maxMs": 15.048367,
+          "meanMs": 11.351235
+        },
+        "writerCommandAck.model.invocation.dispatchMs": {
+          "count": 2,
+          "minMs": 5.997668,
+          "p50Ms": 5.997668,
+          "p95Ms": 8.928807,
+          "p99Ms": 8.928807,
+          "maxMs": 8.928807,
+          "meanMs": 7.4632375
+        },
+        "writerCommandAck.model.invocation.stage_response_chunkMs": {
+          "count": 2,
+          "minMs": 6.029492,
+          "p50Ms": 6.029492,
+          "p95Ms": 6.225759,
+          "p99Ms": 6.225759,
+          "maxMs": 6.225759,
+          "meanMs": 6.127625500000001
+        },
+        "writerCommandAck.model.invocation.commit_responseMs": {
+          "count": 2,
+          "minMs": 7.784572,
+          "p50Ms": 7.784572,
+          "p95Ms": 10.082422,
+          "p99Ms": 10.082422,
+          "maxMs": 10.082422,
+          "meanMs": 8.933497
+        },
+        "modelInvokeTotalMs": {
+          "count": 2,
+          "minMs": 35.479052,
+          "p50Ms": 35.479052,
+          "p95Ms": 54.932089,
+          "p99Ms": 54.932089,
+          "maxMs": 54.932089,
+          "meanMs": 45.2055705
+        },
+        "writerCommandAck.runtime.run.settleMs": {
+          "count": 2,
+          "minMs": 5.913221,
+          "p50Ms": 5.913221,
+          "p95Ms": 11.754036,
+          "p99Ms": 11.754036,
+          "maxMs": 11.754036,
+          "meanMs": 8.8336285
+        }
+      },
+      "gatewaySyncPhaseSamplesMs": {
+        "sqliteReadSyncMs": [
+          0.184398,
+          0.153788,
+          0.132248,
+          0.110919,
+          0.05629,
+          0.090559,
+          0.172478,
+          0.130479,
+          0.469875,
+          0.059959,
+          0.112699,
+          0.064009,
+          0.099799,
+          0.094249,
+          0.104549,
+          0.053749,
+          0.01945,
+          0.082399,
+          0.091739,
+          0.05225,
+          0.301627,
+          0.047849,
+          0.057839,
+          0.061649
+        ],
+        "writerCommandAck.runtime.admission.admitMs": [
+          10.467619,
+          8.760839
+        ],
+        "writerCommandAck.runtime.run.claimMs": [
+          8.876919,
+          5.785419,
+          5.611295
+        ],
+        "writerCommandAck.runtime.run.reserve_storageMs": [
+          5.561354,
+          6.942451
+        ],
+        "modelInvokeSyncMs": [
+          1.076117,
+          0.268796
+        ],
+        "writerCommandAck.model.channel_health.expire_rate_limitsMs": [
+          5.990893,
+          5.277568
+        ],
+        "writerCommandAck.model.invocation.prepareMs": [
+          15.048367,
+          7.654103
+        ],
+        "writerCommandAck.model.invocation.dispatchMs": [
+          8.928807,
+          5.997668
+        ],
+        "writerCommandAck.model.invocation.stage_response_chunkMs": [
+          6.225759,
+          6.029492
+        ],
+        "writerCommandAck.model.invocation.commit_responseMs": [
+          10.082422,
+          7.784572
+        ],
+        "modelInvokeTotalMs": [
+          54.932089,
+          35.479052
+        ],
+        "writerCommandAck.runtime.run.settleMs": [
+          11.754036,
+          5.913221
+        ]
+      },
+      "rawSamplesMs": {
+        "admissionLatency": [
+          12.618155
+        ],
+        "batchAdmission": [
+          12.913611
+        ],
+        "admissionToClaimQueueWait": [
+          6.291678
+        ],
+        "completionFromBatchStart": [
+          69.196345
+        ]
+      },
+      "elapsedMs": 174.069801
+    },
+    {
+      "concurrency": 2,
+      "warmupWaves": 1,
+      "measuredWaves": 1,
+      "requests": 2,
+      "admissionLatencyMs": {
+        "count": 2,
+        "minMs": 20.799021,
+        "p50Ms": 20.799021,
+        "p95Ms": 27.092329,
+        "p99Ms": 27.092329,
+        "maxMs": 27.092329,
+        "meanMs": 23.945675
+      },
+      "batchAdmissionMs": {
+        "count": 1,
+        "minMs": 28.014298,
+        "p50Ms": 28.014298,
+        "p95Ms": 28.014298,
+        "p99Ms": 28.014298,
+        "maxMs": 28.014298,
+        "meanMs": 28.014298
+      },
+      "admissionToClaimQueueWaitMs": {
+        "count": 2,
+        "minMs": 12.100221,
+        "p50Ms": 12.100221,
+        "p95Ms": 14.057558,
+        "p99Ms": 14.057558,
+        "maxMs": 14.057558,
+        "meanMs": 13.078889499999999
+      },
+      "completionFromBatchStartMs": {
+        "count": 1,
+        "minMs": 128.466184,
+        "p50Ms": 128.466184,
+        "p95Ms": 128.466184,
+        "p99Ms": 128.466184,
+        "maxMs": 128.466184,
+        "meanMs": 128.466184
+      },
+      "gatewayProcessCpu": {
+        "userMs": 59.43,
+        "systemMs": 0,
+        "percentOfOneCore": 23.74891747714726
+      },
+      "gatewayProcessEventLoopDelayMs": {
+        "p95": 2.000895,
+        "p99": 2.471935,
+        "max": 3.147775
+      },
+      "gatewayProcessMaxRssMiB": 124.16015625,
+      "gatewaySyncPhaseTimingsMs": {
+        "sqliteReadSyncMs": {
+          "count": 48,
+          "minMs": 0.026109,
+          "p50Ms": 0.079119,
+          "p95Ms": 0.293436,
+          "p99Ms": 0.492604,
+          "maxMs": 0.492604,
+          "meanMs": 0.09843258333333332
+        },
+        "writerCommandAck.runtime.admission.admitMs": {
+          "count": 4,
+          "minMs": 8.052173,
+          "p50Ms": 13.100265,
+          "p95Ms": 22.786698,
+          "p99Ms": 22.786698,
+          "maxMs": 22.786698,
+          "meanMs": 14.96311125
+        },
+        "writerCommandAck.runtime.run.claimMs": {
+          "count": 6,
+          "minMs": 11.249349,
+          "p50Ms": 11.38837,
+          "p95Ms": 12.739614,
+          "p99Ms": 12.739614,
+          "maxMs": 12.739614,
+          "meanMs": 11.701242
+        },
+        "writerCommandAck.runtime.run.reserve_storageMs": {
+          "count": 4,
+          "minMs": 10.694178,
+          "p50Ms": 10.887764,
+          "p95Ms": 11.380629,
+          "p99Ms": 11.380629,
+          "maxMs": 11.380629,
+          "meanMs": 11.026743249999999
+        },
+        "modelInvokeSyncMs": {
+          "count": 4,
+          "minMs": 0.137259,
+          "p50Ms": 0.173458,
+          "p95Ms": 0.276817,
+          "p99Ms": 0.276817,
+          "maxMs": 0.276817,
+          "meanMs": 0.199343
+        },
+        "writerCommandAck.model.channel_health.expire_rate_limitsMs": {
+          "count": 4,
+          "minMs": 9.162085,
+          "p50Ms": 11.028554,
+          "p95Ms": 11.603533,
+          "p99Ms": 11.603533,
+          "maxMs": 11.603533,
+          "meanMs": 10.838114749999999
+        },
+        "writerCommandAck.model.invocation.prepareMs": {
+          "count": 4,
+          "minMs": 9.707108,
+          "p50Ms": 11.657327,
+          "p95Ms": 13.168574,
+          "p99Ms": 13.168574,
+          "maxMs": 13.168574,
+          "meanMs": 11.59588525
+        },
+        "writerCommandAck.model.invocation.dispatchMs": {
+          "count": 4,
+          "minMs": 11.494088,
+          "p50Ms": 12.919011,
+          "p95Ms": 15.809978,
+          "p99Ms": 15.809978,
+          "maxMs": 15.809978,
+          "meanMs": 13.8844655
+        },
+        "writerCommandAck.model.invocation.stage_response_chunkMs": {
+          "count": 4,
+          "minMs": 10.869665,
+          "p50Ms": 11.718985,
+          "p95Ms": 11.877802,
+          "p99Ms": 11.877802,
+          "maxMs": 11.877802,
+          "meanMs": 11.552079249999998
+        },
+        "writerCommandAck.model.invocation.commit_responseMs": {
+          "count": 4,
+          "minMs": 13.814323,
+          "p50Ms": 14.518251,
+          "p95Ms": 15.652049,
+          "p99Ms": 15.652049,
+          "maxMs": 15.652049,
+          "meanMs": 14.90001325
+        },
+        "modelInvokeTotalMs": {
+          "count": 4,
+          "minMs": 63.638688,
+          "p50Ms": 63.857777,
+          "p95Ms": 65.336759,
+          "p99Ms": 65.336759,
+          "maxMs": 65.336759,
+          "meanMs": 64.53607600000001
+        },
+        "writerCommandAck.runtime.run.settleMs": {
+          "count": 4,
+          "minMs": 11.810964,
+          "p50Ms": 11.864474,
+          "p95Ms": 13.842811,
+          "p99Ms": 13.842811,
+          "maxMs": 13.842811,
+          "meanMs": 12.784571
+        }
+      },
+      "gatewaySyncPhaseSamplesMs": {
+        "sqliteReadSyncMs": [
+          0.125099,
+          0.088069,
+          0.06019,
+          0.086869,
+          0.102088,
+          0.141758,
+          0.114709,
+          0.037719,
+          0.045919,
+          0.094429,
+          0.03732,
+          0.069509,
+          0.026109,
+          0.071029,
+          0.108608,
+          0.06046,
+          0.492604,
+          0.058069,
+          0.293436,
+          0.04479,
+          0.088039,
+          0.088649,
+          0.069299,
+          0.072969,
+          0.089009,
+          0.093629,
+          0.061479,
+          0.066879,
+          0.097849,
+          0.079119,
+          0.077229,
+          0.02715,
+          0.086319,
+          0.220147,
+          0.073569,
+          0.088939,
+          0.02709,
+          0.0517,
+          0.094309,
+          0.049989,
+          0.256787,
+          0.041029,
+          0.293456,
+          0.04784,
+          0.06461,
+          0.092069,
+          0.07927,
+          0.087559
+        ],
+        "writerCommandAck.runtime.admission.admitMs": [
+          8.052173,
+          13.100265,
+          15.913309,
+          22.786698
+        ],
+        "writerCommandAck.runtime.run.claimMs": [
+          11.249349,
+          11.38837,
+          11.482977,
+          12.047682,
+          12.739614,
+          11.29946
+        ],
+        "writerCommandAck.runtime.run.reserve_storageMs": [
+          11.144402,
+          10.887764,
+          10.694178,
+          11.380629
+        ],
+        "modelInvokeSyncMs": [
+          0.137259,
+          0.276817,
+          0.209838,
+          0.173458
+        ],
+        "writerCommandAck.model.channel_health.expire_rate_limitsMs": [
+          11.558287,
+          11.603533,
+          11.028554,
+          9.162085
+        ],
+        "writerCommandAck.model.invocation.prepareMs": [
+          11.850532,
+          13.168574,
+          9.707108,
+          11.657327
+        ],
+        "writerCommandAck.model.invocation.dispatchMs": [
+          12.919011,
+          11.494088,
+          15.809978,
+          15.314785
+        ],
+        "writerCommandAck.model.invocation.stage_response_chunkMs": [
+          11.877802,
+          11.741865,
+          10.869665,
+          11.718985
+        ],
+        "writerCommandAck.model.invocation.commit_responseMs": [
+          13.814323,
+          15.652049,
+          14.518251,
+          15.61543
+        ],
+        "modelInvokeTotalMs": [
+          63.857777,
+          65.336759,
+          63.638688,
+          65.31108
+        ],
+        "writerCommandAck.runtime.run.settleMs": [
+          13.842811,
+          11.864474,
+          13.620035,
+          11.810964
+        ]
+      },
+      "rawSamplesMs": {
+        "admissionLatency": [
+          20.799021,
+          27.092329
+        ],
+        "batchAdmission": [
+          28.014298
+        ],
+        "admissionToClaimQueueWait": [
+          14.057558,
+          12.100221
+        ],
+        "completionFromBatchStart": [
+          128.466184
+        ]
+      },
+      "elapsedMs": 250.242985
+    },
+    {
+      "concurrency": 4,
+      "warmupWaves": 1,
+      "measuredWaves": 1,
+      "requests": 4,
+      "admissionLatencyMs": {
+        "count": 4,
+        "minMs": 27.554285,
+        "p50Ms": 32.939112,
+        "p95Ms": 44.324606,
+        "p99Ms": 44.324606,
+        "maxMs": 44.324606,
+        "meanMs": 36.029705750000005
+      },
+      "batchAdmissionMs": {
+        "count": 1,
+        "minMs": 45.76644,
+        "p50Ms": 45.76644,
+        "p95Ms": 45.76644,
+        "p99Ms": 45.76644,
+        "maxMs": 45.76644,
+        "meanMs": 45.76644
+      },
+      "admissionToClaimQueueWaitMs": {
+        "count": 4,
+        "minMs": 23.705438,
+        "p50Ms": 24.068443,
+        "p95Ms": 24.469789,
+        "p99Ms": 24.469789,
+        "maxMs": 24.469789,
+        "meanMs": 24.116674749999998
+      },
+      "completionFromBatchStartMs": {
+        "count": 1,
+        "minMs": 236.209379,
+        "p50Ms": 236.209379,
+        "p95Ms": 236.209379,
+        "p99Ms": 236.209379,
+        "maxMs": 236.209379,
+        "meanMs": 236.209379
+      },
+      "gatewayProcessCpu": {
+        "userMs": 104.939,
+        "systemMs": 1.632,
+        "percentOfOneCore": 22.05231876259167
+      },
+      "gatewayProcessEventLoopDelayMs": {
+        "p95": 1.874943,
+        "p99": 2.373631,
+        "max": 2.670591
+      },
+      "gatewayProcessMaxRssMiB": 126.90625,
+      "gatewaySyncPhaseTimingsMs": {
+        "sqliteReadSyncMs": {
+          "count": 96,
+          "minMs": 0.01742,
+          "p50Ms": 0.070659,
+          "p95Ms": 0.398136,
+          "p99Ms": 0.445804,
+          "maxMs": 0.445804,
+          "meanMs": 0.09911127083333333
+        },
+        "writerCommandAck.runtime.run.claimMs": {
+          "count": 14,
+          "minMs": 15.063987,
+          "p50Ms": 23.267503,
+          "p95Ms": 25.868178,
+          "p99Ms": 25.868178,
+          "maxMs": 25.868178,
+          "meanMs": 22.555543071428566
+        },
+        "writerCommandAck.runtime.admission.admitMs": {
+          "count": 8,
+          "minMs": 16.599958,
+          "p50Ms": 25.145777,
+          "p95Ms": 39.864572,
+          "p99Ms": 39.864572,
+          "maxMs": 39.864572,
+          "meanMs": 27.380673875000003
+        },
+        "writerCommandAck.runtime.run.reserve_storageMs": {
+          "count": 8,
+          "minMs": 18.749105,
+          "p50Ms": 21.448354,
+          "p95Ms": 23.491558,
+          "p99Ms": 23.491558,
+          "maxMs": 23.491558,
+          "meanMs": 21.789162874999995
+        },
+        "modelInvokeSyncMs": {
+          "count": 8,
+          "minMs": 0.108499,
+          "p50Ms": 0.121888,
+          "p95Ms": 0.179908,
+          "p99Ms": 0.179908,
+          "maxMs": 0.179908,
+          "meanMs": 0.12897237500000003
+        },
+        "writerCommandAck.model.channel_health.expire_rate_limitsMs": {
+          "count": 8,
+          "minMs": 17.170355,
+          "p50Ms": 21.481854,
+          "p95Ms": 23.770847,
+          "p99Ms": 23.770847,
+          "maxMs": 23.770847,
+          "meanMs": 21.070082875
+        },
+        "writerCommandAck.model.invocation.prepareMs": {
+          "count": 8,
+          "minMs": 23.368262,
+          "p50Ms": 24.012325,
+          "p95Ms": 25.675533,
+          "p99Ms": 25.675533,
+          "maxMs": 25.675533,
+          "meanMs": 24.531881000000002
+        },
+        "writerCommandAck.model.invocation.dispatchMs": {
+          "count": 8,
+          "minMs": 23.667729,
+          "p50Ms": 23.806446,
+          "p95Ms": 30.04429,
+          "p99Ms": 30.04429,
+          "maxMs": 30.04429,
+          "meanMs": 25.1578805
+        },
+        "writerCommandAck.model.invocation.stage_response_chunkMs": {
+          "count": 8,
+          "minMs": 21.473852,
+          "p50Ms": 23.428132,
+          "p95Ms": 33.717234,
+          "p99Ms": 33.717234,
+          "maxMs": 33.717234,
+          "meanMs": 27.007182749999995
+        },
+        "writerCommandAck.model.invocation.commit_responseMs": {
+          "count": 8,
+          "minMs": 22.248435,
+          "p50Ms": 25.422742,
+          "p95Ms": 26.101694,
+          "p99Ms": 26.101694,
+          "maxMs": 26.101694,
+          "meanMs": 24.898300000000003
+        },
+        "modelInvokeTotalMs": {
+          "count": 8,
+          "minMs": 115.688954,
+          "p50Ms": 121.636688,
+          "p95Ms": 131.621662,
+          "p99Ms": 131.621662,
+          "maxMs": 131.621662,
+          "meanMs": 124.21051762500001
+        },
+        "writerCommandAck.runtime.run.settleMs": {
+          "count": 8,
+          "minMs": 23.864728,
+          "p50Ms": 25.554801,
+          "p95Ms": 26.207604,
+          "p99Ms": 26.207604,
+          "maxMs": 26.207604,
+          "meanMs": 25.38371
+        }
+      },
+      "gatewaySyncPhaseSamplesMs": {
+        "sqliteReadSyncMs": [
+          0.164078,
+          0.115799,
+          0.101108,
+          0.118038,
+          0.104419,
+          0.100149,
+          0.081689,
+          0.094569,
+          0.106439,
+          0.072089,
+          0.073889,
+          0.119189,
+          0.062429,
+          0.018459,
+          0.0695,
+          0.117198,
+          0.04483,
+          0.07045,
+          0.01742,
+          0.040499,
+          0.125459,
+          0.037789,
+          0.062519,
+          0.02908,
+          0.040599,
+          0.104369,
+          0.040849,
+          0.049489,
+          0.02088,
+          0.0424,
+          0.092299,
+          0.04481,
+          0.440815,
+          0.068409,
+          0.411825,
+          0.05561,
+          0.398136,
+          0.063699,
+          0.380195,
+          0.05171,
+          0.075849,
+          0.114788,
+          0.112898,
+          0.074259,
+          0.075209,
+          0.065699,
+          0.05855,
+          0.110319,
+          0.132288,
+          0.093189,
+          0.091539,
+          0.082979,
+          0.05149,
+          0.07248,
+          0.05779,
+          0.057579,
+          0.079179,
+          0.092739,
+          0.073269,
+          0.104489,
+          0.086169,
+          0.03061,
+          0.07018,
+          0.117928,
+          0.058169,
+          0.059979,
+          0.021879,
+          0.04093,
+          0.095839,
+          0.04168,
+          0.056539,
+          0.0247,
+          0.04131,
+          0.099149,
+          0.04367,
+          0.055229,
+          0.03044,
+          0.041729,
+          0.095959,
+          0.04336,
+          0.445804,
+          0.10639,
+          0.423945,
+          0.05056,
+          0.323136,
+          0.05554,
+          0.325166,
+          0.049879,
+          0.152209,
+          0.070149,
+          0.070659,
+          0.075109,
+          0.066589,
+          0.089119,
+          0.065409,
+          0.059809
+        ],
+        "writerCommandAck.runtime.run.claimMs": [
+          15.063987,
+          16.21384,
+          25.157173,
+          24.508599,
+          25.233455,
+          24.590996,
+          25.868178,
+          21.565492,
+          21.825029,
+          22.083871,
+          23.267503,
+          23.848926,
+          22.915397,
+          23.635157
+        ],
+        "writerCommandAck.runtime.admission.admitMs": [
+          16.599958,
+          20.311229,
+          25.145777,
+          30.611469,
+          23.208584,
+          28.67607,
+          34.627732,
+          39.864572
+        ],
+        "writerCommandAck.runtime.run.reserve_storageMs": [
+          22.516131,
+          23.298553,
+          21.448354,
+          20.543977,
+          23.491558,
+          22.896962,
+          21.368663,
+          18.749105
+        ],
+        "modelInvokeSyncMs": [
+          0.144039,
+          0.108499,
+          0.111829,
+          0.121888,
+          0.179908,
+          0.122379,
+          0.127998,
+          0.115239
+        ],
+        "writerCommandAck.model.channel_health.expire_rate_limitsMs": [
+          19.346397,
+          19.566514,
+          21.481854,
+          21.859137,
+          17.170355,
+          21.764785,
+          23.600774,
+          23.770847
+        ],
+        "writerCommandAck.model.invocation.prepareMs": [
+          23.469586,
+          24.012325,
+          25.368839,
+          25.157022,
+          25.675533,
+          23.368262,
+          23.709193,
+          25.494288
+        ],
+        "writerCommandAck.model.invocation.dispatchMs": [
+          25.576861,
+          25.227111,
+          23.732257,
+          30.04429,
+          25.461498,
+          23.667729,
+          23.746852,
+          23.806446
+        ],
+        "writerCommandAck.model.invocation.stage_response_chunkMs": [
+          33.717234,
+          33.475335,
+          33.14554,
+          27.542168,
+          23.428132,
+          21.473852,
+          21.587742,
+          21.687459
+        ],
+        "writerCommandAck.model.invocation.commit_responseMs": [
+          23.716528,
+          25.914022,
+          25.920162,
+          25.422742,
+          22.248435,
+          24.100828,
+          26.101694,
+          25.761989
+        ],
+        "modelInvokeTotalMs": [
+          127.578636,
+          129.811009,
+          131.460311,
+          131.621662,
+          115.688954,
+          115.909169,
+          119.977712,
+          121.636688
+        ],
+        "writerCommandAck.runtime.run.settleMs": [
+          25.753999,
+          26.13345,
+          26.207604,
+          25.947592,
+          25.490817,
+          25.554801,
+          23.864728,
+          24.116689
+        ]
+      },
+      "rawSamplesMs": {
+        "admissionLatency": [
+          27.554285,
+          32.939112,
+          39.30082,
+          44.324606
+        ],
+        "batchAdmission": [
+          45.76644
+        ],
+        "admissionToClaimQueueWait": [
+          24.068443,
+          24.469789,
+          23.705438,
+          24.223029
+        ],
+        "completionFromBatchStart": [
+          236.209379
+        ]
+      },
+      "elapsedMs": 483.264373
+    }
+  ],
+  "notMeasured": [
+    "Provider network/model latency",
+    "Native Worker/Supervisor/Engine tool path",
+    "multiple concurrent Requests to one Bot (same-History revision intentionally races)",
+    "reference 4-core/8-GiB host",
+    "72-hour soak"
+  ]
+}

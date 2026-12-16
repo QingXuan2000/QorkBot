@@ -1,0 +1,77 @@
+{
+  "source": "Interrupted S7 WSL run, read-only SQLite replay, single lane, sequence cutoffs",
+  "plan": [
+    "CO-ROUTINE budgeted_runs",
+    "CO-ROUTINE (subquery-7)",
+    "CO-ROUTINE run_sizes",
+    "CO-ROUTINE recent_runs",
+    "SEARCH runs USING INDEX ix_runs_bot_context_sequence (bot_id=? AND context_version=? AND admission_sequence<?)",
+    "SCAN rr",
+    "SEARCH m USING INDEX ix_messages_bot_logical_order (bot_id=? AND run_id=?)",
+    "CORRELATED SCALAR SUBQUERY 2",
+    "SEARCH prior_tool_call USING COVERING INDEX sqlite_autoindex_tool_calls_4 (invocation_id=?)",
+    "USE TEMP B-TREE FOR GROUP BY",
+    "SCAN run_sizes",
+    "USE TEMP B-TREE FOR ORDER BY",
+    "SCAN (subquery-7)",
+    "SCAN b",
+    "SEARCH m USING INDEX sqlite_autoindex_messages_2 (run_id=?)",
+    "CORRELATED SCALAR SUBQUERY 5",
+    "SEARCH prior_tool_call USING COVERING INDEX sqlite_autoindex_tool_calls_4 (invocation_id=?)",
+    "USE TEMP B-TREE FOR ORDER BY"
+  ],
+  "results": {
+    "50": {
+      "rows": 100,
+      "sqlMs": [
+        2.224,
+        0.498,
+        0.383,
+        0.408,
+        0.42,
+        0.403,
+        0.388
+      ],
+      "medianMs": 0.408
+    },
+    "250": {
+      "rows": 500,
+      "sqlMs": [
+        5.491,
+        4.075,
+        4.681,
+        4.144,
+        3.621,
+        3.269,
+        2.923
+      ],
+      "medianMs": 4.075
+    },
+    "512": {
+      "rows": 1024,
+      "sqlMs": [
+        7.459,
+        7.033,
+        6.363,
+        6.577,
+        6.895,
+        8.6,
+        9.31
+      ],
+      "medianMs": 7.033
+    },
+    "736": {
+      "rows": 1023,
+      "sqlMs": [
+        6.604,
+        6.506,
+        6.356,
+        6.222,
+        6.072,
+        6.713,
+        6.908
+      ],
+      "medianMs": 6.506
+    }
+  }
+}

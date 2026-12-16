@@ -1,0 +1,6 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+  - "apps/gateway/native/bindings/node"
+allowBuilds:
+  esbuild: true

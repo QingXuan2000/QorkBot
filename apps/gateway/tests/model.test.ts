@@ -17,7 +17,8 @@ import { RecoveryGate } from '../src/modules/recovery/recovery-gate.js';
 import { BudgetReconciliationService } from '../src/modules/ops/budget-reconciliation.js';
 import { StorageWriteCommandProcessor } from '../src/modules/store/storage-write-processor.js';
 import { StorageWriteCommandQueue } from '../src/modules/store/storage-write-command-queue.js';
-import { parseModelInvocationSnapshot, parseRunInputSnapshot, registerModelInvocationStorageCommands, serializeModelInvocationSnapshot, serializeRunInputSnapshot } from '../src/modules/model/model-invocation-storage.js';
+import { historyMessageDigest, parseModelInvocationSnapshot, parseRunInputSnapshot, parseRunTaintSources, registerModelInvocationStorageCommands,
+  serializeModelInvocationSnapshot, serializeRunInputSnapshot, serializeRunTaintSources } from '../src/modules/model/model-invocation-storage.js';
 
 let dataDir: string;
 let store: GatewayStore;
@@ -86,6 +87,21 @@ describe('A4 model invocation persistence', () => {
     damaged.sha256 = '0'.repeat(64);
     expect(() => parseModelInvocationSnapshot(JSON.stringify(damaged))).toThrow(/digest does not match/i);
   });
+  it('compresses accumulated Run taint sources while keeping the JSON array shape and reading legacy JSON', () => {
+    const sources = Array.from({ length: 300 }, (_, index) => `message:${String(index).padStart(6, '0')}:${'source-label-'.repeat(4)}`);
+    const serialized = serializeRunTaintSources(sources);
+    const stored = JSON.parse(serialized) as unknown[];
+    expect(Array.isArray(stored)).toBe(true);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({ kind: 'compressed_run_taint_sources', version: 1, encoding: 'deflate-base64' });
+    expect(Buffer.byteLength(serialized)).toBeLessThan(Buffer.byteLength(JSON.stringify(sources)) / 2);
+    expect(parseRunTaintSources(serialized)).toEqual(sources);
+    expect(parseRunTaintSources(JSON.stringify(sources))).toEqual(sources);
+    expect(store.read((db) => db.prepare('SELECT json_type(?) AS type').get(serialized))).toEqual({ type: 'array' });
+    const damaged = structuredClone(stored) as Array<Record<string, unknown>>;
+    damaged[0]!.sha256 = '0'.repeat(64);
+    expect(() => parseRunTaintSources(JSON.stringify(damaged))).toThrow(/digest does not match/i);
+  });
   it('settles a final response in the response transaction when a settler is available', async () => {
     settleCompletedRun = (database, input, now) => runtime.settleRunInTransaction(database, input, now);
     const adapter = scriptedAdapter('final-settlement', async function* () {
@@ -149,11 +165,18 @@ describe('A4 model invocation persistence', () => {
     const historyContent = 'history-reference-fixture-'.repeat(800);
     store.transaction((db) => {
       const run = db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId) as { input_snapshot: string };
-      const snapshot = parseRunInputSnapshot(run.input_snapshot) as { messages: Array<Record<string, unknown>> };
-      const message = snapshot.messages[0]!;
-      const messageId = String(message.id);
+      const snapshot = parseRunInputSnapshot(run.input_snapshot) as {
+        historyMessageRefs: Array<{ kind: string; id: string; digest: string; admissionSequence?: number }>;
+      };
+      const ref = snapshot.historyMessageRefs[0]!;
+      const messageId = ref.id;
+      const message = db.prepare(`SELECT m.id,m.run_id AS runId,r.admission_sequence AS admissionSequence,
+        m.message_ordinal AS messageOrdinal,m.role,m.source,m.content,m.content_trust AS contentTrust,
+        m.instruction_authority AS instructionAuthority,m.provenance
+        FROM messages m JOIN runs r ON r.id=m.run_id WHERE m.id=?`).get(messageId) as Record<string, unknown>;
       message.content = historyContent;
       db.prepare('UPDATE messages SET content=? WHERE id=?').run(historyContent, messageId);
+      ref.digest = historyMessageDigest(message);
       db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
     });
 

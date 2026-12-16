@@ -1,0 +1,728 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-13T03:42:32.048Z",
+  "host": {
+    "release": "6.18.58.1-microsoft-standard-WSL2",
+    "node": "v26.13.0",
+    "cpuCount": 12,
+    "memoryGiB": 7.7194976806640625,
+    "filesystem": "ext4"
+  },
+  "method": {
+    "path": "Gateway HTTP -> Admission -> AgentLoop -> NativeReadExecutor -> Worker/Supervisor/Engine -> Receipt -> Settlement",
+    "concurrency": 4,
+    "warmupWaves": 5,
+    "measuredWaves": 100,
+    "workerPoolSize": 4,
+    "mockedProvider": true,
+    "phaseDiagnostics": true,
+    "completionObserver": "in-process AgentLoop Promise; direct Store state assertion",
+    "engineBinaryFilesystem": "ext4"
+  },
+  "metrics": {
+    "byTool": {
+      "read": {
+        "admissionLatencyMs": {
+          "count": 400,
+          "p50Ms": 19.944962,
+          "p95Ms": 35.694,
+          "p99Ms": 43.021351,
+          "maxMs": 44.449474,
+          "meanMs": 20.036305004999996
+        },
+        "nativeExecutorMs": {
+          "count": 400,
+          "p50Ms": 286.884194,
+          "p95Ms": 326.610407,
+          "p99Ms": 368.45223,
+          "maxMs": 431.234411,
+          "meanMs": 271.70854562000017
+        },
+        "nativeLifecycleMs": {
+          "count": 400,
+          "p50Ms": 131,
+          "p95Ms": 182,
+          "p99Ms": 200,
+          "maxMs": 254,
+          "meanMs": 129.54
+        },
+        "httpEndToEndLatencyMs": {
+          "count": 400,
+          "p50Ms": 613.748339,
+          "p95Ms": 679.021866,
+          "p99Ms": 720.175469,
+          "maxMs": 760.418168,
+          "meanMs": 605.7666308850002
+        }
+      },
+      "glob": {
+        "admissionLatencyMs": {
+          "count": 400,
+          "p50Ms": 19.773739,
+          "p95Ms": 34.074616,
+          "p99Ms": 41.957903,
+          "maxMs": 46.147305,
+          "meanMs": 19.23648201250002
+        },
+        "nativeExecutorMs": {
+          "count": 400,
+          "p50Ms": 280.595465,
+          "p95Ms": 322.36499,
+          "p99Ms": 346.861546,
+          "maxMs": 381.668068,
+          "meanMs": 260.0649243500002
+        },
+        "nativeLifecycleMs": {
+          "count": 400,
+          "p50Ms": 134,
+          "p95Ms": 177,
+          "p99Ms": 200,
+          "maxMs": 248,
+          "meanMs": 128.72
+        },
+        "httpEndToEndLatencyMs": {
+          "count": 400,
+          "p50Ms": 701.755144,
+          "p95Ms": 813.619659,
+          "p99Ms": 861.319775,
+          "maxMs": 873.043272,
+          "meanMs": 697.8585743475004
+        }
+      },
+      "grep": {
+        "admissionLatencyMs": {
+          "count": 400,
+          "p50Ms": 19.717377,
+          "p95Ms": 32.10875,
+          "p99Ms": 41.967185,
+          "maxMs": 45.596575,
+          "meanMs": 19.131064552499986
+        },
+        "nativeExecutorMs": {
+          "count": 400,
+          "p50Ms": 285.4192,
+          "p95Ms": 338.506804,
+          "p99Ms": 373.703423,
+          "maxMs": 560.360321,
+          "meanMs": 274.75321616749994
+        },
+        "nativeLifecycleMs": {
+          "count": 400,
+          "p50Ms": 134,
+          "p95Ms": 187,
+          "p99Ms": 219,
+          "maxMs": 398,
+          "meanMs": 133.595
+        },
+        "httpEndToEndLatencyMs": {
+          "count": 400,
+          "p50Ms": 884.092837,
+          "p95Ms": 999.236406,
+          "p99Ms": 1135.357516,
+          "maxMs": 1240.868806,
+          "meanMs": 881.0095530249996
+        }
+      }
+    },
+    "writerCommandMs": {
+      "read:runtime.admission.admit": {
+        "count": 400,
+        "p50Ms": 16.821323,
+        "p95Ms": 30.899316,
+        "p99Ms": 37.97528,
+        "maxMs": 40.643217,
+        "meanMs": 16.305788762499986
+      },
+      "read:runtime.run.claim": {
+        "count": 800,
+        "p50Ms": 25.323233,
+        "p95Ms": 44.128029,
+        "p99Ms": 51.871545,
+        "maxMs": 67.831791,
+        "meanMs": 25.00409187374999
+      },
+      "read:model.invocation.prepare": {
+        "count": 800,
+        "p50Ms": 26.804521,
+        "p95Ms": 48.801188,
+        "p99Ms": 56.315557,
+        "maxMs": 68.646053,
+        "meanMs": 27.86185127625004
+      },
+      "read:model.invocation.dispatch": {
+        "count": 800,
+        "p50Ms": 25.126332,
+        "p95Ms": 45.443287,
+        "p99Ms": 52.180004,
+        "maxMs": 57.65849,
+        "meanMs": 26.768663634999967
+      },
+      "read:model.invocation.commit_response": {
+        "count": 800,
+        "p50Ms": 23.643304,
+        "p95Ms": 44.900995,
+        "p99Ms": 51.723751,
+        "maxMs": 60.898718,
+        "meanMs": 26.36353856375001
+      },
+      "read:runtime.tool.evaluate": {
+        "count": 400,
+        "p50Ms": 23.335603,
+        "p95Ms": 43.182707,
+        "p99Ms": 47.346084,
+        "maxMs": 61.319765,
+        "meanMs": 26.639077890000035
+      },
+      "read:runtime.tool.authorize": {
+        "count": 400,
+        "p50Ms": 21.9657,
+        "p95Ms": 38.142638,
+        "p99Ms": 42.3875,
+        "maxMs": 57.905978,
+        "meanMs": 23.16222300000001
+      },
+      "read:runtime.tool.transition": {
+        "count": 400,
+        "p50Ms": 23.786475,
+        "p95Ms": 34.008235,
+        "p99Ms": 45.764511,
+        "maxMs": 48.339735,
+        "meanMs": 23.935472412499998
+      },
+      "read:execution.prepare.register": {
+        "count": 400,
+        "p50Ms": 7.502868,
+        "p95Ms": 17.565979,
+        "p99Ms": 31.770661,
+        "maxMs": 34.06172,
+        "meanMs": 9.257973
+      },
+      "read:execution.prepare.authorize": {
+        "count": 400,
+        "p50Ms": 12.696098,
+        "p95Ms": 30.380912,
+        "p99Ms": 40.627054,
+        "maxMs": 48.49608,
+        "meanMs": 14.71915303999999
+      },
+      "read:execution.start.commit": {
+        "count": 400,
+        "p50Ms": 19.75427,
+        "p95Ms": 32.810672,
+        "p99Ms": 40.712392,
+        "maxMs": 48.819372,
+        "meanMs": 18.566085647500003
+      },
+      "read:execution.close.with_evidence": {
+        "count": 400,
+        "p50Ms": 22.054916,
+        "p95Ms": 39.009666,
+        "p99Ms": 47.929376,
+        "maxMs": 52.05273,
+        "meanMs": 21.842959885000006
+      },
+      "read:execution.receipt.import_and_adopt": {
+        "count": 400,
+        "p50Ms": 27.113966,
+        "p95Ms": 49.383629,
+        "p99Ms": 55.534838,
+        "maxMs": 89.654151,
+        "meanMs": 28.760808852499977
+      },
+      "read:execution.receipt.spool_deleted": {
+        "count": 400,
+        "p50Ms": 18.041673,
+        "p95Ms": 46.375849,
+        "p99Ms": 53.762654,
+        "maxMs": 84.137906,
+        "meanMs": 19.919769259999995
+      },
+      "read:runtime.run.settle": {
+        "count": 400,
+        "p50Ms": 19.934127,
+        "p95Ms": 39.946604,
+        "p99Ms": 46.523311,
+        "maxMs": 67.695802,
+        "meanMs": 22.66923199750001
+      },
+      "read:ops.alert.reconcile": {
+        "count": 2,
+        "p50Ms": 33.726357,
+        "p95Ms": 53.65091,
+        "p99Ms": 53.65091,
+        "maxMs": 53.65091,
+        "meanMs": 43.6886335
+      },
+      "read:ops.event_retention.reconcile": {
+        "count": 1,
+        "p50Ms": 57.9961,
+        "p95Ms": 57.9961,
+        "p99Ms": 57.9961,
+        "maxMs": 57.9961,
+        "meanMs": 57.9961
+      },
+      "read:ops.workspace_usage.upsert_batch": {
+        "count": 1,
+        "p50Ms": 38.140973,
+        "p95Ms": 38.140973,
+        "p99Ms": 38.140973,
+        "maxMs": 38.140973,
+        "meanMs": 38.140973
+      },
+      "glob:runtime.admission.admit": {
+        "count": 400,
+        "p50Ms": 16.659061,
+        "p95Ms": 31.138452,
+        "p99Ms": 38.992864,
+        "maxMs": 42.554845,
+        "meanMs": 15.976580410000038
+      },
+      "glob:runtime.run.claim": {
+        "count": 800,
+        "p50Ms": 35.577034,
+        "p95Ms": 105.691389,
+        "p99Ms": 130.40442,
+        "maxMs": 151.812835,
+        "meanMs": 42.51926054375004
+      },
+      "glob:model.invocation.prepare": {
+        "count": 800,
+        "p50Ms": 40.813629,
+        "p95Ms": 93.95378,
+        "p99Ms": 113.412261,
+        "maxMs": 125.767045,
+        "meanMs": 44.92118028625003
+      },
+      "glob:model.invocation.dispatch": {
+        "count": 800,
+        "p50Ms": 30.957413,
+        "p95Ms": 52.880329,
+        "p99Ms": 58.869256,
+        "maxMs": 88.910158,
+        "meanMs": 32.66956329500003
+      },
+      "glob:model.invocation.commit_response": {
+        "count": 800,
+        "p50Ms": 27.110908,
+        "p95Ms": 49.110936,
+        "p99Ms": 53.202238,
+        "maxMs": 83.457786,
+        "meanMs": 28.97626425874998
+      },
+      "glob:runtime.tool.evaluate": {
+        "count": 400,
+        "p50Ms": 28.566009,
+        "p95Ms": 46.587498,
+        "p99Ms": 50.916982,
+        "maxMs": 57.841926,
+        "meanMs": 31.743331397499983
+      },
+      "glob:runtime.tool.authorize": {
+        "count": 400,
+        "p50Ms": 24.053769,
+        "p95Ms": 40.014416,
+        "p99Ms": 42.123837,
+        "maxMs": 50.143154,
+        "meanMs": 28.116803122500038
+      },
+      "glob:runtime.tool.transition": {
+        "count": 400,
+        "p50Ms": 25.838684,
+        "p95Ms": 40.016481,
+        "p99Ms": 46.128707,
+        "maxMs": 46.292497,
+        "meanMs": 26.984223280000005
+      },
+      "glob:execution.prepare.register": {
+        "count": 400,
+        "p50Ms": 7.382278,
+        "p95Ms": 21.409537,
+        "p99Ms": 33.73653,
+        "maxMs": 63.909732,
+        "meanMs": 9.650848722500003
+      },
+      "glob:execution.prepare.authorize": {
+        "count": 400,
+        "p50Ms": 12.484877,
+        "p95Ms": 28.682445,
+        "p99Ms": 38.844299,
+        "maxMs": 61.4097,
+        "meanMs": 14.605685892500016
+      },
+      "glob:execution.start.commit": {
+        "count": 400,
+        "p50Ms": 19.718239,
+        "p95Ms": 34.365888,
+        "p99Ms": 41.958544,
+        "maxMs": 44.37069,
+        "meanMs": 18.356053752500006
+      },
+      "glob:execution.close.with_evidence": {
+        "count": 400,
+        "p50Ms": 23.145449,
+        "p95Ms": 42.33693,
+        "p99Ms": 50.864071,
+        "maxMs": 53.346548,
+        "meanMs": 22.82701389250001
+      },
+      "glob:execution.receipt.import_and_adopt": {
+        "count": 400,
+        "p50Ms": 23.709505,
+        "p95Ms": 44.982838,
+        "p99Ms": 49.288103,
+        "maxMs": 55.169618,
+        "meanMs": 25.020137075000015
+      },
+      "glob:execution.receipt.spool_deleted": {
+        "count": 400,
+        "p50Ms": 17.728227,
+        "p95Ms": 40.089749,
+        "p99Ms": 47.555762,
+        "maxMs": 54.126885,
+        "meanMs": 18.074659202499994
+      },
+      "glob:runtime.run.settle": {
+        "count": 400,
+        "p50Ms": 21.576662,
+        "p95Ms": 42.109238,
+        "p99Ms": 47.899009,
+        "maxMs": 50.24513,
+        "meanMs": 23.842574605000003
+      },
+      "glob:ops.alert.reconcile": {
+        "count": 3,
+        "p50Ms": 66.174633,
+        "p95Ms": 73.393864,
+        "p99Ms": 73.393864,
+        "maxMs": 73.393864,
+        "meanMs": 63.320318333333326
+      },
+      "glob:ops.event_retention.reconcile": {
+        "count": 1,
+        "p50Ms": 94.41008,
+        "p95Ms": 94.41008,
+        "p99Ms": 94.41008,
+        "maxMs": 94.41008,
+        "meanMs": 94.41008
+      },
+      "glob:ops.workspace_usage.upsert_batch": {
+        "count": 1,
+        "p50Ms": 6.262353,
+        "p95Ms": 6.262353,
+        "p99Ms": 6.262353,
+        "maxMs": 6.262353,
+        "meanMs": 6.262353
+      },
+      "grep:runtime.admission.admit": {
+        "count": 400,
+        "p50Ms": 16.72401,
+        "p95Ms": 27.631484,
+        "p99Ms": 39.154214,
+        "maxMs": 42.464978,
+        "meanMs": 15.907475717499995
+      },
+      "grep:runtime.run.claim": {
+        "count": 801,
+        "p50Ms": 55.624826,
+        "p95Ms": 220.001633,
+        "p99Ms": 259.968443,
+        "maxMs": 293.828676,
+        "meanMs": 79.41648239200997
+      },
+      "grep:model.invocation.prepare": {
+        "count": 800,
+        "p50Ms": 53.695368,
+        "p95Ms": 178.692714,
+        "p99Ms": 213.418394,
+        "maxMs": 251.547665,
+        "meanMs": 74.23812773750004
+      },
+      "grep:model.invocation.dispatch": {
+        "count": 800,
+        "p50Ms": 36.209072,
+        "p95Ms": 66.769752,
+        "p99Ms": 81.845871,
+        "maxMs": 166.159648,
+        "meanMs": 38.97654291375001
+      },
+      "grep:model.invocation.commit_response": {
+        "count": 800,
+        "p50Ms": 32.147969,
+        "p95Ms": 52.470736,
+        "p99Ms": 60.753755,
+        "maxMs": 153.649534,
+        "meanMs": 34.07856609000003
+      },
+      "grep:runtime.tool.evaluate": {
+        "count": 400,
+        "p50Ms": 38.387259,
+        "p95Ms": 48.447081,
+        "p99Ms": 52.366206,
+        "maxMs": 150.039809,
+        "meanMs": 36.71844381000001
+      },
+      "grep:runtime.tool.authorize": {
+        "count": 400,
+        "p50Ms": 25.842312,
+        "p95Ms": 40.144058,
+        "p99Ms": 44.190005,
+        "maxMs": 48.19374,
+        "meanMs": 28.78628217750003
+      },
+      "grep:runtime.tool.transition": {
+        "count": 400,
+        "p50Ms": 26.093114,
+        "p95Ms": 38.13941,
+        "p99Ms": 41.96726,
+        "maxMs": 45.955165,
+        "meanMs": 27.87488203
+      },
+      "grep:execution.prepare.register": {
+        "count": 400,
+        "p50Ms": 7.600892,
+        "p95Ms": 19.245364,
+        "p99Ms": 29.445937,
+        "maxMs": 75.905252,
+        "meanMs": 9.812988794999999
+      },
+      "grep:execution.prepare.authorize": {
+        "count": 400,
+        "p50Ms": 13.447866,
+        "p95Ms": 33.859738,
+        "p99Ms": 52.175867,
+        "maxMs": 303.073126,
+        "meanMs": 18.114077082499993
+      },
+      "grep:execution.start.commit": {
+        "count": 400,
+        "p50Ms": 17.048496,
+        "p95Ms": 34.179559,
+        "p99Ms": 44.177795,
+        "maxMs": 50.401084,
+        "meanMs": 16.958502064999983
+      },
+      "grep:execution.close.with_evidence": {
+        "count": 400,
+        "p50Ms": 19.272925,
+        "p95Ms": 37.277332,
+        "p99Ms": 46.352862,
+        "maxMs": 53.01497,
+        "meanMs": 20.30532770749999
+      },
+      "grep:execution.receipt.import_and_adopt": {
+        "count": 400,
+        "p50Ms": 26.627465,
+        "p95Ms": 51.384772,
+        "p99Ms": 59.971817,
+        "maxMs": 66.640362,
+        "meanMs": 28.905157044999996
+      },
+      "grep:execution.receipt.spool_deleted": {
+        "count": 400,
+        "p50Ms": 20.168498,
+        "p95Ms": 43.106066,
+        "p99Ms": 52.036693,
+        "maxMs": 83.966888,
+        "meanMs": 20.731762335000013
+      },
+      "grep:runtime.run.settle": {
+        "count": 400,
+        "p50Ms": 24.252106,
+        "p95Ms": 45.583874,
+        "p99Ms": 53.920978,
+        "maxMs": 90.573086,
+        "meanMs": 26.816543984999985
+      },
+      "grep:ops.alert.reconcile": {
+        "count": 3,
+        "p50Ms": 78.880416,
+        "p95Ms": 220.452352,
+        "p99Ms": 220.452352,
+        "maxMs": 220.452352,
+        "meanMs": 124.54422733333332
+      },
+      "grep:ops.event_retention.reconcile": {
+        "count": 2,
+        "p50Ms": 104.509378,
+        "p95Ms": 222.889679,
+        "p99Ms": 222.889679,
+        "maxMs": 222.889679,
+        "meanMs": 163.69952849999999
+      },
+      "grep:ops.workspace_usage.upsert_batch": {
+        "count": 2,
+        "p50Ms": 12.511288,
+        "p95Ms": 53.969412,
+        "p99Ms": 53.969412,
+        "maxMs": 53.969412,
+        "meanMs": 33.24035
+      }
+    },
+    "workerAcquireWaitMs": {
+      "read": {
+        "count": 400,
+        "p50Ms": 0.06151,
+        "p95Ms": 0.107809,
+        "p99Ms": 0.159218,
+        "maxMs": 0.221477,
+        "meanMs": 0.06913386250000002
+      },
+      "glob": {
+        "count": 400,
+        "p50Ms": 0.04939,
+        "p95Ms": 0.085769,
+        "p99Ms": 0.106278,
+        "maxMs": 0.169798,
+        "meanMs": 0.05558124749999999
+      },
+      "grep": {
+        "count": 400,
+        "p50Ms": 0.053089,
+        "p95Ms": 0.086709,
+        "p99Ms": 0.106229,
+        "maxMs": 0.164597,
+        "meanMs": 0.05633086249999999
+      }
+    },
+    "workerRequestMs": {
+      "read:execution.prepare": {
+        "count": 400,
+        "p50Ms": 61.316979,
+        "p95Ms": 95.685434,
+        "p99Ms": 107.436967,
+        "maxMs": 130.99149,
+        "meanMs": 63.19314648750001
+      },
+      "read:execution.launch": {
+        "count": 400,
+        "p50Ms": 3.3746,
+        "p95Ms": 6.731415,
+        "p99Ms": 8.854759,
+        "maxMs": 13.361347,
+        "meanMs": 3.733600467500001
+      },
+      "read:execution.stop": {
+        "count": 400,
+        "p50Ms": 3.329266,
+        "p95Ms": 13.326178,
+        "p99Ms": 20.879062,
+        "maxMs": 38.296566,
+        "meanMs": 5.07785157
+      },
+      "read:execution.receipt_available": {
+        "count": 400,
+        "p50Ms": 18.92637,
+        "p95Ms": 25.887434,
+        "p99Ms": 31.810476,
+        "maxMs": 35.672795,
+        "meanMs": 19.14607634
+      },
+      "glob:execution.prepare": {
+        "count": 400,
+        "p50Ms": 60.739359,
+        "p95Ms": 92.832954,
+        "p99Ms": 101.529815,
+        "maxMs": 118.098179,
+        "meanMs": 60.70162915499999
+      },
+      "glob:execution.launch": {
+        "count": 400,
+        "p50Ms": 4.422278,
+        "p95Ms": 6.157532,
+        "p99Ms": 7.181781,
+        "maxMs": 9.433301,
+        "meanMs": 4.631706282499998
+      },
+      "glob:execution.stop": {
+        "count": 400,
+        "p50Ms": 2.948952,
+        "p95Ms": 12.007594,
+        "p99Ms": 21.412592,
+        "maxMs": 24.477162,
+        "meanMs": 4.7031972624999945
+      },
+      "glob:execution.receipt_available": {
+        "count": 400,
+        "p50Ms": 14.25505,
+        "p95Ms": 20.291202,
+        "p99Ms": 24.276927,
+        "maxMs": 26.158236,
+        "meanMs": 14.885469117499976
+      },
+      "grep:execution.prepare": {
+        "count": 400,
+        "p50Ms": 56.918105,
+        "p95Ms": 95.046339,
+        "p99Ms": 108.317805,
+        "maxMs": 132.555433,
+        "meanMs": 58.93550722000002
+      },
+      "grep:execution.launch": {
+        "count": 400,
+        "p50Ms": 10.455716,
+        "p95Ms": 13.001781,
+        "p99Ms": 14.901334,
+        "maxMs": 17.849943,
+        "meanMs": 10.632670179999998
+      },
+      "grep:execution.stop": {
+        "count": 400,
+        "p50Ms": 2.971289,
+        "p95Ms": 16.166527,
+        "p99Ms": 24.480792,
+        "maxMs": 40.127019,
+        "meanMs": 5.413602529999994
+      },
+      "grep:execution.receipt_available": {
+        "count": 400,
+        "p50Ms": 14.823877,
+        "p95Ms": 20.646071,
+        "p99Ms": 23.782737,
+        "maxMs": 24.722061,
+        "meanMs": 15.653987864999992
+      }
+    },
+    "waveLatencyMs": {
+      "count": 300,
+      "p50Ms": 723.900395,
+      "p95Ms": 982.047736,
+      "p99Ms": 1009.844036,
+      "maxMs": 1241.702695,
+      "meanMs": 760.5906547066667
+    },
+    "gatewayEventLoopDelayMs": {
+      "byTool": {
+        "read": {
+          "p95": 1.625087,
+          "p99": 2.504703,
+          "max": 21.643263
+        },
+        "glob": {
+          "p95": 1.728511,
+          "p99": 2.973695,
+          "max": 14.745599
+        },
+        "grep": {
+          "p95": 1.767423,
+          "p99": 3.348479,
+          "max": 49.872895
+        }
+      },
+      "p95": 1.767423,
+      "p99": 3.348479,
+      "max": 49.872895
+    }
+  },
+  "invariants": {
+    "expectedExecutions": 1260,
+    "actualExecutions": 1260,
+    "uniqueResourceGroups": 1260,
+    "closedSucceeded": 1260,
+    "adoptedAndCleaned": 1260
+  },
+  "targets": {
+    "allNativeExecutorP95Below300ms": false,
+    "everyExecutionClosedAndReceiptCleaned": true
+  },
+  "limitation": "WSL2 ext4 deterministic in-process Mock Provider; excludes upstream network and 4-core/8-GiB/local-SSD reference host; not release acceptance."
+}

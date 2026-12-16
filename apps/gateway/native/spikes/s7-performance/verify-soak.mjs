@@ -3,6 +3,10 @@ import { strict as assert } from 'node:assert';
 
 const tools = ['read', 'glob', 'grep'];
 const valid = n => Number.isFinite(n) && n >= 0;
+const MIN_DATABASE_GROWTH_OBSERVATION_MS = 600_000;
+const EXECUTOR_P95_LIMIT_MS = 350;
+const HTTP_P95_LIMIT_MS = 850;
+const EVENT_LOOP_P95_LIMIT_MS = 20;
 
 export function verifySoak(text) {
   const records = text.trim().split('\n').map(line => JSON.parse(line));
@@ -10,13 +14,29 @@ export function verifySoak(text) {
   const end = records.pop();
   assert(start?.type === 'start' && Number.isSafeInteger(start.seconds) && start.seconds > 0, 'Invalid start');
   assert([1, 2, 4].includes(start.concurrency) && start.mockProvider === true, 'Invalid workload');
+  const minimumAvailableBytes = start.minimumAvailableBytes;
+  if (minimumAvailableBytes !== undefined) {
+    assert(Number.isSafeInteger(minimumAvailableBytes) && minimumAvailableBytes > 0, 'Invalid minimum available disk reserve');
+  } else if (start.seconds >= 259200) {
+    assert(false, '72h Soak is missing its minimum available disk reserve');
+  }
+  const initialStorage = start.initialStorage;
+  if (initialStorage !== undefined) {
+    for (const key of ['databaseBytes', 'walBytes', 'availableBytes', 'freeInodes']) {
+      assert(Number.isSafeInteger(initialStorage[key]) && initialStorage[key] >= 0, 'Invalid initial storage metric: ' + key);
+    }
+  } else if (start.seconds >= 259200) {
+    assert(false, '72h Soak is missing its initial storage snapshot');
+  }
   const contextResetEvery = start.contextResetEvery ?? 0;
   assert(Number.isSafeInteger(contextResetEvery) && contextResetEvery >= 0, 'Invalid context reset interval');
   assert(end?.type === 'completed' && records.length, 'Missing successful completion or windows');
   let waves = 0, elapsed = start.elapsedMs, peakRss = 0;
   assert(Number.isSafeInteger(elapsed) && elapsed >= 0, 'Invalid start time');
-  const storage = { peakDatabaseBytes: 0, peakWalBytes: 0, minAvailableBytes: Infinity, minFreeInodes: Infinity };
-  const worstWindowP95Ms = { read: 0, glob: 0, grep: 0, eventLoop: 0 };
+  const storage = { peakDatabaseBytes: 0, peakWalBytes: 0, minAvailableBytes: Infinity, minFreeInodes: Infinity,
+    minimumAvailableBytes: minimumAvailableBytes ?? null };
+  const worstWindowP95Ms = { read: 0, glob: 0, grep: 0,
+    httpRead: 0, httpGlob: 0, httpGrep: 0, eventLoop: 0 };
   for (const w of records) {
     assert(w.type === 'window' && Number.isSafeInteger(w.elapsedMs) && w.elapsedMs > elapsed, 'Invalid window order');
     assert(w.elapsedMs - elapsed <= 240000, "Measurement gap exceeds one minute plus three Run deadlines");
@@ -39,6 +59,9 @@ export function verifySoak(text) {
     storage.peakWalBytes = Math.max(storage.peakWalBytes, disk.walBytes);
     storage.minAvailableBytes = Math.min(storage.minAvailableBytes, disk.availableBytes);
     storage.minFreeInodes = Math.min(storage.minFreeInodes, disk.freeInodes);
+    if (minimumAvailableBytes !== undefined && disk.availableBytes < minimumAvailableBytes) {
+      storage.diskReserveViolated = true;
+    }
     peakRss = Math.max(peakRss, w.rss);
     worstWindowP95Ms.eventLoop = Math.max(worstWindowP95Ms.eventLoop, w.eventLoopP95Ms);
     for (const tool of tools) {
@@ -50,6 +73,8 @@ export function verifySoak(text) {
           && valid(metric.meanMs) && metric.meanMs <= metric.maxMs, 'Invalid latency for ' + tool);
       }
       worstWindowP95Ms[tool] = Math.max(worstWindowP95Ms[tool], sample.executor.p95Ms);
+      const httpTool = `http${tool[0].toUpperCase()}${tool.slice(1)}`;
+      worstWindowP95Ms[httpTool] = Math.max(worstWindowP95Ms[httpTool], sample.http.p95Ms);
     }
     elapsed = w.elapsedMs;
     waves = w.waves;
@@ -65,9 +90,31 @@ export function verifySoak(text) {
     'Incomplete measurement interval');
   const duration72h = start.seconds >= 259200 && measuredMs >= 259200000;
   assert(end.duration72h === duration72h, 'Inconsistent duration claim');
+  if (initialStorage && measuredMs > 0) {
+    const databaseGrowthBytes = Math.max(0, storage.peakDatabaseBytes - initialStorage.databaseBytes);
+    storage.databaseStartBytes = initialStorage.databaseBytes;
+    storage.databaseGrowthObservationMs = measuredMs;
+    storage.databaseGrowthBytes = databaseGrowthBytes;
+    if (measuredMs >= MIN_DATABASE_GROWTH_OBSERVATION_MS) {
+      const databaseGrowthBytesPerHour = databaseGrowthBytes * 3_600_000 / measuredMs;
+      const projectedDatabaseGrowthBytes72h = databaseGrowthBytesPerHour * 72;
+      storage.databaseGrowthBytesPerHour = databaseGrowthBytesPerHour;
+      storage.projectedDatabaseBytes72h = initialStorage.databaseBytes + projectedDatabaseGrowthBytes72h;
+      storage.projectedAvailableBytes72h = initialStorage.availableBytes - projectedDatabaseGrowthBytes72h;
+      if (minimumAvailableBytes !== undefined
+        && storage.projectedAvailableBytes72h < minimumAvailableBytes) storage.projectedDiskReserveViolated = true;
+    } else {
+      storage.databaseGrowthBytesPerHour = null;
+      storage.projectedDatabaseBytes72h = null;
+    }
+  }
   const overLimit = Object.entries(worstWindowP95Ms)
-    .filter(([key,ms]) => ms >= (key === 'eventLoop' ? 20 : 350)).map(([key]) => key);
+    .filter(([key, ms]) => ms >= (key === 'eventLoop' ? EVENT_LOOP_P95_LIMIT_MS
+      : key.startsWith('http') ? HTTP_P95_LIMIT_MS : EXECUTOR_P95_LIMIT_MS))
+    .map(([key]) => key);
   if (!storage.minAvailableBytes) overLimit.push('diskExhausted');
+  if (storage.diskReserveViolated) overLimit.push('diskReserve');
+  if (storage.projectedDiskReserveViolated) overLimit.push('projectedDiskReserve');
   if (!storage.minFreeInodes) overLimit.push('inodesExhausted');
   return { windows: records.length, checked: end.checked, measuredMs, storage, peakRss,
     worstWindowP95Ms, overLimit, duration72h };

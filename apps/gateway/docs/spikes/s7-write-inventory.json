@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "generatedBy": "apps/gateway/scripts/check-storage-write-inventory.mjs",
+  "rule": "Track GatewayStore.transaction call counts by source file and owning family. Any net count change per file requires a deliberate baseline review.",
+  "migrationStatus": "legacy-main-thread-writes-pending",
+  "callSiteCount": 1,
+  "files": [
+    {
+      "file": "apps/gateway/src/modules/store/storage-write-processor.ts",
+      "family": "writer-core",
+      "count": 1,
+      "writerOwned": true
+    }
+  ]
+}

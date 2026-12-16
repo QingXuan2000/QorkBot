@@ -1,0 +1,23 @@
+default_provider: mock
+
+providers:
+  mock:
+    api_mode: mock
+    models:
+      default:
+        capabilities: [text, streaming, tools]
+    default_model: default
+
+tools:
+  mode: mock
+
+storage:
+  wal:
+    checkpoint_threshold_bytes: 67108864 # 64 MiB
+    pressure_threshold_bytes: 268435456 # 256 MiB
+    recovery_threshold_bytes: 134217728 # 128 MiB
+
+retention:
+  enabled: true
+  backups:
+    keep_last: 7

@@ -1,0 +1,173 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-13T05:55:26.700Z",
+  "host": {
+    "release": "6.18.58.1-microsoft-standard-WSL2",
+    "node": "v26.13.0",
+    "cpuCount": 12,
+    "memoryGiB": 7.7194976806640625,
+    "filesystem": "ext4"
+  },
+  "method": {
+    "path": "Gateway HTTP -> Admission -> AgentLoop -> NativeReadExecutor -> Worker/Supervisor/Engine -> Receipt -> Settlement",
+    "concurrency": 4,
+    "warmupWaves": 2,
+    "measuredWaves": 8,
+    "workerPoolSize": 4,
+    "mockedProvider": true,
+    "phaseDiagnostics": false,
+    "completionObserver": "in-process AgentLoop Promise; direct Store state assertion",
+    "engineBinaryFilesystem": "ext4"
+  },
+  "metrics": {
+    "byTool": {
+      "read": {
+        "admissionLatencyMs": {
+          "count": 32,
+          "p50Ms": 17.36746,
+          "p95Ms": 27.74802,
+          "p99Ms": 28.478258,
+          "maxMs": 28.478258,
+          "meanMs": 18.33161325
+        },
+        "nativeExecutorMs": {
+          "count": 32,
+          "p50Ms": 270.416049,
+          "p95Ms": 308.416896,
+          "p99Ms": 317.561282,
+          "maxMs": 317.561282,
+          "meanMs": 251.47856153125002
+        },
+        "nativeLifecycleMs": {
+          "count": 32,
+          "p50Ms": 133,
+          "p95Ms": 166,
+          "p99Ms": 188,
+          "maxMs": 188,
+          "meanMs": 125.65625
+        },
+        "httpEndToEndLatencyMs": {
+          "count": 32,
+          "p50Ms": 528.918245,
+          "p95Ms": 575.017309,
+          "p99Ms": 579.430183,
+          "maxMs": 579.430183,
+          "meanMs": 512.1046657500001
+        }
+      },
+      "glob": {
+        "admissionLatencyMs": {
+          "count": 32,
+          "p50Ms": 18.216704,
+          "p95Ms": 26.288606,
+          "p99Ms": 29.498939,
+          "maxMs": 29.498939,
+          "meanMs": 17.54270465625
+        },
+        "nativeExecutorMs": {
+          "count": 32,
+          "p50Ms": 247.131174,
+          "p95Ms": 276.457736,
+          "p99Ms": 278.405653,
+          "maxMs": 278.405653,
+          "meanMs": 229.36622365625
+        },
+        "nativeLifecycleMs": {
+          "count": 32,
+          "p50Ms": 128,
+          "p95Ms": 155,
+          "p99Ms": 161,
+          "maxMs": 161,
+          "meanMs": 116.40625
+        },
+        "httpEndToEndLatencyMs": {
+          "count": 32,
+          "p50Ms": 495.202079,
+          "p95Ms": 515.665892,
+          "p99Ms": 519.320982,
+          "maxMs": 519.320982,
+          "meanMs": 476.2931236250001
+        }
+      },
+      "grep": {
+        "admissionLatencyMs": {
+          "count": 32,
+          "p50Ms": 19.641032,
+          "p95Ms": 37.588287,
+          "p99Ms": 39.230902,
+          "maxMs": 39.230902,
+          "meanMs": 19.874387375
+        },
+        "nativeExecutorMs": {
+          "count": 32,
+          "p50Ms": 246.245345,
+          "p95Ms": 278.619286,
+          "p99Ms": 284.456465,
+          "maxMs": 284.456465,
+          "meanMs": 234.33150268749998
+        },
+        "nativeLifecycleMs": {
+          "count": 32,
+          "p50Ms": 121,
+          "p95Ms": 161,
+          "p99Ms": 163,
+          "maxMs": 163,
+          "meanMs": 116.875
+        },
+        "httpEndToEndLatencyMs": {
+          "count": 32,
+          "p50Ms": 507.081615,
+          "p95Ms": 529.575024,
+          "p99Ms": 533.746725,
+          "maxMs": 533.746725,
+          "meanMs": 494.29451018749995
+        }
+      }
+    },
+    "writerCommandMs": {},
+    "workerAcquireWaitMs": {},
+    "workerRequestMs": {},
+    "waveLatencyMs": {
+      "count": 24,
+      "p50Ms": 515.513494,
+      "p95Ms": 567.322163,
+      "p99Ms": 579.987785,
+      "maxMs": 579.987785,
+      "meanMs": 522.2838478749999
+    },
+    "gatewayEventLoopDelayMs": {
+      "byTool": {
+        "read": {
+          "p95": 1.267711,
+          "p99": 1.972223,
+          "max": 7.917567
+        },
+        "glob": {
+          "p95": 1.608703,
+          "p99": 2.138111,
+          "max": 4.591615
+        },
+        "grep": {
+          "p95": 1.635327,
+          "p99": 2.256895,
+          "max": 5.799935
+        }
+      },
+      "p95": 1.635327,
+      "p99": 2.256895,
+      "max": 7.917567
+    }
+  },
+  "invariants": {
+    "expectedExecutions": 120,
+    "actualExecutions": 120,
+    "uniqueResourceGroups": 120,
+    "closedSucceeded": 120,
+    "adoptedAndCleaned": 120
+  },
+  "targets": {
+    "allNativeExecutorP95Below300ms": false,
+    "everyExecutionClosedAndReceiptCleaned": true
+  },
+  "limitation": "WSL2 ext4 deterministic in-process Mock Provider; excludes upstream network and 4-core/8-GiB/local-SSD reference host; not release acceptance."
+}

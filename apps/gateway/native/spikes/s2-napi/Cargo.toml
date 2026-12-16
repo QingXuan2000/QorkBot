@@ -1,0 +1,16 @@
+[package]
+name = "qorkbot-s2-napi-probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "qorkbot_s2_napi_probe"
+crate-type = ["cdylib"]
+
+[dependencies]
+napi = { version = "3.17.0", default-features = false, features = ["napi8"] }
+napi-derive = "3.7.2"
+
+[build-dependencies]
+napi-build = "2.2.4"

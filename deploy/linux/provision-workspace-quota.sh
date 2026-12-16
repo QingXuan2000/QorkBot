@@ -58,7 +58,6 @@ lock=$registry_dir/.provision.lock
 [[ $registry_dir == /* && $registry_dir != / && ! -L $registry_dir ]] || fail "quota registry directory must be an absolute non-symlink path"
 mkdir -p "$registry_dir"
 [[ ! -L $registry && ! -L $lock ]] || fail "quota registry or lock path may not be a symlink"
-chmod 0755 "$registry_dir"
 exec 9>"$lock"
 chmod 0600 "$lock"
 flock -x 9

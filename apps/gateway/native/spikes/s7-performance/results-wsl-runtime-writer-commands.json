@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-11T17:08:56.595Z",
+  "host": {
+    "release": "6.18.58.1-microsoft-standard-WSL2",
+    "node": "v26.13.0"
+  },
+  "fixtureSchemaVersion": 27,
+  "scenario": "Production BotRuntime Admission, Claim, and Settlement transaction methods were invoked by allow-listed Writer commands with SIGKILL before COMMIT and after COMMIT but before ACK.",
+  "checks": {
+    "finalRunStatus": "failed",
+    "finalAdmissionSequence": 1,
+    "rollbackRunStatus": "failed",
+    "rollbackAdmissionSequence": 1,
+    "botOwnershipReleased": true,
+    "storageReservationReleased": true,
+    "committedCommandLedgerRows": 6,
+    "durableRunEvents": 6,
+    "eventsPerRuntimeRun": [
+      3,
+      3
+    ],
+    "processAckLossRecoveredForAdmissionClaimAndSettlement": true,
+    "preCommitSigkillRecoveredForAdmissionClaimAndSettlement": true,
+    "idempotentAdmissionAndSettlementReplay": true,
+    "changedAdmissionPayloadRejected": true,
+    "eventCursorsReturnedAfterCommit": [
+      {
+        "dataEpoch": "f81c4112-780d-4325-8081-ed4c44b56d3a",
+        "eventId": 3
+      },
+      {
+        "dataEpoch": "f81c4112-780d-4325-8081-ed4c44b56d3a",
+        "eventId": 4
+      },
+      {
+        "dataEpoch": "f81c4112-780d-4325-8081-ed4c44b56d3a",
+        "eventId": 5
+      }
+    ],
+    "fullStoreReopenChecksPassed": true
+  },
+  "limitation": "The Runtime transaction-family Writer is an isolated spike. Production HTTP Admission, AgentLoop Claim and all other mutations still use the existing Store; no production cutover or multiple-writer runtime is enabled. This run covers SIGKILL after domain and ledger DML but before COMMIT, and after COMMIT but before ACK, for each Runtime command. It does not cover actor queue caps, caller cancellation, production event publication, or live Gateway routing through this Writer."
+}

@@ -300,4 +300,60 @@ describe('streaming event retention', () => {
     expect(store.read((db) => db.prepare('SELECT type FROM events WHERE run_id=?').all(runId))).toEqual([{ type: 'execution.receipt_pending' }]);
     await service.stop();
   });
+
+  it('prunes expired Idempotency keys, Provider State, and old operation ledger rows while keeping live records', async () => {
+    dataDir = await mkdtemp(join(tmpdir(), 'qorkbot-operational-retention-'));
+    store = await GatewayStore.open(dataDir);
+    const now = 1_800_000_000_000;
+    const old = now - 8 * 86_400_000;
+    new ModelRoutingCatalog(store, () => now).ensureBootstrap('mock', 'default');
+    store.transaction((db) => {
+      db.prepare("INSERT INTO principals(id,type,name,scope,status,created_at) VALUES ('local-admin','user','Local Administrator','{}','active',?)").run(now);
+      db.prepare("INSERT INTO principals(id,type,name,scope,status,created_at) VALUES ('retention-client','user','Retention Client',?,'active',?)")
+        .run(JSON.stringify({ roles: ['client'], botIds: ['retention-bot'] }), now);
+    });
+    const runtime = new BotRuntime(store, { authorizeAdministrator: () => undefined, now: () => now });
+    const bot = runtime.createBot('local-admin', { id: 'retention-bot', name: 'Retention Bot', workspacePath: join(dataDir, 'workspace'), model: 'default' });
+    const admitted = runtime.admitMessage({ principalId: 'retention-client', botId: bot.id, idempotencyKey: 'retention-live', expectedHistoryRevision: 1, content: 'Keep my live key' });
+    const digest = 'a'.repeat(64);
+    store.transaction((db) => {
+      const channel = db.prepare("SELECT channel_id AS channelId,revision,protocol FROM channel_revisions WHERE protocol='mock' ORDER BY channel_id,revision LIMIT 1")
+        .get() as { channelId: string; revision: number; protocol: string };
+      db.prepare(`INSERT INTO idempotency_keys(id,principal_id,operation,resource_scope,idempotency_key,request_digest,response_reference,created_at,expires_at)
+        VALUES ('expired-key','retention-client','run.admit','retention-bot','expired-key',?,'expired-run',?,?)`).run(digest, old, old + 1_000);
+      db.prepare(`INSERT INTO storage_commit_ledger(operation_id,operation,payload_sha256,result_json,committed_at)
+        VALUES ('ledger-old','runtime.admit',?,'{}',?)`).run(digest, old);
+      db.prepare(`INSERT INTO storage_commit_ledger(operation_id,operation,payload_sha256,result_json,committed_at)
+        VALUES ('ledger-recent','runtime.admit',?,'{}',?)`).run(digest, now - 1_000);
+      const insertLedger = db.prepare(`INSERT INTO storage_commit_ledger(operation_id,operation,payload_sha256,result_json,committed_at)
+        VALUES (?,'runtime.admit',?,'{}',?)`);
+      for (let index = 0; index < 10_000; index += 1) insertLedger.run(`ledger-expired-${index}`, digest, old);
+      db.prepare(`INSERT INTO model_invocations(id,run_id,ordinal,provider,model,status,transport_status,usage_status,request_digest,request_snapshot,created_at)
+        VALUES ('retention-invocation',?,1,'mock','default','completed','succeeded','unknown',?,'{}',?)`).run(admitted.runId, digest, old);
+      db.prepare(`INSERT INTO provider_states(id,bot_id,invocation_id,context_version,channel_id,channel_revision,protocol,upstream_model_id,
+        history_digest,nonce,ciphertext,auth_tag,created_at,expires_at) VALUES ('state-old',?,'retention-invocation',1,?,?,?, 'default',NULL,
+        zeroblob(12),zeroblob(4),zeroblob(16),?,?)`).run(bot.id, channel.channelId, channel.revision, channel.protocol, old, old + 1_000);
+      db.prepare(`INSERT INTO provider_states(id,bot_id,invocation_id,context_version,channel_id,channel_revision,protocol,upstream_model_id,
+        history_digest,nonce,ciphertext,auth_tag,created_at,expires_at) VALUES ('state-live',?,'retention-invocation',1,?,?,?, 'default',NULL,
+        zeroblob(12),zeroblob(4),zeroblob(16),?,?)`).run(bot.id, channel.channelId, channel.revision, channel.protocol, now, now + 86_400_000);
+    });
+    const service = new EventRetentionService(store, pino({ level: 'silent' }), 7 * 86_400_000, 60_000, () => now);
+
+    await service.reconcile();
+
+    expect(store.read((db) => db.prepare('SELECT idempotency_key AS key FROM idempotency_keys').all()))
+      .toEqual([{ key: 'retention-live' }]);
+    const remainingLedgerIds = store.read((db) => (db.prepare('SELECT operation_id AS operationId FROM storage_commit_ledger').all() as Array<{ operationId: string }>)
+      .map((row) => row.operationId));
+    expect(remainingLedgerIds).toContain('ledger-recent');
+    expect(remainingLedgerIds).not.toContain('ledger-old');
+    expect(remainingLedgerIds.filter((id) => id.startsWith('ledger-expired-'))).toHaveLength(1);
+    expect(store.read((db) => db.prepare('SELECT id FROM provider_states ORDER BY id').all())).toEqual([{ id: 'state-live' }]);
+
+    await service.reconcile();
+
+    expect(store.read((db) => Number(db.prepare("SELECT COUNT(*) AS count FROM storage_commit_ledger WHERE operation_id LIKE 'ledger-expired-%'").get()?.count)))
+      .toBe(0);
+    await service.stop();
+  });
 });

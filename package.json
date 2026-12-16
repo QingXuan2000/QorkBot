@@ -1,0 +1,26 @@
+{
+  "name": "qorkbot",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@12.25.1",
+  "engines": {
+    "node": "26.13.0",
+    "pnpm": "12.25.1"
+  },
+  "scripts": {
+    "doctor": "bash scripts/doctor.sh",
+    "bootstrap": "bash scripts/bootstrap.sh",
+    "check": "pnpm run doctor && pnpm lint && pnpm --filter @qorkbot/gateway-contracts build && pnpm -r --if-present check",
+    "lint": "bash scripts/lint.sh",
+    "admin": "node scripts/admin-cli.mjs",
+    "client": "node scripts/client-cli.mjs",
+    "restore": "pnpm --filter @qorkbot/gateway exec tsx src/restore-cli.ts",
+    "dev": "pnpm --filter @qorkbot/gateway dev",
+    "build": "pnpm --filter @qorkbot/gateway build",
+    "build:native": "bash apps/gateway/native/build.sh",
+    "build:native:user-toolchain": "bash apps/gateway/native/build-user-toolchain.sh",
+    "test:native": "bash apps/gateway/native/build-user-toolchain.sh && node apps/gateway/native/bindings/node/test.mjs",
+    "validate:diagrams": "node apps/gateway/scripts/validate-diagrams.mjs",
+    "test": "pnpm --filter @qorkbot/gateway-contracts build && pnpm -r --if-present test"
+  }
+}

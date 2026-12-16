@@ -7,6 +7,7 @@ import { StorageWriteCommandQueue } from '../store/storage-write-command-queue.j
 
 const FLOOR_KEY = 'event_retention_floor';
 const BATCH_SIZE = 500;
+const OPERATIONAL_BATCH_SIZE = 10_000;
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
 export class EventRetentionService {
@@ -30,10 +31,12 @@ export class EventRetentionService {
     modelWrites?: StorageWriteCommandQueue,
     storageProcessor?: StorageWriteCommandProcessor,
     registerStorageCommand = true,
+    private readonly operationLedgerRetentionMs = 7 * DAY_MS,
   ) {
     if (!Number.isSafeInteger(retentionMs) || retentionMs < DAY_MS || retentionMs > 3650 * DAY_MS
       || !Number.isSafeInteger(settledJobRetentionMs) || settledJobRetentionMs < DAY_MS || settledJobRetentionMs > 3650 * DAY_MS
       || !Number.isSafeInteger(unreferencedToolOutputRetentionMs) || unreferencedToolOutputRetentionMs < DAY_MS || unreferencedToolOutputRetentionMs > 3650 * DAY_MS
+      || !Number.isSafeInteger(operationLedgerRetentionMs) || operationLedgerRetentionMs < DAY_MS || operationLedgerRetentionMs > 3650 * DAY_MS
       || !Number.isSafeInteger(intervalMs) || intervalMs < 1_000) {
       throw new RangeError('Retention periods must be between 1 and 3650 days with a bounded tick interval.');
     }
@@ -41,6 +44,7 @@ export class EventRetentionService {
     if (registerStorageCommand) {
       processor.register('ops.event_retention.reconcile', (value) => z.strictObject({
         cutoff: z.number().int().safe(), jobRunCutoff: z.number().int().safe(), toolOutputCutoff: z.number().int().safe(),
+        operationLedgerCutoff: z.number().int().safe(), expiredCutoff: z.number().int().safe(),
       }).parse(value), (database, input) => this.reconcileInTransaction(database, input));
     }
     this.modelWrites = modelWrites ?? new StorageWriteCommandQueue(processor);
@@ -85,15 +89,25 @@ export class EventRetentionService {
     if (!this.enabled || this.#stopped || this.#paused || this.#signal?.aborted || !this.store.isHealthy) return;
     if (this.#operation) return this.#operation;
     this.#operation = Promise.resolve().then(async () => {
-      const cutoff = this.now() - this.retentionMs;
-      const jobRunCutoff = this.now() - this.settledJobRetentionMs;
-      const toolOutputCutoff = this.now() - this.unreferencedToolOutputRetentionMs;
+      const observedAt = this.now();
+      const cutoff = observedAt - this.retentionMs;
+      const jobRunCutoff = observedAt - this.settledJobRetentionMs;
+      const toolOutputCutoff = observedAt - this.unreferencedToolOutputRetentionMs;
+      const operationLedgerCutoff = observedAt - this.operationLedgerRetentionMs;
       const result = (await this.modelWrites.submitCommand('ops.event_retention.reconcile', {
-        cutoff, jobRunCutoff, toolOutputCutoff,
-      }, { priority: 'background' })).result as { deleted: number; floor: number | null; deletedJobRuns: number; prunedToolOutputs: number };
+        cutoff, jobRunCutoff, toolOutputCutoff, operationLedgerCutoff, expiredCutoff: observedAt,
+      }, { priority: 'background' })).result as {
+        deleted: number; floor: number | null; deletedJobRuns: number; prunedToolOutputs: number;
+        prunedIdempotencyKeys: number; prunedProviderStates: number; prunedOperationLedger: number;
+      };
       if (result.deleted) this.logger.info({ event: 'gateway.retention.events_pruned', deleted: result.deleted, floor: result.floor, cutoff }, 'Pruned an event retention batch');
       if (result.deletedJobRuns) this.logger.info({ event: 'gateway.retention.job_runs_pruned', deleted: result.deletedJobRuns, cutoff: jobRunCutoff }, 'Pruned a settled Job Run batch');
       if (result.prunedToolOutputs) this.logger.info({ event: 'gateway.retention.tool_outputs_pruned', count: result.prunedToolOutputs, cutoff: toolOutputCutoff }, 'Pruned unreferenced Tool outputs');
+      if (result.prunedIdempotencyKeys || result.prunedProviderStates || result.prunedOperationLedger) {
+        this.logger.info({ event: 'gateway.retention.operational_pruned', prunedIdempotencyKeys: result.prunedIdempotencyKeys,
+          prunedProviderStates: result.prunedProviderStates, prunedOperationLedger: result.prunedOperationLedger,
+          operationLedgerCutoff, expiredCutoff: observedAt }, 'Pruned expired operational retention metadata');
+      }
     }).catch((error: unknown) => {
       this.logger.error({ event: 'gateway.retention.tick_failed', err: error }, 'Retention tick failed');
     }).finally(() => { this.#operation = undefined; });
@@ -101,13 +115,17 @@ export class EventRetentionService {
   }
 
 
-  reconcileInTransaction(db: DatabaseSync, input: { cutoff: number; jobRunCutoff: number; toolOutputCutoff: number }): {
+  reconcileInTransaction(db: DatabaseSync, input: {
+    cutoff: number; jobRunCutoff: number; toolOutputCutoff: number; operationLedgerCutoff: number; expiredCutoff: number;
+  }): {
     deleted: number; floor: number | null; deletedJobRuns: number; prunedToolOutputs: number;
+    prunedIdempotencyKeys: number; prunedProviderStates: number; prunedOperationLedger: number;
   } {
-    const { cutoff, jobRunCutoff, toolOutputCutoff } = input;
+    const { cutoff, jobRunCutoff, toolOutputCutoff, operationLedgerCutoff, expiredCutoff } = input;
         const modeRow = db.prepare("SELECT value FROM system_state WHERE state_key='system_mode'").get() as { value?: unknown } | undefined;
         const mode = JSON.parse(String(modeRow?.value)) as { mode?: unknown };
-        if (mode.mode !== 'ready') return { deleted: 0, floor: null as number | null, deletedJobRuns: 0, prunedToolOutputs: 0 };
+        if (mode.mode !== 'ready') return { deleted: 0, floor: null as number | null, deletedJobRuns: 0, prunedToolOutputs: 0,
+          prunedIdempotencyKeys: 0, prunedProviderStates: 0, prunedOperationLedger: 0 };
 
         const hasExpiredEvents = db.prepare('SELECT 1 FROM events WHERE created_at < ? LIMIT 1').get(cutoff) !== undefined;
         const candidates = hasExpiredEvents ? db.prepare(`SELECT e.id FROM events e
@@ -211,7 +229,19 @@ export class EventRetentionService {
             .run(...toolCallIds);
           prunedToolOutputs = toolCallIds.length;
         }
-        return { deleted, floor: nextFloor, deletedJobRuns, prunedToolOutputs };
+        const prunedIdempotencyKeys = Number(db.prepare(`DELETE FROM idempotency_keys WHERE rowid IN (
+          SELECT rowid FROM idempotency_keys WHERE expires_at <= ? LIMIT ?)`)
+          .run(expiredCutoff, OPERATIONAL_BATCH_SIZE).changes);
+        const prunedProviderStates = Number(db.prepare(`DELETE FROM provider_states WHERE rowid IN (
+          SELECT rowid FROM provider_states WHERE expires_at IS NOT NULL AND expires_at <= ? LIMIT ?)`)
+          .run(expiredCutoff, OPERATIONAL_BATCH_SIZE).changes);
+        // Admission operation replay is required only for the fixed 24-hour Idempotency TTL;
+        // the configured minimum of one day guarantees no unexpired key can reference a removed row.
+        const prunedOperationLedger = Number(db.prepare(`DELETE FROM storage_commit_ledger WHERE rowid IN (
+          SELECT rowid FROM storage_commit_ledger WHERE committed_at < ? LIMIT ?)`)
+          .run(operationLedgerCutoff, OPERATIONAL_BATCH_SIZE).changes);
+        return { deleted, floor: nextFloor, deletedJobRuns, prunedToolOutputs,
+          prunedIdempotencyKeys, prunedProviderStates, prunedOperationLedger };
       
   }
   #schedule(): void {

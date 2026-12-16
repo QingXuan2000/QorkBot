@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-12T02:59:44.741Z",
+  "host": {
+    "release": "6.18.58.1-microsoft-standard-WSL2",
+    "node": "v26.13.0"
+  },
+  "scenario": "Separate Writer Node processes received SIGKILL during an uncommitted transaction and after COMMIT before ACK, with SQLite reopen and operation-ledger reconciliation between.",
+  "checks": {
+    "preCommitExitSignal": "SIGKILL",
+    "preCommitEffectRowsAfterReopen": 0,
+    "preCommitLedgerRowsAfterReopen": 0,
+    "preCommitOperationAppliedAfterRetry": true,
+    "duplicateOperationReturnedFromLedger": true,
+    "postCommitExitSignal": "SIGKILL",
+    "postCommitResultReplayedFromLedger": true,
+    "changedPayloadForSameOperationIdRejected": true,
+    "finalDomainEffects": 2,
+    "finalLedgerRows": 2,
+    "finalPersistedValueTotal": 28,
+    "gatewayStoreIntegrityAndOwnershipChecksPassedOnReopen": true
+  },
+  "limitation": "This is a protocol spike with side tables on actual Gateway schema. It validates process SIGKILL recovery at controlled points, not power loss, storage-device failure, production transaction-family migration, or full Gateway integration."
+}

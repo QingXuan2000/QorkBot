@@ -1,0 +1,1 @@
+[{"id":"message-a","runId":"run-a","admissionSequence":1,"contextVersion":1,"messageOrdinal":1,"role":"user","source":"client_input","content":"hello","visibility":"public","contentTrust":"untrusted","instructionAuthority":"authorized_user","provenance":"[]"}]

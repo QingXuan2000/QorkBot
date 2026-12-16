@@ -43,8 +43,10 @@ export const operationsPlugin: Plugin.Function<GatewayContext> = (ctx) => {
   const retentionDays = Number((retention?.streaming_events ?? '7d').slice(0, -1));
   const settledJobRunDays = Number((retention?.settled_job_runs ?? '30d').slice(0, -1));
   const toolOutputDays = Number((retention?.unreferenced_tool_output ?? '30d').slice(0, -1));
+  const operationLedgerDays = Number((retention?.operation_ledger ?? '7d').slice(0, -1));
   ctx.set('eventRetention', new EventRetentionService(ctx.store, ctx.gatewayLogger, retentionDays * 86_400_000, 60_000, Date.now,
-    retention?.enabled ?? true, settledJobRunDays * 86_400_000, toolOutputDays * 86_400_000, ctx.modelWrites, undefined, false));
+    retention?.enabled ?? true, settledJobRunDays * 86_400_000, toolOutputDays * 86_400_000, ctx.modelWrites, undefined, false,
+    operationLedgerDays * 86_400_000));
   ctx.gatewayLogger.info({ event: 'gateway.plugin.loaded', plugin: 'operations' }, 'Persistent Operations services are ready');
 };
 operationsPlugin.inject = ['store', 'storageWriteProcessor', 'modelWrites', 'gatewayLogger', 'gatewayConfig'];

@@ -9,6 +9,7 @@ import { assertOwnershipInvariant } from '../../../src/modules/store/sqlite-stor
 test('records an interrupted soak as failed instead of leaving an ambiguous start-only log', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'qorkbot-http-soak-test-'));
   const outputPath = path.join(directory, 'soak.jsonl');
+  await writeFile(path.join(directory, 'gateway.db'), 'fixture');
   const controller = new AbortController();
   const interruption = new Error('Soak interrupted by SIGINT.');
   interruption.name = 'AbortError';
@@ -63,6 +64,8 @@ test('rotates Bot context after a complete measured wave', async () => {
       summarize: (values) => ({ count: values.length, p50Ms: 1, p95Ms: 1, p99Ms: 1, maxMs: 1, meanMs: 1 }),
     });
     const rows = (await readFile(outputPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+    assert.equal(rows[0].minimumAvailableBytes, 5_368_709_120);
+    assert.ok(rows[0].initialStorage.databaseBytes > 0);
     assert.deepEqual(resetLanes, [0]);
     assert.equal(rows.at(-2).type, 'window');
     assert.equal(rows.at(-2).contextResets, 1);

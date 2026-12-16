@@ -1,0 +1,30 @@
+{
+  "type": "execution.launch",
+  "protocolVersion": 1,
+  "requestId": "launch-request-1",
+  "executionId": "execution-1",
+  "workerIdentity": "worker-1",
+  "botId": "bot-1",
+  "runId": "run-1",
+  "toolCallId": "tool-call-1",
+  "purpose": "tool_attempt",
+  "permissionProfileId": "profile-1",
+  "permissionDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "sandboxProfileDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "payload": {
+    "authorization": {
+      "version": 1,
+      "executionId": "execution-1",
+      "requestId": "authorization-1",
+      "workerIdentity": "worker-1",
+      "requestDigest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "permissionDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sandboxProfileDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "latestStartAt": 4102440000000,
+      "executionDeadlineAt": 4102444800000,
+      "status": "consumed",
+      "issuedAt": 1790000000000,
+      "consumedAt": 1790000001000
+    }
+  }
+}

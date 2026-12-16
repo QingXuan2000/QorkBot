@@ -1,0 +1,215 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-11T14:40:21.707Z",
+  "host": {
+    "release": "6.18.58.1-microsoft-standard-WSL2",
+    "node": "v26.13.0",
+    "cpuCount": 12
+  },
+  "method": {
+    "warmupWaves": 20,
+    "measuredWaves": 200,
+    "concurrency": [
+      1,
+      2,
+      4
+    ],
+    "gatewaySchema": "actual GatewayStore migrations and BotRuntime.admitMessage; distinct Bot and Principal per lane",
+    "transaction": "GatewayStore transaction, WAL, synchronous=FULL, ownership invariant, Run and message snapshots, storage reservation, idempotency record, event commit; each wave then claims and settles its Run to preserve bounded queue behavior",
+    "worker": "one GatewayStore and BotRuntime instance in one Worker Thread; message returns after Runtime transaction commit; no HTTP, AgentLoop, or Provider"
+  },
+  "results": [
+    {
+      "mode": "main",
+      "concurrency": 1,
+      "requests": 200,
+      "eventLoopDelayMs": {
+        "p95": 21.364735,
+        "p99": 25.985023,
+        "max": 28.000255
+      },
+      "requestLatencyMs": {
+        "count": 200,
+        "p50Ms": 3.987616,
+        "p95Ms": 6.043352,
+        "p99Ms": 11.979592,
+        "maxMs": 14.038262
+      },
+      "writerQueueWaitMs": {
+        "count": 200,
+        "p50Ms": 0,
+        "p95Ms": 0,
+        "p99Ms": 0,
+        "maxMs": 0
+      },
+      "runtimeOperationMs": {
+        "count": 200,
+        "p50Ms": 3.986376,
+        "p95Ms": 6.042472,
+        "p99Ms": 11.978522,
+        "maxMs": 14.037122
+      },
+      "persistedRuns": 220
+    },
+    {
+      "mode": "worker",
+      "concurrency": 1,
+      "requests": 200,
+      "eventLoopDelayMs": {
+        "p95": 1.142783,
+        "p99": 1.344511,
+        "max": 1.517567
+      },
+      "requestLatencyMs": {
+        "count": 200,
+        "p50Ms": 5.920604,
+        "p95Ms": 9.947327,
+        "p99Ms": 13.892701,
+        "maxMs": 14.158675
+      },
+      "writerQueueWaitMs": {
+        "count": 200,
+        "p50Ms": 0,
+        "p95Ms": 1,
+        "p99Ms": 1,
+        "maxMs": 2
+      },
+      "runtimeOperationMs": {
+        "count": 200,
+        "p50Ms": 5.23839,
+        "p95Ms": 9.708039,
+        "p99Ms": 13.427515,
+        "maxMs": 13.911348
+      },
+      "persistedRuns": 220
+    },
+    {
+      "mode": "main",
+      "concurrency": 2,
+      "requests": 400,
+      "eventLoopDelayMs": {
+        "p95": 42.008575,
+        "p99": 44.040191,
+        "max": 44.138495
+      },
+      "requestLatencyMs": {
+        "count": 400,
+        "p50Ms": 4.030334,
+        "p95Ms": 6.078388,
+        "p99Ms": 12.079161,
+        "maxMs": 14.143808
+      },
+      "writerQueueWaitMs": {
+        "count": 400,
+        "p50Ms": 0,
+        "p95Ms": 0,
+        "p99Ms": 0,
+        "maxMs": 0
+      },
+      "runtimeOperationMs": {
+        "count": 400,
+        "p50Ms": 4.029564,
+        "p95Ms": 6.077388,
+        "p99Ms": 12.078951,
+        "maxMs": 14.142918
+      },
+      "persistedRuns": 440
+    },
+    {
+      "mode": "worker",
+      "concurrency": 2,
+      "requests": 400,
+      "eventLoopDelayMs": {
+        "p95": 1.103871,
+        "p99": 1.252351,
+        "max": 1.712127
+      },
+      "requestLatencyMs": {
+        "count": 400,
+        "p50Ms": 7.749192,
+        "p95Ms": 12.036181,
+        "p99Ms": 19.97608,
+        "maxMs": 25.998543
+      },
+      "writerQueueWaitMs": {
+        "count": 400,
+        "p50Ms": 2,
+        "p95Ms": 6,
+        "p99Ms": 12,
+        "maxMs": 16
+      },
+      "runtimeOperationMs": {
+        "count": 400,
+        "p50Ms": 3.982279,
+        "p95Ms": 6.012569,
+        "p99Ms": 13.268458,
+        "maxMs": 15.711689
+      },
+      "persistedRuns": 440
+    },
+    {
+      "mode": "main",
+      "concurrency": 4,
+      "requests": 800,
+      "eventLoopDelayMs": {
+        "p95": 75.956223,
+        "p99": 78.053375,
+        "max": 85.983231
+      },
+      "requestLatencyMs": {
+        "count": 800,
+        "p50Ms": 4.030353,
+        "p95Ms": 6.377326,
+        "p99Ms": 13.928762,
+        "maxMs": 16.008347
+      },
+      "writerQueueWaitMs": {
+        "count": 800,
+        "p50Ms": 0,
+        "p95Ms": 0,
+        "p99Ms": 0,
+        "maxMs": 0
+      },
+      "runtimeOperationMs": {
+        "count": 800,
+        "p50Ms": 4.030103,
+        "p95Ms": 6.377176,
+        "p99Ms": 13.928512,
+        "maxMs": 16.007697
+      },
+      "persistedRuns": 880
+    },
+    {
+      "mode": "worker",
+      "concurrency": 4,
+      "requests": 800,
+      "eventLoopDelayMs": {
+        "p95": 1.409023,
+        "p99": 1.768447,
+        "max": 2.055167
+      },
+      "requestLatencyMs": {
+        "count": 800,
+        "p50Ms": 12.03592,
+        "p95Ms": 23.830533,
+        "p99Ms": 31.901291,
+        "maxMs": 37.996505
+      },
+      "writerQueueWaitMs": {
+        "count": 800,
+        "p50Ms": 8,
+        "p95Ms": 18,
+        "p99Ms": 24,
+        "maxMs": 28
+      },
+      "runtimeOperationMs": {
+        "count": 800,
+        "p50Ms": 4.077627,
+        "p95Ms": 6.03919,
+        "p99Ms": 13.883198,
+        "maxMs": 15.932297
+      },
+      "persistedRuns": 880
+    }
+  ]
+}
