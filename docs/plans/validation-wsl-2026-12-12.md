@@ -911,3 +911,5 @@ deploy/linux/host-preflight.sh /home/qingxuanjun /home/qingxuanjun qingxuanjun
 ```
 
 结果：Ubuntu 26.04、systemd 259、bubblewrap、quota 工具、cgroup v2（含 cpu）、user manager bus、ext4 与 flock 均 `PASS`；`AppArmor is not enabled (kernel parameter: N)`、`linger is not enabled for qingxuanjun`、workspace 未以 `prjquota` 挂载、ext4 缺少 `project`/`quota` 特性且 project quota inode 未初始化，共 5 项 `FAIL`，退出码 1。该结果正是 WSL 不能代替目标主机验收的证据；目标机必须在全部必需项 `PASS` 后再继续。
+
+正向对照：在 WSL 的 512 MiB ext4 loop 镜像上启用 `project,quota` 并以 `prjquota` 挂载，创建空 data/workspace，临时启用 `qingxuanjun` 的 linger 后复跑 preflight。结果为 AppArmor 之外全部 `PASS`（含 linger、user manager bus、`prjquota`、`project`/`quota` 特性、project quota inode、flock），另有 512 MiB 空间不足的 `WARN`；唯一 `FAIL` 仍为 `AppArmor is not enabled (kernel parameter: N)`。这排除了其他检查项因环境配置缺失而假失败，同时确认 WSL 内核无法满足 enforced AppArmor。

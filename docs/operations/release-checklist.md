@@ -10,11 +10,12 @@
 | Rust workspace `cargo test --locked --workspace` | 通过（WSL） | Bash 109、Engine 26、Sandbox 6、文档 2，共 143 项 |
 | Gateway 全套测试（含 `QORKBOT_NATIVE_INTEGRATION=1`） | 通过（WSL） | 54 个文件、670 项，434.83 秒；覆盖 Worker/Supervisor/Engine、Receipt、恢复、备份/恢复 |
 | `pnpm check` 与 SDK 测试 | 通过（WSL） | `CHECK_EXIT=0`；`@qorkbot/sdk` 9/9 |
+| 锁文件一致性 | 通过（WSL） | `pnpm install --frozen-lockfile` 判定 lockfile up to date |
 | Mutation / ACK / Receipt 恢复聚焦套件 | 通过（WSL） | 37/37，含 SQLite 与 Receipt spool 多阶段 SIGKILL |
 | 备份 / 恢复聚焦套件 | 通过（WSL） | 43/43，应用层清单、安装器与恢复状态 |
 | 受限 systemd + 真实 ext4 project quota + 真实 Write/Receipt 冒烟 | 通过（WSL） | `scripts/deploy-smoke.sh`：探针 `verified:true`、`workspaceQuotas.verified:true`、`write` 成功、Receipt adopted/spool deleted、`target.txt=after` |
 | CI 定义 | 已定义，未在 GitHub Actions 运行 | `.github/workflows/ci.yml` 依次执行 install/build/check/test |
-| 目标主机 preflight | 未执行 | WSL 按设计在 AppArmor 与 prjquota 项失败 |
+| 目标主机 preflight | 未执行 | WSL 原生环境 5 项 FAIL；loop ext4 + linger 正向对照仅 AppArmor FAIL，证明其余检查可用 |
 | 真实生产 Provider / 模型 / 预算 | 未通过 | 默认 DeepSeek smoke 曾返回 HTTP 402；需按发布配置重新验证 |
 | 目标机 systemd 安装、重启、AppArmor enforced | 未执行 | 只有 WSL 受限 `systemd-run` 证据 |
 | 异机 Restore 演练 | 未执行 | 只有同机聚焦测试与离线安装器测试 |
