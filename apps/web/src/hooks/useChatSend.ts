@@ -3,7 +3,7 @@ import type { GatewayClient, BotChatSegment, BotChatToolStatus } from '@qorkbot/
 import type { Bot, ContextUsage, PendingAttachment, UiMessage } from '../types';
 import { attachmentPreviewUrl, toMessageParts } from '../lib/attachments';
 import { appendChatDelta, commitChatSegment, completeChat, updateChatTool } from '../lib/chat-stream-state';
-import { sendDisabledReason } from '../lib/chat-availability';
+import { canStartQueuedChat, sendDisabledReason } from '../lib/chat-availability';
 import {
   isDefinitiveSendFailure,
   isPendingReplyOutcome,
@@ -41,6 +41,7 @@ export function useChatSend(context: ChatSendContext) {
       !selectedBot
       || !selectedBotId
       || sending
+      || activeRequestRef.current
       || attachmentsBusy
       || sendDisabledReason(selectedBot)
       || (followUp && followUp.botId !== selectedBotId)
@@ -242,12 +243,12 @@ export function useChatSend(context: ChatSendContext) {
     preview, client, composerValueRef, attachmentsRef, setComposerValue, setAttachments, setMessagesError]);
 
   useEffect(() => {
-    if (sending || !selectedBotId || activeRequestRef.current) return;
+    if (!canStartQueuedChat(selectedBot, selectedBotId, sending, attachmentsBusy, !!activeRequestRef.current)) return;
     const next = queued.find(item => item.botId === selectedBotId);
     if (!next) return;
-    setQueued(current => current.filter(item => item.requestId !== next.requestId));
     void execute(next);
-  }, [sending, selectedBotId, queued, execute, activeRequestRef]);
+    setQueued(current => current.filter(item => item.requestId !== next.requestId));
+  }, [sending, attachmentsBusy, selectedBot, selectedBotId, queued, execute, activeRequestRef]);
 
   return { handleSend, queued: queued.filter(item => item.botId === selectedBotId) };
 }

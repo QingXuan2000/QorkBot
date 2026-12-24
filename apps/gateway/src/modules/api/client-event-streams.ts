@@ -47,7 +47,7 @@ export class ClientEventStreams {
     const headerCursor=request.headers['last-event-id'];
     const supplied=Array.isArray(headerCursor)?undefined:headerCursor??url.searchParams.get('cursor')??undefined;
     if(Array.isArray(headerCursor)){json(response,400,{error:'invalid_event_cursor'});return;}
-    let lastId=0;
+    let lastId=supplied===undefined?openingRetentionFloor:0;
     if(supplied!==undefined){
       const match=/^([0-9a-f-]{36}):(0|[1-9][0-9]*)$/i.exec(supplied);
       if(!match){json(response,400,{error:'invalid_event_cursor'});return;}
@@ -75,6 +75,7 @@ export class ClientEventStreams {
     });
     response.flushHeaders();
     let closed=false,version=0,wake:(()=>void)|undefined;
+    let initialFloorCursorPending=supplied===undefined&&openingRetentionFloor>0;
     let scheduledWake:ReturnType<typeof setImmediate>|undefined;
     let lastWriteAt=Date.now();
     const onClose=()=>{closed=true;wake?.();};
@@ -115,6 +116,10 @@ export class ClientEventStreams {
         if(lastId<retentionFloor&&(supplied!==undefined||retentionFloor>openingRetentionFloor)){
           await write('event: reset\ndata: '+JSON.stringify({reason:'retention_floor_advanced',dataEpoch:epoch,retentionFloor})+'\n\n');
           break;
+        }
+        if(initialFloorCursorPending){
+          initialFloorCursorPending=false;
+          if(!await write('id: '+epoch+':'+lastId+'\nevent: cursor\ndata: '+JSON.stringify({dataEpoch:epoch,eventId:lastId})+'\n\n'))return;
         }
         const rows=this.store.read((db)=>db.prepare('SELECT id,bot_id,run_id,type,payload,created_at FROM events WHERE bot_id=? AND id>? ORDER BY id LIMIT 200').all(botId,lastId)) as Row[];
         if(rows.length){

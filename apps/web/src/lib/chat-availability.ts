@@ -7,3 +7,7 @@ export function sendDisabledReason(bot: Bot): string | undefined {
   return undefined;
 }
 
+export function canStartQueuedChat(bot: Bot | undefined, botId: string | null, sending: boolean,
+  attachmentsBusy: boolean, hasActiveRequest: boolean): boolean {
+  return !!bot && bot.id === botId && !sending && !attachmentsBusy && !hasActiveRequest && !sendDisabledReason(bot);
+}
