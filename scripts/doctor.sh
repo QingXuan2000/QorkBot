@@ -5,8 +5,9 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 repo_root="$(cd -- "$script_dir/.." && pwd -P)"
 cd "$repo_root"
 
-readonly EXPECTED_NODE="$(tr -d '[:space:]' < .node-version)"
-readonly EXPECTED_PNPM="$(sed -n 's/^[[:space:]]*"pnpm":[[:space:]]*"\([^"]*\)".*/\1/p' package.json)"
+EXPECTED_NODE="$(tr -d '[:space:]' < .node-version)"
+EXPECTED_PNPM="$(sed -n 's/^[[:space:]]*"pnpm":[[:space:]]*"\([^"\]*\)".*/\1/p' package.json)"
+readonly EXPECTED_NODE EXPECTED_PNPM
 readonly NATIVE_MODE="${1:-}"
 errors=0
 
@@ -62,11 +63,11 @@ for command_name in node pnpm git; do
   case "$command_name" in
     node)
       actual="$(node --version | sed 's/^v//')"
-      [[ "$actual" == "$EXPECTED_NODE" ]] && pass "Node.js $actual" || fail "Expected Node.js $EXPECTED_NODE; found $actual."
+      if [[ "$actual" == "$EXPECTED_NODE" ]]; then pass "Node.js $actual"; else fail "Expected Node.js $EXPECTED_NODE; found $actual."; fi
       ;;
     pnpm)
       actual="$(pnpm --version)"
-      [[ "$actual" == "$EXPECTED_PNPM" ]] && pass "pnpm $actual" || fail "Expected pnpm $EXPECTED_PNPM; found $actual."
+      if [[ "$actual" == "$EXPECTED_PNPM" ]]; then pass "pnpm $actual"; else fail "Expected pnpm $EXPECTED_PNPM; found $actual."; fi
       ;;
     git)
       actual="$(git --version)"

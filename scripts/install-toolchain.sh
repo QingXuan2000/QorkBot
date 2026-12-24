@@ -76,6 +76,7 @@ PATH="$node_dir/bin:$PATH" npm install --prefix "$tool_root" --ignore-scripts --
 
 profile_marker="# QorkBot pinned Node.js and pnpm"
 if ! grep -Fq "$profile_marker" "$HOME/.profile" 2>/dev/null; then
+  # shellcheck disable=SC2016
   printf '\n%s\nexport PATH="$HOME/.local/share/qorkbot/toolchain/node-v%s/bin:$HOME/.local/share/qorkbot/toolchain/node_modules/.bin:$PATH"\n' \
     "$profile_marker" "$node_version" >> "$HOME/.profile"
 fi

@@ -95,7 +95,7 @@ systemd-run --quiet --unit="$gateway_unit" --uid="$smoke_user" \
   --setenv=QORKBOT_QUOTA_REGISTRY_DIR="$root_dir/registry" --setenv=QORKBOT_SMOKE_PROVIDER_KEY=fixture \
   --setenv=MODEL_MAX_RESERVATION_MICROS=1000000 "$root_dir/node" "$root_dir/release/dist/main.js"
 ready=0
-for attempt in $(seq 1 40); do
+for (( attempt=1; attempt<=40; attempt++ )); do
   if curl -fsS http://127.0.0.1:14317/health/ready >/dev/null 2>&1; then ready=1; break; fi
   sleep 1
 done
@@ -106,7 +106,7 @@ curl --fail-with-body -sS http://127.0.0.1:14317/api/bots/deploy-smoke-bot/messa
   -H "Authorization: Bearer local-deployment-smoke-key-material-123456" -H "Content-Type: application/json" \
   -H "Idempotency-Key: deploy-smoke-write" --data '{"message":"Write the test file.","expectedHistoryRevision":1}'
 completed=0
-for attempt in $(seq 1 60); do
+for (( attempt=1; attempt<=60; attempt++ )); do
   if "$root_dir/node" "$root_dir/fixture.mjs" check "$root_dir/release" "$data_dir" "$workspace" >/dev/null 2>&1; then
     completed=1; break
   else
