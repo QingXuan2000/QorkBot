@@ -6,7 +6,7 @@ repo_root="$(cd -- "$script_dir/.." && pwd -P)"
 cd "$repo_root"
 
 EXPECTED_NODE="$(tr -d '[:space:]' < .node-version)"
-EXPECTED_PNPM="$(sed -n 's/^[[:space:]]*"pnpm":[[:space:]]*"\([^"\]*\)".*/\1/p' package.json)"
+EXPECTED_PNPM="$(sed -n 's/^[[:space:]]*"pnpm":[[:space:]]*"\([^"]*\)".*/\1/p' package.json)"
 readonly EXPECTED_NODE EXPECTED_PNPM
 readonly NATIVE_MODE="${1:-}"
 errors=0
