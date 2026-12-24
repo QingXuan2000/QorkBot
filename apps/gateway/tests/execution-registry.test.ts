@@ -317,6 +317,7 @@ describe('durable Execution Anchor and Launch Authorization', () => {
         VALUES ('execution-tool-reference',?,? ,?,'execution-invocation',1,'tool','tool_reference',NULL,'staged','unknown','data','[]',?)`)
         .run(botId, runId, toolCallId, now + 13);
       db.prepare("UPDATE runs SET status='manual_review' WHERE id=?").run(runId);
+      db.prepare('UPDATE bots SET active_run_id=NULL WHERE id=?').run(botId);
       db.prepare(`INSERT INTO recovery_reviews(id,bot_id,run_id,status,reason_code,execution_id,details_json,opened_at,updated_at)
         VALUES ('execution-adopt-review',?,?,'open','execution_outcome_unresolved','execution-adopt','{}',?,?)`)
         .run(botId, runId, now + 13, now + 13);
@@ -597,6 +598,7 @@ describe('durable Execution Anchor and Launch Authorization', () => {
       db.prepare("UPDATE runs SET status='manual_review',checkpoint=? WHERE id=?")
         .run(JSON.stringify({ version: 1, runId, step: 1, phase: 'execute_tool', invocationId: 'execution-invocation',
           pendingToolCallId: toolCallId, updatedAt: now + 12 }), runId);
+      db.prepare('UPDATE bots SET active_run_id=NULL WHERE id=?').run(botId);
       db.prepare(`INSERT INTO recovery_reviews(id,bot_id,run_id,status,reason_code,execution_id,details_json,opened_at,updated_at)
         VALUES ('unknown-outcome-review',?,?,'open','execution_outcome_unresolved',?,'{}',?,?)`)
         .run(botId, runId, executionId, now + 12, now + 12);

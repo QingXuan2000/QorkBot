@@ -1,6 +1,7 @@
 import { ModelEventSchema,type ModelEvent,type ModelRequest,type ModelUsage,type JsonValue } from './protocol/index.js';
 import type {CanonicalModelAdapter} from './service.js';
 import {encodeAnthropicMessagesRequest,asObject} from './anthropic-codec.js';
+import {decodeProviderToolName, knownToolNames} from './provider-tool-name.js';
 import {FetchHttpSseTransport,type HttpSseTransport} from './http-sse-transport.js';
 
 export class AnthropicMessagesAdapter implements CanonicalModelAdapter {
@@ -20,6 +21,7 @@ export class AnthropicMessagesAdapter implements CanonicalModelAdapter {
     const tools=new Map<number,{id:string;name:string;arguments:string;initial:Record<string,unknown>}>();
     const calls:Array<{id:string;name:string;arguments:Record<string,JsonValue>}>=[];
     const emit=(e:Record<string,unknown>)=>ModelEventSchema.parse({...e,invocationId:request.invocationId,sequence:sequence++,timestamp:this.now()});
+    const toolNames=knownToolNames(request);
     const usage=():ModelUsage|undefined=>inputTokens!==undefined&&outputTokens!==undefined?{inputTokens:inputTokens+(cacheReadInputTokens??0)+(cacheWriteTokens??0),outputTokens,totalTokens:inputTokens+(cacheReadInputTokens??0)+(cacheWriteTokens??0)+outputTokens,...(cacheReadInputTokens===undefined?{}:{cachedInputTokens:cacheReadInputTokens}),...(cacheWriteTokens===undefined?{}:{cacheWriteTokens}),source:'provider',completeness:'complete'}:undefined;
     yield emit({type:'response.started',responseId:request.invocationId+':response'});
     for await(const payload of this.transport.stream({url:this.endpoint,headers:{'x-api-key':this.apiKey,'anthropic-version':'2023-06-01'},body:encodeAnthropicMessagesRequest(request),signal})){
@@ -32,13 +34,16 @@ export class AnthropicMessagesAdapter implements CanonicalModelAdapter {
       }else if(event.type==='content_block_start'){
         const block=asObject(event.content_block);
         if(block?.type==='tool_use'&&Number.isInteger(event.index)){
-          const item={id:String(block.id??request.invocationId+':tool:'+event.index),name:String(block.name??''),arguments:'',initial:asObject(block.input)??{}};
+          const item={id:String(block.id??request.invocationId+':tool:'+event.index),name:decodeProviderToolName(String(block.name??''), toolNames),arguments:'',initial:asObject(block.input)??{}};
           reserve(JSON.stringify(item));
           tools.set(Number(event.index),item);
         }
       }else if(event.type==='content_block_delta'){
         const delta=asObject(event.delta);
-        if(delta?.type==='text_delta'&&typeof delta.text==='string'){reserve(delta.text);text+=delta.text;}
+        if(delta?.type==='text_delta'&&typeof delta.text==='string'){
+          reserve(delta.text);text+=delta.text;
+          if(delta.text)yield emit({type:'text.delta',partId:request.invocationId+':text',text:delta.text});
+        }
         else if(delta?.type==='input_json_delta'&&typeof delta.partial_json==='string'){
           const index=Number(event.index),item=tools.get(index);if(!item)throw new Error('Anthropic sent tool arguments before tool_use start.');reserve(delta.partial_json);item.arguments+=delta.partial_json;
         }
@@ -74,7 +79,6 @@ export class AnthropicMessagesAdapter implements CanonicalModelAdapter {
           calls.length = 0;
         } else {
           if (tools.size) throw new Error('Anthropic returned an unfinished tool call.');
-          if (text) yield emit({type:'text.delta',partId:request.invocationId+':text',text});
           if (finishReason !== 'tool_calls') calls.length = 0;
           for (const call of calls) yield emit({type:'tool_call.completed',call});
         }

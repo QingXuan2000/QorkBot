@@ -1,4 +1,9 @@
 import { z } from 'zod';
+import { randomUUID } from 'node:crypto';
+import { decideToolPermission } from '../execution/tool-permission-engine.js';
+import { filePathPolicy } from '../execution/path-policy.js';
+import { resolveBotWorkDirectory } from '../workspace/bot-workspace.js';
+import { BOT_AVATAR_SHAPES } from '@qorkbot/gateway-contracts';
 import type { BotRuntime } from './bot-runtime.js';
 import type { StorageWriteCommandProcessor } from '../store/storage-write-processor.js';
 import {
@@ -28,7 +33,7 @@ const reserveStorageSchema = z.strictObject({ runId: z.string().min(1) });
 const scheduledOccurrenceSchema = z.strictObject({
   jobId: z.string().min(1), jobRevision: z.number().int().positive(), expectedNextRunAt: z.number().int().nonnegative(),
   scheduledOccurrence: z.number().int().nonnegative(), nextRunAt: z.number().int().nonnegative(),
-  heartbeatInstruction: z.string().optional(), now: z.number().int().nonnegative().optional(),
+  heartbeatInstruction: z.string().max(8_192).optional(), now: z.number().int().nonnegative().optional(),
 });
 const missedOccurrenceSchema = z.strictObject({
   jobId: z.string().min(1), jobRevision: z.number().int().positive(), scheduledOccurrence: z.number().int().nonnegative(),
@@ -58,7 +63,8 @@ const memoryReviseSchema = z.strictObject({
 });
 const intervalJobCreateSchema = z.strictObject({
   principalId: z.string().min(1), botId: z.string().min(1), input: z.strictObject({
-    id: z.string().optional(), name: z.string(), intervalMs: z.number().int().min(1_000),
+    id: z.string().optional(), name: z.string(), intervalMs: z.number().int().min(1_000).optional(),
+    cron: z.string().max(120).optional(), timezone: z.string().max(100).optional(),
     missedTriggerPolicy: z.enum(['skip', 'coalesce']).optional(), overlapPolicy: z.enum(['skip', 'coalesce']).optional(),
     maxPendingRuns: z.number().int().min(1).max(32).optional(), content: z.string().max(20_000),
   }),
@@ -67,6 +73,7 @@ const intervalJobUpdateSchema = z.strictObject({
   principalId: z.string().min(1), jobId: z.string().min(1), expectedRevision: z.number().int().positive(),
   update: z.strictObject({
     name: z.string().optional(), intervalMs: z.number().int().min(1_000).optional(),
+    cron: z.string().max(120).optional(), timezone: z.string().max(100).optional(),
     missedTriggerPolicy: z.enum(['skip', 'coalesce']).optional(), overlapPolicy: z.enum(['skip', 'coalesce']).optional(),
     maxPendingRuns: z.number().int().optional(), content: z.string().optional(),
   }),
@@ -79,6 +86,8 @@ const botCreateSchema = z.strictObject({
   principalId: z.string().min(1), input: z.strictObject({
     id: z.string().optional(), name: z.string(), workspacePath: z.string(), model: z.string(), soul: z.string().optional(),
     permissionProfile: z.record(z.string(), z.unknown()).optional(),
+    avatarType: z.enum(BOT_AVATAR_SHAPES).optional(),
+    avatarColor: z.string().regex(/^#[0-9a-f]{6}$/i).optional(),
   }),
 });
 const botConfigurationSchema = z.strictObject({
@@ -86,10 +95,17 @@ const botConfigurationSchema = z.strictObject({
   update: z.strictObject({
     name: z.string().optional(), workspacePath: z.string().optional(), model: z.string().optional(), soul: z.string().optional(),
     permissionProfile: z.record(z.string(), z.unknown()).optional(),
+    avatarType: z.enum(BOT_AVATAR_SHAPES).optional(),
+    avatarColor: z.string().regex(/^#[0-9a-f]{6}$/i).nullable().optional(),
   }),
 });
+const permissionProfileDefaultsSchema = z.strictObject({
+  principalId: z.string().min(1),
+  expectedRevision: z.number().int().nonnegative(),
+  profile: z.record(z.string(), z.unknown()),
+});
 const deleteBotBeginSchema = botPrincipalSchema;
-const deleteBotCompleteSchema = botPrincipalSchema.extend({ workspaceCleanupComplete: z.boolean() });
+const deleteBotCompleteSchema = botPrincipalSchema.extend({ workspaceCleanupComplete: z.boolean(), workspaceRetained: z.boolean().optional() });
 const toolRunSchema = z.strictObject({ runId: z.string().min(1), toolCallId: z.string().min(1), now: z.number().int().nonnegative() });
 const toolAuthorizeSchema = toolRunSchema.extend({
   evaluate: z.boolean().optional(),
@@ -115,23 +131,69 @@ const settleSchema = z.strictObject({
   runId: z.string().min(1),
   target: z.enum(['completed', 'failed', 'aborted', 'abandoned']),
   finalContent: z.string().optional(),
-  failureCode: z.literal('context_limit_exceeded').optional(),
+  failureCode: z.enum(['context_limit_exceeded', 'model_budget_exceeded']).optional(),
   administratorPrincipalId: z.string().min(1).optional(),
 });
 
 export function registerRuntimeStorageCommands(processor: StorageWriteCommandProcessor, runtime: BotRuntime): void {
+  processor.register('runtime.approval.reuse', (value) => toolRunSchema.parse(value), (db, input) => {
+    const row = db.prepare(`SELECT t.bot_id,t.tool_name,t.arguments,t.request_digest,t.status,
+      r.permission_profile_id,r.context_version,r.status AS run_status,r.trigger_type,
+      b.current_permission_profile_id,b.active_run_id,p.version,p.profile
+      FROM tool_calls t JOIN runs r ON r.id=t.run_id JOIN bots b ON b.id=r.bot_id
+      JOIN permission_profiles p ON p.id=r.permission_profile_id AND p.bot_id=b.id
+      WHERE t.id=? AND r.id=?`).get(input.toolCallId,input.runId);
+    if (!row || row.status !== 'evaluating' || row.run_status !== 'running' || row.active_run_id !== input.runId
+      || row.permission_profile_id !== row.current_permission_profile_id || row.trigger_type !== 'interactive') return { reused: false };
+    const args = JSON.parse(String(row.arguments)) as Record<string, unknown>;
+    const workspace = db.prepare('SELECT workspace_path FROM bots WHERE id=?').get(String(row.bot_id))?.workspace_path;
+    const pathPolicy = filePathPolicy(String(row.tool_name), args,
+      typeof workspace === 'string' && workspace ? resolveBotWorkDirectory(workspace) : '');
+    const verdict = decideToolPermission({ name: String(row.tool_name), args, ...pathPolicy,
+      profile: JSON.parse(String(row.profile)), interactive: true });
+    if (verdict.decision !== 'ask' || verdict.onceOnly) return { reused: false };
+    const grant = db.prepare(`SELECT * FROM tool_permission_grants WHERE bot_id=? AND permission_profile_id=?
+      AND tool_name=? AND request_digest=? AND resolved_target_path IS ? AND (scope='always' OR (scope='session' AND context_version=?))
+      ORDER BY created_at DESC LIMIT 1`).get(String(row.bot_id),String(row.permission_profile_id),String(row.tool_name),
+      String(row.request_digest),pathPolicy.resolvedPath ?? null,Number(row.context_version));
+    if (!grant) return { reused: false };
+    const approvalId = randomUUID();
+    db.prepare(`INSERT INTO approvals(id,bot_id,run_id,tool_call_id,approver_principal_id,permission_profile_id,
+      permission_profile_version,request_digest,status,decision,decision_reason,created_at,deadline_at,decided_at,consumed_at,resolved_target_path)
+      VALUES (?,?,?,?,?,?,?,?,'consumed','approved','stored_grant',?,?,?,?,?)`).run(
+      approvalId,String(row.bot_id),input.runId,input.toolCallId,String(grant.principal_id),String(row.permission_profile_id),
+      Number(row.version),String(row.request_digest),input.now,input.now+60000,input.now,input.now,pathPolicy.resolvedPath ?? null);
+    db.prepare("UPDATE tool_calls SET status='intent_committed',idempotency_class=?,updated_at=? WHERE id=?")
+      .run('conditional_idempotent',input.now,input.toolCallId);
+    const checkpoint = JSON.parse(String(db.prepare('SELECT checkpoint FROM runs WHERE id=?').get(input.runId)?.checkpoint ?? '{}')) as Record<string, unknown>;
+    db.prepare('UPDATE runs SET checkpoint=?,updated_at=? WHERE id=?').run(JSON.stringify({ ...checkpoint,
+      phase: 'execute_tool', pendingToolCallId: input.toolCallId, updatedAt: input.now }), input.now, input.runId);
+    db.prepare('INSERT INTO audit_log(principal_id,bot_id,run_id,action,decision,payload,created_at) VALUES (?,?,?,?,?,?,?)')
+      .run(String(grant.principal_id),String(row.bot_id),input.runId,'tool.permission.reuse','allow',
+        JSON.stringify({ toolCallId: input.toolCallId, approvalId, grantId: grant.id, requestDigest: row.request_digest }),input.now);
+    return { reused: true };
+  });
   processor.register('runtime.bot.create', (value) => botCreateSchema.parse(value), (database, input) =>
     ({ botId: runtime.createBotInTransaction(database, input.principalId, input.input) }));
   processor.register('runtime.bot.configure', (value) => botConfigurationSchema.parse(value), (database, input) => {
     runtime.updateBotConfigurationInTransaction(database, input.principalId, input.botId, input.expectedConfigRevision, input.update);
     return { updated: true };
   });
+  processor.register('runtime.permission_defaults.set', (value) => permissionProfileDefaultsSchema.parse(value),
+    (database, input) => ({
+      revision: runtime.updatePermissionProfileDefaultsInTransaction(
+        database,
+        input.principalId,
+        input.expectedRevision,
+        input.profile,
+      ),
+    }));
   processor.register('runtime.bot.delete.begin', (value) => deleteBotBeginSchema.parse(value), (database, input) => {
     runtime.beginDeleteBotInTransaction(database, input.principalId, input.botId);
     return { deleting: true };
   });
   processor.register('runtime.bot.delete.complete', (value) => deleteBotCompleteSchema.parse(value), (database, input) => {
-    runtime.completeDeleteBotInTransaction(database, input.principalId, input.botId, input.workspaceCleanupComplete);
+    runtime.completeDeleteBotInTransaction(database, input.principalId, input.botId, input.workspaceCleanupComplete, input.workspaceRetained === true);
     return { deleted: true };
   });
   processor.register('runtime.bot.context.reset', (value) => botPrincipalSchema.parse(value), (database, input) =>
@@ -181,8 +243,20 @@ export function registerRuntimeStorageCommands(processor: StorageWriteCommandPro
     cancelPendingToolsInTransaction(database, input.runId, input.now);
     return { cancelled: true };
   });
-  processor.register('runtime.tool.evaluate', (value) => toolRunSchema.parse(value), (database, input) => {
+  processor.register('runtime.tool.evaluate', (value) => toolRunSchema.extend({
+    verdict: z.strictObject({ decision: z.enum(['allow','ask','deny']), rule: z.string().max(128), onceOnly: z.boolean() }).optional(),
+  }).parse(value), (database, input) => {
     evaluateToolInTransaction(database, input.runId, input.toolCallId, input.now);
+    if (input.verdict) {
+      const call = database.prepare('SELECT bot_id,tool_name,request_digest FROM tool_calls WHERE id=? AND run_id=?')
+        .get(input.toolCallId, input.runId);
+      if (!call) throw new Error('tool_call_missing');
+      database.prepare('INSERT INTO audit_log(bot_id,run_id,action,decision,payload,created_at) VALUES (?,?,?,?,?,?)')
+        .run(String(call.bot_id), input.runId, 'tool.permission', input.verdict.decision, JSON.stringify({
+          toolCallId: input.toolCallId, tool: call.tool_name, requestDigest: call.request_digest,
+          rule: input.verdict.rule, onceOnly: input.verdict.onceOnly,
+        }), input.now);
+    }
     return { evaluated: true };
   });
   processor.register('runtime.approval.create', (value) => approvalCreateSchema.parse(value), (database, input) =>

@@ -1,5 +1,7 @@
 import type { ModelRequest } from './protocol/index.js';
+import { mediaDataUrl, textFromParts } from './media-codec.js';
 import type { ProviderStateContinuation } from './service.js';
+import { decodeProviderToolName, encodeProviderToolName } from './provider-tool-name.js';
 
 type JsonObject = Record<string, unknown>;
 
@@ -27,10 +29,23 @@ export function encodeOpenAIResponsesRequest(request: ModelRequest, providerStat
     for (const part of message.content) {
       if (part.type === 'text') text += part.text;
       else if (part.type === 'tool_call') {
-        input.push({ type: 'function_call', call_id: part.call.id, name: part.call.name, arguments: JSON.stringify(part.call.arguments) });
+        input.push({ type: 'function_call', call_id: part.call.id, name: encodeProviderToolName(part.call.name), arguments: JSON.stringify(part.call.arguments) });
       } else if (part.type === 'tool_result') {
-        if (part.result.content.some((item) => item.type !== 'text')) throw new Error('OpenAI Responses does not support non-text tool result content.');
-        input.push({ type: 'function_call_output', call_id: part.result.callId, output: part.result.content.map((item) => item.type === 'text' ? item.text : '').join('') });
+        input.push({ type: 'function_call_output', call_id: part.result.callId, output: textFromParts(part.result.content) });
+        for (const item of part.result.content) {
+          if (item.type === 'image') {
+            const url = mediaDataUrl(item.source);
+            if (url) input.push({ role: 'user', content: [{ type: 'input_image', image_url: url }] });
+          } else if (item.type === 'audio' || item.type === 'video' || item.type === 'file') {
+            input.push({ role: 'user', content: [{ type: 'input_text', text: textFromParts([item]) }] });
+          }
+        }
+      } else if (part.type === 'image') {
+        const url = mediaDataUrl(part.source);
+        if (text) { input.push({ role: message.role, content: text }); text = ''; }
+        if (url) input.push({ role: message.role, content: [{ type: 'input_image', image_url: url }] });
+      } else if (part.type === 'audio' || part.type === 'video' || part.type === 'file') {
+        text += (text ? '\n' : '') + textFromParts([part]);
       } else if (part.type === 'refusal') {
         text += part.text ?? '';
       } else {
@@ -65,13 +80,13 @@ export function encodeOpenAIResponsesRequest(request: ModelRequest, providerStat
   }
   if (request.tools?.length) {
     body.tools = request.tools.map((tool) => ({
-      type: 'function', name: tool.name, description: tool.description,
+      type: 'function', name: encodeProviderToolName(tool.name), description: tool.description,
       parameters: tool.inputSchema, strict: tool.strict ?? false,
     }));
   }
   if (request.toolChoice) {
     body.tool_choice = request.toolChoice.type === 'specific'
-      ? { type: 'function', name: request.toolChoice.name }
+      ? { type: 'function', name: encodeProviderToolName(request.toolChoice.name) }
       : request.toolChoice.type;
   }
   if (request.generation?.temperature !== undefined) body.temperature = request.generation.temperature;
@@ -92,7 +107,7 @@ export type OpenAIResponsesDecodedEvent =
   | { type: 'usage'; inputTokens: number; outputTokens: number }
   | { type: 'completed'; usage?: { inputTokens: number; outputTokens: number }; responseId?: string; finishReason?: 'length' | 'content_filter' | 'continuation_required' | 'unknown' };
 
-export function decodeOpenAIResponsesEvent(value: unknown): OpenAIResponsesDecodedEvent | null {
+export function decodeOpenAIResponsesEvent(value: unknown, knownNames?: readonly string[]): OpenAIResponsesDecodedEvent | null {
   const event = object(value);
   if (!event || typeof event.type !== 'string') throw new Error('Invalid OpenAI Responses event.');
   if (event.type === 'response.output_text.delta' && typeof event.delta === 'string') return { type: 'text_delta', text: event.delta };
@@ -103,7 +118,7 @@ export function decodeOpenAIResponsesEvent(value: unknown): OpenAIResponsesDecod
     if (typeof item.call_id !== 'string' || typeof item.name !== 'string' || typeof item.arguments !== 'string') throw new Error('Invalid OpenAI Responses function call.');
     const args = object(JSON.parse(item.arguments));
     if (!args) throw new Error('OpenAI Responses tool arguments must be a JSON object.');
-    return { type: 'tool_call', id: item.call_id, name: item.name, arguments: args };
+    return { type: 'tool_call', id: item.call_id, name: decodeProviderToolName(item.name, knownNames), arguments: args };
   }
   if (event.type === 'response.completed') {
     const response = object(event.response);

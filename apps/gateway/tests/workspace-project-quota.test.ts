@@ -74,6 +74,12 @@ afterEach(async () => {
 });
 
 describe('Workspace project quota verifier', () => {
+  it('accepts the numeric prefix of generated Bot UUIDs', async () => {
+    const botId = '01234567-89ab-4cde-8f01-234567890abc';
+    const { workspace, verifier } = await fixture({ botId });
+    await expect(verifier.verify(botId, workspace, 65_536)).resolves.toBe(true);
+  });
+
   it('accepts a Bot workspace only when project identity, hard byte/inode limits, and temporary headroom match', async () => {
     const { workspace, verifier } = await fixture();
     await expect(verifier.verify('demo-bot', workspace, 65_536)).resolves.toBe(true);

@@ -1,4 +1,5 @@
-import { permittedToolNames } from './permitted-tools.js';
+import { canonicalToolName, isToolVisible } from './permitted-tools.js';
+import { delegationTools } from './delegation-permissions.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { deflateSync, inflateSync } from 'node:zlib';
 import { z } from 'zod';
@@ -17,6 +18,11 @@ const RUN_INPUT_SNAPSHOT_COMPRESSION_THRESHOLD_BYTES = 4_096;
 const MAX_RUN_INPUT_SNAPSHOT_BYTES = 8 * 1024 * 1024;
 const RUN_TAINT_SOURCES_COMPRESSION_THRESHOLD_BYTES = 1_024;
 const MAX_RUN_TAINT_SOURCES_BYTES = 8 * 1024 * 1024;
+
+class ModelBudgetExceededError extends Error {
+  readonly code = 'model_budget_exceeded';
+  constructor() { super('Monthly model reservation limit reached.'); }
+}
 
 function validateRunTaintSources(value: unknown): string[] {
   if (!Array.isArray(value) || value.length > 100_000
@@ -65,86 +71,58 @@ export function parseRunTaintSources(serialized: string): string[] {
   return validateRunTaintSources(JSON.parse(bytes.toString('utf8')) as unknown);
 }
 
-export function serializeRunInputSnapshot(value: unknown): string {
+function serializeSnapshot(value: unknown, kind: string, threshold: number): string {
   const serialized = JSON.stringify(value);
   const bytes = Buffer.from(serialized, 'utf8');
-  if (bytes.byteLength <= RUN_INPUT_SNAPSHOT_COMPRESSION_THRESHOLD_BYTES) return serialized;
+  if (bytes.byteLength <= threshold) return serialized;
   const compressed = deflateSync(bytes);
   const envelope = JSON.stringify({
-    kind: 'compressed_run_input_snapshot', version: 1, encoding: 'deflate-base64',
+    kind, version: 1, encoding: 'deflate-base64',
     byteLength: bytes.byteLength, sha256: createHash('sha256').update(bytes).digest('hex'),
     data: compressed.toString('base64'),
   });
   return Buffer.byteLength(envelope, 'utf8') < bytes.byteLength * 0.9 ? envelope : serialized;
 }
 
-export function parseRunInputSnapshot(serialized: string): StoredContextSnapshot {
+function parseSnapshot(serialized: string, kind: string, maxBytes: number, label: string): Row {
   const parsed = JSON.parse(serialized) as unknown;
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
-    || (parsed as Row).kind !== 'compressed_run_input_snapshot') {
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Run input snapshot is invalid.');
-    return parsed as StoredContextSnapshot;
-  }
-  const envelope = parsed as Row;
-  if (envelope.version !== 1 || envelope.encoding !== 'deflate-base64'
-    || !Number.isSafeInteger(envelope.byteLength) || Number(envelope.byteLength) < 0
-    || Number(envelope.byteLength) > MAX_RUN_INPUT_SNAPSHOT_BYTES
-    || typeof envelope.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(envelope.sha256)
-    || typeof envelope.data !== 'string' || envelope.data.length > MAX_RUN_INPUT_SNAPSHOT_BYTES * 2) {
-    throw new Error('Compressed Run input snapshot metadata is invalid.');
-  }
-  const compressed = Buffer.from(envelope.data, 'base64');
-  if (compressed.toString('base64') !== envelope.data) throw new Error('Compressed Run input snapshot encoding is invalid.');
-  let bytes: Buffer;
-  try { bytes = inflateSync(compressed, { maxOutputLength: MAX_RUN_INPUT_SNAPSHOT_BYTES }); }
-  catch (error) { throw new Error('Compressed Run input snapshot cannot be inflated.', { cause: error }); }
-  if (bytes.byteLength !== envelope.byteLength || createHash('sha256').update(bytes).digest('hex') !== envelope.sha256) {
-    throw new Error('Compressed Run input snapshot digest does not match.');
-  }
-  const value = JSON.parse(bytes.toString('utf8')) as unknown;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Decompressed Run input snapshot is invalid.');
-  return value as StoredContextSnapshot;
-}
-
-export function serializeModelInvocationSnapshot(value: unknown): string {
-  const serialized = JSON.stringify(value);
-  const bytes = Buffer.from(serialized, 'utf8');
-  if (bytes.byteLength <= REQUEST_SNAPSHOT_COMPRESSION_THRESHOLD_BYTES) return serialized;
-  const compressed = deflateSync(bytes);
-  const envelope = JSON.stringify({
-    kind: 'compressed_model_invocation_snapshot', version: 1, encoding: 'deflate-base64',
-    byteLength: bytes.byteLength, sha256: createHash('sha256').update(bytes).digest('hex'),
-    data: compressed.toString('base64'),
-  });
-  return Buffer.byteLength(envelope, 'utf8') < bytes.byteLength * 0.9 ? envelope : serialized;
-}
-
-export function parseModelInvocationSnapshot(serialized: string): Row {
-  const parsed = JSON.parse(serialized) as unknown;
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
-    || (parsed as Row).kind !== 'compressed_model_invocation_snapshot') {
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Model Invocation snapshot is invalid.');
+    || (parsed as Row).kind !== kind) {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(label + ' snapshot is invalid.');
     return parsed as Row;
   }
   const envelope = parsed as Row;
   if (envelope.version !== 1 || envelope.encoding !== 'deflate-base64'
     || !Number.isSafeInteger(envelope.byteLength) || Number(envelope.byteLength) < 0
-    || Number(envelope.byteLength) > MAX_REQUEST_SNAPSHOT_BYTES
+    || Number(envelope.byteLength) > maxBytes
     || typeof envelope.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(envelope.sha256)
-    || typeof envelope.data !== 'string' || envelope.data.length > MAX_REQUEST_SNAPSHOT_BYTES * 2) {
-    throw new Error('Compressed Model Invocation snapshot metadata is invalid.');
+    || typeof envelope.data !== 'string' || envelope.data.length > maxBytes * 2) {
+    throw new Error('Compressed ' + label + ' snapshot metadata is invalid.');
   }
   const compressed = Buffer.from(envelope.data, 'base64');
-  if (compressed.toString('base64') !== envelope.data) throw new Error('Compressed Model Invocation snapshot encoding is invalid.');
+  if (compressed.toString('base64') !== envelope.data) throw new Error('Compressed ' + label + ' snapshot encoding is invalid.');
   let bytes: Buffer;
-  try { bytes = inflateSync(compressed, { maxOutputLength: MAX_REQUEST_SNAPSHOT_BYTES }); }
-  catch (error) { throw new Error('Compressed Model Invocation snapshot cannot be inflated.', { cause: error }); }
+  try { bytes = inflateSync(compressed, { maxOutputLength: maxBytes }); }
+  catch (error) { throw new Error('Compressed ' + label + ' snapshot cannot be inflated.', { cause: error }); }
   if (bytes.byteLength !== envelope.byteLength || createHash('sha256').update(bytes).digest('hex') !== envelope.sha256) {
-    throw new Error('Compressed Model Invocation snapshot digest does not match.');
+    throw new Error('Compressed ' + label + ' snapshot digest does not match.');
   }
   const value = JSON.parse(bytes.toString('utf8')) as unknown;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Decompressed Model Invocation snapshot is invalid.');
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Decompressed ' + label + ' snapshot is invalid.');
   return value as Row;
+}
+
+export function serializeRunInputSnapshot(value: unknown): string {
+  return serializeSnapshot(value, 'compressed_run_input_snapshot', RUN_INPUT_SNAPSHOT_COMPRESSION_THRESHOLD_BYTES);
+}
+export function parseRunInputSnapshot(serialized: string): StoredContextSnapshot {
+  return parseSnapshot(serialized, 'compressed_run_input_snapshot', MAX_RUN_INPUT_SNAPSHOT_BYTES, 'Run input') as unknown as StoredContextSnapshot;
+}
+export function serializeModelInvocationSnapshot(value: unknown): string {
+  return serializeSnapshot(value, 'compressed_model_invocation_snapshot', REQUEST_SNAPSHOT_COMPRESSION_THRESHOLD_BYTES);
+}
+export function parseModelInvocationSnapshot(serialized: string): Row {
+  return parseSnapshot(serialized, 'compressed_model_invocation_snapshot', MAX_REQUEST_SNAPSHOT_BYTES, 'Model Invocation');
 }
 const failureSchema = z.strictObject({ category: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/), code: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/), upstreamStatus: z.number().int().min(100).max(599).optional(), retryAfterMs: z.number().int().nonnegative().optional() });
 const baseInvocationSchema = z.strictObject({ runId: z.string().min(1), invocationId: z.string().min(1), now: z.number().int().nonnegative() });
@@ -168,8 +146,19 @@ const retrySchema = z.strictObject({
   route: routeSchema, request: ModelRequestSchema, reservationMicros: z.number().int().nonnegative(), now: z.number().int().nonnegative(),
 });
 const toolDescriptorSchema = z.strictObject({ name: z.string().min(1).max(128), description: z.string().max(4096), parameters: z.record(z.string(), z.unknown()) });
+const workspaceProfileSchema = z.strictObject({
+  agents: z.string().max(24_000).optional(),
+  identity: z.string().max(24_000).optional(),
+  soul: z.string().max(24_000).optional(),
+  tools: z.string().max(24_000).optional(),
+  user: z.string().max(24_000).optional(),
+  memory: z.string().max(24_000).optional(),
+}).refine((profile) => Object.values(profile).reduce((total, value) => total + (value?.length ?? 0), 0) <= 24_000,
+  'Bot workspace profile exceeds the context limit.');
 const prepareSchema = z.strictObject({ runId: z.string().min(1), route: routeSchema, tools: z.array(toolDescriptorSchema).max(128),
-  contextCharacterLimit: z.number().int().min(1_000).max(1_000_000), reservationMicros: z.number().int().nonnegative(), now: z.number().int().nonnegative() });
+  delegationCallId: z.string().min(1).optional(),
+  contextCharacterLimit: z.number().int().min(1_000).max(1_000_000), reservationMicros: z.number().int().nonnegative(), now: z.number().int().nonnegative(),
+  skillCatalog: z.string().max(16_384).optional(), workspaceProfile: workspaceProfileSchema.optional() });
 const MAX_STAGED_RESPONSE_BYTES = 8 * 1024 * 1024;
 const responseChunkSchema = z.strictObject({ invocationId: z.string().min(1), attemptNumber: z.number().int().positive(), chunkIndex: z.number().int().nonnegative(),
   chunkCount: z.number().int().positive().max(64), payloadSha256: z.string().regex(/^[a-f0-9]{64}$/), chunkBase64: z.string().min(1).max(220_000), now: z.number().int().nonnegative() });
@@ -325,7 +314,23 @@ export function registerModelInvocationStorageCommands(
   processor: StorageWriteCommandProcessor,
   getProviderStates: () => ProviderStateStore | undefined = () => undefined,
   settleCompletedRun?: SettleCompletedRun,
+  monthlyReservationLimitMicros = Number.MAX_SAFE_INTEGER,
 ): void {
+  if (!Number.isSafeInteger(monthlyReservationLimitMicros) || monthlyReservationLimitMicros < 0) {
+    throw new RangeError('Monthly model reservation limit must be a non-negative safe integer.');
+  }
+  // Called inside the same write transaction as the attempt creation. Reservations
+  // are charged conservatively even on failure and survive history retention.
+  function chargeMonthlyBudget(db: import('node:sqlite').DatabaseSync, amount: number, now: number): void {
+    if (!Number.isSafeInteger(amount) || amount < 0) throw new RangeError('Invalid model reservation.');
+    if (amount === 0) return;
+    if (amount > monthlyReservationLimitMicros) throw new ModelBudgetExceededError();
+    const period = new Date(now).toISOString().slice(0, 7);
+    const result = db.prepare(`INSERT INTO model_budget_periods(period,reserved_micros) VALUES (?,?)
+      ON CONFLICT(period) DO UPDATE SET reserved_micros=reserved_micros+excluded.reserved_micros
+      WHERE reserved_micros<=?`).run(period, amount, monthlyReservationLimitMicros - amount);
+    if (result.changes !== 1) throw new ModelBudgetExceededError();
+  }
   processor.register('model.invocation.prepare', (value) => prepareSchema.parse(value), (db, input) => {
     const run = db.prepare('SELECT id,bot_id,context_version,status,input_snapshot,trigger_snapshot,checkpoint FROM runs WHERE id=?').get(input.runId) as Row | undefined;
     if (!run || run.status !== 'running') throw new Error('Run does not exist in running state.');
@@ -335,29 +340,48 @@ export function registerModelInvocationStorageCommands(
     const snapshot = parseRunInputSnapshot(run.input_snapshot);
     const { snapshot: resolvedSnapshot } = compactAndResolveRunHistory(db, run, snapshot);
     const staged = db.prepare("SELECT m.id,m.run_id AS runId,r.admission_sequence AS admissionSequence,m.message_ordinal AS messageOrdinal,m.role,m.source,m.content,m.tool_call_id AS toolCallId,t.provider_tool_call_id AS providerToolCallId,(SELECT json_group_array(json_object('providerToolCallId',tc.provider_tool_call_id,'name',tc.tool_name,'arguments',json(tc.arguments))) FROM tool_calls tc WHERE tc.invocation_id=m.model_invocation_id) AS toolCalls,m.provenance,m.content_trust AS contentTrust,m.instruction_authority AS instructionAuthority,t.logical_result AS logicalResult,er.execution_id AS resultReceiptExecutionId,er.payload AS resultReceiptPayload,er.adopted_at AS resultReceiptAdoptedAt FROM messages m JOIN runs r ON r.id=m.run_id LEFT JOIN tool_calls t ON t.id=m.tool_call_id LEFT JOIN execution_receipts er ON er.execution_id=t.selected_execution_id AND er.adopted_at IS NOT NULL WHERE m.run_id=? AND m.visibility='staged' ORDER BY m.message_ordinal").all(input.runId) as Row[];
-    for (const row of staged) {
+    const delegationByMessage = new Map((db.prepare(`SELECT m.id, i.delegation_call_id AS delegation FROM messages m
+      JOIN model_invocations i ON i.id=m.model_invocation_id WHERE m.run_id=?`).all(input.runId) as Row[])
+      .map(row => [String(row.id), row.delegation == null ? undefined : String(row.delegation)]));
+    const scopedStaged = staged.filter(row => delegationByMessage.get(String(row.id)) === input.delegationCallId);
+    let childPrompt: string | undefined;
+    if (input.delegationCallId) {
+      const parent = db.prepare(`SELECT arguments FROM tool_calls WHERE id=? AND run_id=? AND tool_name='task' AND status='executing'`)
+        .get(input.delegationCallId,input.runId);
+      if (!parent) throw new Error('delegation_not_owned');
+      const spec = JSON.parse(String(parent.arguments)) as { prompt: string; tools?: string[]; permissions?: Record<string, boolean> };
+      const allowed = delegationTools(spec);
+      if (input.tools.some(tool => tool.name === 'task' || !allowed.has(canonicalToolName(tool.name)))) throw new Error('delegation_tool_escalation');
+      childPrompt = spec.prompt;
+    }
+    for (const row of scopedStaged) {
       if (typeof row.resultReceiptPayload === 'string') row.resultReceiptPayload = JSON.stringify(parseStoredExecutionReceiptPayload(row.resultReceiptPayload));
     }
     const reservedOutputTokens = input.route.maxOutputTokens ?? 0;
     if (input.route.contextWindow !== undefined && reservedOutputTokens >= input.route.contextWindow) throw new ContextLimitError('token_limit');
-    const built = new ContextBuilder(input.contextCharacterLimit).build(resolvedSnapshot, staged, {
+    const built = new ContextBuilder(input.contextCharacterLimit).build({
+      ...resolvedSnapshot,
+      ...(childPrompt === undefined ? {} : { messages: [{ role: 'user', content: childPrompt, instructionAuthority: 'data', source: 'delegated_task' }] }),
+      soul: resolvedSnapshot.soul,
+      ...(input.workspaceProfile ? { workspaceProfile: input.workspaceProfile } : {}),
+    }, scopedStaged, {
       ...(input.route.contextWindow === undefined ? {} : { maxInputTokens: input.route.contextWindow - reservedOutputTokens }),
     });
-    const allowedTools = permittedToolNames(resolvedSnapshot.permissionProfile?.tools);
     const invocationId = randomUUID();
     const providerOptions = configuredProviderOptions(input.route);
     const request = ModelRequestSchema.parse({
       protocolVersion: '1', requestId: randomUUID(), invocationId, model: input.route.upstreamModelId,
       messages: built.messages.map((message, index) => {
+        const structured = message.parts;
         const content = message.role === 'tool'
           ? [{ type: 'tool_result' as const, result: { callId: message.toolCallId ?? 'unknown-tool-call',
-              content: [{ type: 'text' as const, text: message.content }], isError: false } }]
-          : [{ type: 'text' as const, text: message.content }, ...(message.toolCalls ?? []).map((call) => ({
+              content: structured ?? [{ type: 'text' as const, text: message.content }], isError: message.toolError === true } }]
+          : [...(structured ?? [{ type: 'text' as const, text: message.content }]), ...(message.toolCalls ?? []).map((call) => ({
               type: 'tool_call' as const, call: { id: call.providerToolCallId, name: call.name, arguments: call.arguments as Record<string, import('./protocol/index.js').JsonValue> },
             }))];
         return { id: 'context-' + index, role: message.role, content };
       }),
-      tools: input.tools.filter((tool) => allowedTools.has(tool.name)).map((tool) => ({
+      tools: input.tools.filter((tool) => isToolVisible(resolvedSnapshot.permissionProfile, tool.name)).map((tool) => ({
         name: tool.name, description: tool.description, inputSchema: tool.parameters as Record<string, import('./protocol/index.js').JsonValue>,
       })),
       ...(providerOptions ? { providerOptions } : {}),
@@ -368,10 +392,12 @@ export function registerModelInvocationStorageCommands(
       if (active >= route.maxConcurrentRequests) throw new Error('NoAvailableChannel: Channel reached its concurrency limit before dispatch.');
     }
     const ordinal = Number(db.prepare('SELECT COALESCE(MAX(ordinal),0)+1 AS n FROM model_invocations WHERE run_id=?').get(input.runId)?.n);
+    chargeMonthlyBudget(db, input.reservationMicros, input.now);
     const requestDigest = sha256(request);
     const requestSnapshot = serializeModelInvocationSnapshot({ protocolVersion: request.protocolVersion, route, request });
     db.prepare("INSERT INTO model_invocations(id,run_id,ordinal,provider,model,status,transport_status,usage_status,request_digest,request_snapshot,created_at) VALUES (?,?,?,?,?,'prepared','not_dispatched','not_reported',?,?,?)")
       .run(invocationId,input.runId,ordinal,route.protocol,request.model,requestDigest,requestSnapshot,input.now);
+    if (input.delegationCallId) db.prepare('UPDATE model_invocations SET delegation_call_id=? WHERE id=?').run(input.delegationCallId,invocationId);
     // The invocation snapshot already contains this exact first-attempt request and digest.
     // Keep an explicit reference so attempt audit rows remain resolvable without a second copy.
     db.prepare(`INSERT INTO model_attempts(id,invocation_id,attempt_number,channel_id,channel_revision,channel_model_id,upstream_model_id,status,transport_status,request_digest,request_snapshot,reserved_micros,created_at)
@@ -483,7 +509,7 @@ export function registerModelInvocationStorageCommands(
     const checkpoint=JSON.parse(String(run.checkpoint||'{}')) as Row;
     if(input.preserveAffinity&&!checkpoint.modelRouteAffinity)checkpoint.modelRouteAffinity=route;
     db.prepare('UPDATE runs SET tool_call_count=tool_call_count+?,checkpoint=?,updated_at=? WHERE id=?')
-      .run(payload.calls.length,JSON.stringify({...checkpoint,phase:payload.calls.length?'tool_governance':'model_response_committed',invocationId:input.invocationId,updatedAt:input.now}),input.now,input.runId);
+      .run(payload.calls.length,JSON.stringify({...checkpoint,phase:payload.calls.length || db.prepare('SELECT delegation_call_id FROM model_invocations WHERE id=?').get(input.invocationId)?.delegation_call_id ? 'tool_governance':'model_response_committed',invocationId:input.invocationId,updatedAt:input.now}),input.now,input.runId);
     db.prepare("INSERT INTO events(bot_id,run_id,type,payload,created_at) VALUES (?,?,'model.response_committed',?,?)")
       .run(String(run.bot_id),input.runId,JSON.stringify({invocationId:input.invocationId,toolCallCount:payload.calls.length,usageStatus:invocationUsageKnown?(input.estimatedCost!==null?'known':'tokens_only'):'unknown'}),input.now);
     db.prepare('DELETE FROM model_invocation_response_staging WHERE invocation_id=? AND attempt_number=?').run(input.invocationId,input.attemptNumber);
@@ -536,6 +562,7 @@ export function registerModelInvocationStorageCommands(
     const reservationUpdated=db.prepare("UPDATE budget_reservations SET reserved_micros=reserved_micros+? WHERE invocation_id=? AND status='reserved' AND reserved_micros<=?")
       .run(input.reservationMicros,input.invocationId,Number.MAX_SAFE_INTEGER-input.reservationMicros);
     if(reservationUpdated.changes!==1)throw new Error('Invocation reservation could not cover another Attempt.');
+    chargeMonthlyBudget(db, input.reservationMicros, input.now);
     db.prepare(`INSERT INTO model_attempts(id,invocation_id,attempt_number,channel_id,channel_revision,channel_model_id,upstream_model_id,status,transport_status,request_digest,request_snapshot,reserved_micros,started_at,created_at)
       VALUES (?,?,?,?,?,?,?,'dispatched','dispatched',?,?,?,?,?)`)
       .run(randomUUID(),input.invocationId,input.attemptNumber,String(route.channelId),Number(route.channelRevision),String(route.channelModelId),String(route.upstreamModelId),sha256(input.request),JSON.stringify(input.request),input.reservationMicros,input.now,input.now);

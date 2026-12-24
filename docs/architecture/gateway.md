@@ -1,12 +1,76 @@
 # QorkBot Gateway — Architecture v0.13
 
+同一 Heartbeat 重叠时，在写入事务内更新最新待合并时间并推进调度。若 Bot 有其他活跃 Run，心跳延后，不抢占交互任务。
+
+存储容量恢复每次仅允许一个在途处理；关闭时先停止 Agent Loop，再等待恢复处理退出。Run 在异步存储预留后再次检查关闭状态。
+
+Bot 事件订阅仅在连接实际空闲 15 秒后发送保活；其他 Bot 的提交唤醒查询时不发送保活包。
+
+SSE 背压队列使用游标出队并定期压缩，及时释放已发送帧，避免大量小增量反复移动数组。
+
+WebSocket 按最多 64 KiB 的数据块等待发送回调，限制待发送缓冲；取消、发送超时或断线会结束对应的响应流。慢连接超过缓冲上限时关闭连接。
+
+调度扫描按到期时间和 ID 分页轮转，避免持续到期的任务阻塞后续任务。提交成功后异步启动 Bot 队列，扫描不等待模型或审批结束；队列仍按 Bot 串行执行，关闭时由 Agent Loop 等待队列退出。队列恢复派发跳过已有活动队列。
+
+存储容量巡检每 30 秒除了重试容量受限的 Run，还会清扫仍持有 Bot Ownership 但没有活动 Loop 的 Run（例如结算写入失败后）。清扫跳过正在启动或已有 Loop 的 Run，其余重新交由 Recovery Gate 判定 safe_failure、safe_abort、resume 或 manual_review，避免该 Bot 的排队任务一直等待到进程重启。
+
+Bot 列表批量读取生命周期与运行状态；工作区资源门控仍逐 Bot 检查。上下文 Token 裁剪按完整轮次二分查找可容纳的前缀，保留当前轮与工具调用边界。
+
+列表读取在同步批次内复用全局可用性快照，逐工作区检查磁盘。实际任务准入每次重新检查全局和工作区资源。
+
+本地记忆整理按最早待处理记录选择 Bot；单 Bot 整理失败后在进程内延迟五分钟重试，其他 Bot 继续处理。迁移 050 为待提取 Run 和待整理记忆增加索引。
+
+Gateway Client SDK 默认通过 `/api/ws` 建立 WebSocket，首帧验证 API Key。会话、事件和工具审批复用此连接；每个请求仍由 Gateway 重新检查角色与 Bot 范围。WebSocket 通过进程内流适配器调用与 HTTP 相同的 Client 分发器。断线停止观察请求，已提交的 Run 保持运行。直接 HTTP API 继续可用。
+
+Client 分发器将鉴权、Bot 查询、事件订阅和聊天流投影分别交给独立模块。Agent Loop 按 Run 发布文本、分段和工具状态；持久化的 Run、消息和审批仍是恢复依据。运行指标在进程内按操作汇总，关联 ID 和耗时写入调试日志。
+
+心跳无操作判定检查模型响应与工具执行事实。连续两次相同的心跳通知仅首次公开，后续结果保存在内部记录。计费和存储告警独立保留；未知用量按 Bot 聚合告警，逐次调用的用量事实仍保存在账本。
+
+## Agent 工具执行
+
+`shell` 在 Linux 上通过 systemd 用户单元和 bubblewrap 启动系统 `/bin/sh`，默认只挂载 Bot 的 `workspace/`，默认断网。联网需单次审批；隔离不可用时拒绝执行。显式配置 `tools.shellFilesystem: host` 后挂载完整宿主机文件系统（`sandboxed_mutation` 下可写，否则只读），仍受 Shell 权限与审批规则约束。执行中断且结果不明时进入恢复审查。Native Engine 执行文件操作。
+
+每个 Bot 的权限配置支持 `mode`（`read_only`、`standard`、`trusted`）和 `rules`（`tool`、`decision`，可选 `scope`）。硬性禁止优先，其次依次为 deny、ask、allow 和模式默认值。运行中按任务快照与当前配置取较严结果；放宽从下一任务生效。高风险 Shell、全局记忆和联网审批仅允许本次授权。普通审批可指定 `grantScope` 为 `once`、`session` 或 `always`，授权绑定参数摘要和权限版本。审批默认 60 秒超时，无人值守拒绝需要审批的操作。审计记录决策规则、参数摘要和审批事实。
+
+工作区外访问和敏感文件仅允许单次审批，审批绑定解析后的目标路径。系统凭据目录和仓库控制数据始终禁止。Linux 执行器在挂载后核对目录身份；执行期间权限变化会触发重新检查，收紧时取消调用。
+
+模型工具为 read、write、edit、glob、grep、shell、web_search、web_fetch、memory_read、memory_write、todo、ask_user、skill、task，以及已配置的 MCP 工具。Skill 仅加载已配置目录中经审查且 SHA256 匹配的说明；将 `SKILL.md` 的小写 SHA256 加入 `tools.plugins.skills.approved_sha256` 后重启。加载时再次核对内容。task 子代理可通过 `permissions` 按工具启用或禁用能力；实际权限与父代理权限取交集，仍执行父代理的审批规则。子代理共享 Run 的预算、审批和取消机制，不能再派生子代理。工作区外文件访问须单次审批。
+
+`memory_read` 默认查询所有范围，私有记录覆盖同名全局记录。`memory_write` 默认写入 Bot 范围，全局修改和删除需审批。记忆变更与工具结果在同一写入事务提交。
+
+Bot 进入 deleting 时，在 Writer 事务中将其 Jobs 标为 deleted、清除合并调度并移除密钥的 Bot 授权范围；无剩余范围的密钥被撤销。调度器只扫描 enabled Bot。迁移 042 修复已删除 Bot 的活动 Jobs 和授权，保留运行与审计证据。
+
+迁移 043 物理删除已删除 Bot 的无运行引用 Jobs；新删除流程同样移除无引用 Jobs。历史 Run、回执和审计引用仍保留。
+
+迁移 048 将已删除 Bot 的工作区路径移至保留字段，释放活动路径和容量记录。删除保留磁盘文件与历史证据；复用路径前检查旧执行是否已经关闭且结果明确。仍有未知执行结果时拒绝复用。
+
+## 机器人记忆与管理权限
+
+记忆权限通过 memory_read 和 memory_write 单独配置。全局修改和删除始终需要审批。迁移 039 为模型、渠道、映射、API 密钥和凭据引用增加 `deleted_at`。管理端删除会停用或撤销资源并从列表隐藏，保留审计与历史记录。恢复旧备份后须先运行迁移。
+
+当前 `apps/web` 客户端通过 SDK 默认提交 `stream: true` 对话，按 `reply.delta` 显示临时增量，并在 `reply.completed` 后以完整回复替换并刷新权威历史；设置中的“流式输出”开关默认开启并保存在浏览器本地，关闭后提交 `stream: false` 并等待完整 JSON 回复。未选择 Bot 时不会进入对话，侧边栏承担 Bot 选择与创建入口。侧栏设置模态框通过本机回环 Vite 桥接调用 Admin Socket，覆盖 Bot、模型网关、Memory、Interval Job、凭据、告警、运维、用量统计及 `web-search` 插件设置等受白名单约束的管理路由，不开放任意 Admin 路径。用量统计使用 Recharts 展示请求与 Token 趋势、多币种每日费用，并分页列出可展开的 Invocation / Attempt 全量详情；耗时按持久化时间戳计算，缺失结算时间时保持进行中。既有 WebUI 工作台方案仍可通过 Client API 独立订阅机器人事件，并通过受控本机桥接处理其他管理页。
+
 > Lightweight · Plugin First · Native Execution · Always On
 >
 > Correctness Freeze & Implementation Baseline
 >
 > 轻量级、插件化、原生执行、长期自主运行的 AI Agent Gateway。
 
-本文档是 QorkBot Gateway v0.13 的权威架构基线，取代 v0.12 及之前版本。Gateway 是 QorkBot 产品中可独立部署的后端应用，位于 `apps/gateway/`。本次整理同步了工程目录、原生包归属和文档入口，后续运行与发布验收仍沿用 v0.13 契约。 [QorkBot 产品架构](overview.md) · [实施行动方案](../plans/action-plan.md)
+Gateway 是 QorkBot 产品中可独立部署的后端应用，位于 `apps/gateway/`。本文保留 v0.13 设计契约，并在当前实现说明中记录后续变化。[产品架构](overview.md) · [实施行动方案](../plans/action-plan.md)
+
+## 当前实现说明（2026-12-20）
+
+本页首图和本节描述当前代码；后续 v0.13 章节保留设计契约和历史决策，涉及能力是否上线时以本节、配置和实现为准。产品结构见 [overview](overview.md)，近期工作见 [行动计划](../plans/action-plan.md)。
+
+- Cordis 在 `src/kernel/gateway.ts` 装配 access、store、operations、runtime、model-adapter、worker-pool、native-execution、tools、web-search、model、agent-loop、scheduler 和 admin-socket 插件。
+- `src/modules/plugins/` 实现工具注册、搜索、抓页、Skill、stdio MCP、系统 Shell 和任务控制。外部工具执行结果未知时进入人工恢复，禁止自动重放。
+- `web-search` 插件拥有 `web.search` 工具并暴露 `GET/PATCH /api/plugins/web-search/settings`，由通用 `PluginApiRegistry` 在 `/api/plugins/<plugin-id>/...` 命名空间下分发。默认启用百度、Bing、360、Google、Yahoo 和 DuckDuckGo；工具每次执行时读取 `system_state` 中的当前开关，设置更新经 Storage Write Command Queue 提交并写入审计。搜索引擎页面被反爬或验证拦截时不会被当作成功的空结果；全部启用引擎都不可用时返回 `status: unavailable` 的结构化结果，让模型能够说明服务暂不可用而不会触发工具协议错误或中断对话。
+- Native 模式包括 `sandboxed_read` 和 `sandboxed_mutation`。启动时核对隔离报告、控制平面容量保护和原生资源观测；写入还检查工作区配额。检查失败时关闭该能力。工具执行通过 Worker、N-API 和 Supervisor 启动独立 Engine，回执由 Gateway 接收并持久化。
+- 系统 Shell 使用独立的 Linux 隔离单元，默认断网，联网需要单次审批。子任务共享父 Run 的预算和权限边界。
+- 模型支持 Chat Completions、Responses、Anthropic Messages 和 Google Generate Content；渠道版本、价格、用量及预算持久化。模型状态续接需要加密密钥并匹配上下文。
+- Admin usage API 返回分页总数、汇总与时间序列、Bot / Logical Model / Channel 名称和协议、请求摘要、Invocation 与 Attempt 的创建、派发、开始及结算时间、各类 Token、费用、对账字段和完整 Attempt 链。
+- 运维包含实例锁、就绪门控、持久调度、告警、保留策略、离线恢复隔离和人工审查。资源观测仅覆盖已加载的 systemd 用户执行单元，不能替代签名关闭证据。
+- 2026-12-22 WSL 原生集成全量回归为 687 项通过、1 项失败；修正该项的工作区夹具后，单项复测通过。随后 WebUI 权限范围编辑按用户要求未再测试。目标主机隔离、配额、恢复和长期运行验收仍需单独取得证据。
 
 本文档统一定义：
 
@@ -141,102 +205,51 @@ v0.13 为 Sandbox Feasibility Spike 前的架构冻结版本。
 
 ```mermaid
 flowchart TB
-    CLIENT["Web · CLI · SDK · IM"]
-    ADMIN["Admin CLI"]
-
-    subgraph CP["Control Plane · TypeScript"]
-        ACCESS["HTTP / SSE · Admin Socket"]
-        KERNEL["Cordis Microkernel"]
-        DOMAIN["Bot Domain"]
-        RUNTIME["Agent Runtime"]
-        SERVICES["Context · Provider · Scheduler"]
-        GOV["Policy · Approval · Budget"]
-        TOOLREG["Tool Registry · Per-tool Run Permission"]
-        REGISTRY["Execution Registry · Single-use Launch Authorization"]
-        COORD["Launch · Recovery"]
-        STORE[("SQLite WAL · Runs · Tool Calls · Receipts")]
+    HTTP["Client HTTP / SSE"]
+    ADMIN["Admin Unix Socket"]
+    subgraph CP["Gateway · trusted TypeScript control plane"]
+        ACCESS["Access / Admin API"]
+        BOT["Bot Runtime · Admission / Ownership"]
+        LOOP["Agent Loop · Context / Checkpoint"]
+        MODEL["Model Gateway · Routing / Budget"]
+        POLICY["Tool Policy · Approval"]
+        PLUG["Plugin Tool Registry"]
+        EXEC["Execution Registry · Launch Authorization"]
+        OPS["Scheduler / Operations / Recovery"]
+        WRITER["Storage Command Queue / Writer"]
+        DB[("SQLite WAL")]
+        ACCESS --> BOT --> LOOP
+        LOOP --> MODEL
+        LOOP --> POLICY
+        POLICY --> PLUG
+        POLICY --> EXEC
+        BOT --> WRITER
+        LOOP --> WRITER
+        OPS --> WRITER
+        MODEL --> WRITER
+        WRITER --> DB
     end
-
-    subgraph NP["Native Coordination Plane · Trusted Host"]
-        WORKER["Reusable Worker"]
-        BINDING["Node N-API Bridge"]
-        SUPERVISOR["Execution Supervisor"]
-        BINDING --> SUPERVISOR
+    subgraph HOST["Trusted host execution coordination"]
+        WORKER["Reusable Node Worker"]
+        BIND["N-API binding"]
+        SUP["Rust Sandbox / Supervisor"]
+        WORKER --> BIND --> SUP
     end
-
-    subgraph SB["Single OS Sandbox Boundary · One Engine per Execution"]
-        ENGINE["Rust Native Engine · stdio JSONL"]
-        DISPATCH["Authorized Tool Dispatcher"]
-        FILETOOLS["Read · Stat · List · Glob · Grep"]
-        MUTATION["Write · Edit · Mutation Plan and Ack"]
-        BASH["Bash Tool"]
-        BPROFILE["Bash Process Profile · network none · resource limits"]
-        PARSER["OMP-derived Bash Parser · AST"]
-        EXEC["Shell Executor · Expansion · Variables · Builtins"]
-        PIPE["Pipeline · Redirection · Command Substitution"]
-        FS["Sandbox Filesystem Adapter"]
-        CHILD["External Commands · Isolated Process Group"]
-        OVERLAY["Private Workspace Overlay · Discarded at Exit"]
-        TMP["Bounded Private /tmp"]
-        WS["Bot Workspace · Host Filesystem"]
-        JOURNAL["Mutation Journal · Confirmed Writes"]
-        ENGINE --> DISPATCH
-        DISPATCH --> FILETOOLS
-        DISPATCH --> MUTATION
-        DISPATCH --> BASH
-        BASH -->|native mode| PARSER
-        BASH -->|GNU mode| CHILD
-        BPROFILE -. "only with bash_process permission" .-> BASH
-        BPROFILE -. "network none · timeout · process limits" .-> CHILD
-        PARSER --> EXEC --> PIPE
-        FILETOOLS --> FS
-        MUTATION --> FS
-        PIPE --> FS
-        PIPE --> CHILD
-        PIPE --> OVERLAY
-        PIPE --> TMP
-        OVERLAY -. "read lower layer" .-> WS
-        FILETOOLS --> WS
-        MUTATION --> JOURNAL
+    subgraph SB["Linux sandbox · per execution"]
+        ENGINE["Rust Engine · stdio JSONL"]
+        TOOLS["File tools / Bash"]
+        WS["Workspace / temporary storage"]
+        ENGINE --> TOOLS --> WS
     end
-
-    LLM["External LLM Providers"]
-    OS["Linux · systemd · cgroups v2 · bubblewrap"]
-
-    CLIENT --> ACCESS
+    PROVIDER["External model providers"]
+    PLUGINS["HTTP / MCP / host terminal"]
+    HTTP --> ACCESS
     ADMIN --> ACCESS
-    ACCESS --> KERNEL
-    KERNEL --> DOMAIN
-    DOMAIN --> RUNTIME
-    RUNTIME --> SERVICES
-    RUNTIME --> GOV
-    RUNTIME --> TOOLREG
-    RUNTIME --> STORE
-    TOOLREG --> REGISTRY
-    GOV --> REGISTRY
-    REGISTRY --> COORD
-    COORD --> WORKER
-    WORKER -->|IPC| BINDING
-    SUPERVISOR -->|Authorized launch · stdio| ENGINE
-    SUPERVISOR --> OS
-    SB --> OS
-    SUPERVISOR -. "Cancel · stop · cleanup evidence" .-> ENGINE
-    ENGINE -. "stdout · stderr · exit status" .-> SUPERVISOR
-    MUTATION -. "plan · approval · ack" .-> COORD
-    SERVICES <--> LLM
-    COORD --> STORE
-
-    classDef control fill:#2563eb,color:#fff,stroke:#1d4ed8
-    classDef native fill:#c2410c,color:#fff,stroke:#9a3412
-    classDef security fill:#15803d,color:#fff,stroke:#166534
-    classDef storage fill:#475569,color:#fff,stroke:#334155
-    classDef external fill:#7c3aed,color:#fff,stroke:#6d28d9
-
-    class ACCESS,KERNEL,DOMAIN,RUNTIME,SERVICES,WORKER,TOOLREG control
-    class ENGINE,DISPATCH,FILETOOLS,MUTATION,BASH,PARSER,EXEC,PIPE native
-    class GOV,REGISTRY,COORD,BINDING,SUPERVISOR security
-    class STORE,OS,WS,FS,CHILD,OVERLAY,TMP,JOURNAL storage
-    class CLIENT,ADMIN,LLM external
+    MODEL <--> PROVIDER
+    PLUG --> PLUGINS
+    EXEC --> WORKER
+    SUP --> ENGINE
+    SUP -. "signed evidence" .-> WRITER
 ```
 
 ---
@@ -962,7 +975,10 @@ flowchart LR
 
 外部文件不得在恢复时被重新读取并替换原有快照。
 
-SOUL 与 HEARTBEAT 文件必须经过受控导入或版本化读取。
+Bot 根目录的 `AGENTS.md`、`IDENTITY.md`、`SOUL.md`、`TOOLS.md`、`USER.md` 与 `MEMORY.md`
+在每次 Model Invocation Preparation 时经过有界、拒绝符号链接的受控读取，并冻结进 Model
+Request Snapshot；`HEARTBEAT.md` 在心跳 Admission 时受控读取并与 Gateway 固定的 `HEARTBEAT_OK`
+与只读安全策略组合。恢复过程不得重新读取外部文件替换已保存的请求或触发快照。
 
 Ownership Claim 使用已验证的配置版本。
 
@@ -3610,6 +3626,10 @@ Revocation 完成状态必须与实际关闭证据一致。
 
 不能保证撤销之前已经发生的副作用被回滚。
 
+### 44.2 Default Permission Profile
+
+Gateway 在 `system_state` 保存带递增 revision 的默认 Permission Profile，初始为 `{}`。默认档案只是新建 Bot 的创建模板：创建时未显式提供 `permissionProfile` 才复制，复制结果成为该 Bot 独立的不可变权限修订。默认档案变化不会改写已有 Bot；创建时显式提供的权限覆盖默认值。更新默认档案通过 Storage Write Command Queue 提交，并保留审计记录。Admin Socket 的 `GET/PATCH /api/permission-defaults` 管理该模板，`GET /api/permission-tools` 发布当前配置的内置工具、插件工具及 `bash_process` / `plugins` 权限范围，供 WebUI 与 JSON 编辑器之间同步展示。
+
 ---
 
 ## 45. Secret Broker
@@ -4938,6 +4958,8 @@ Cron 属于 P1。
 
 ## 59. Heartbeat
 
+当前实现使用 Gateway 内置心跳提示，结合对话和记忆判断是否需要报告。只读工具按 Bot 权限过滤，心跳不读取或创建工作区文件。周期任务通过 schedule 插件创建，绑定当前 Bot，审批后由 Writer 原子提交。下方早期文件读取方案已停用。
+
 ```mermaid
 flowchart TD
     TIMER["Heartbeat Interval"]
@@ -5945,12 +5967,22 @@ P0-A 只创建用到的路径。根级工作区统一管理 Node 锁文件和 Ty
 │
 ├── bots/
 │   ├── bot-a/
+│   │   ├── AGENTS.md
+│   │   ├── IDENTITY.md
+│   │   ├── MEMORY.md
 │   │   ├── SOUL.md
+│   │   ├── TOOLS.md
+│   │   ├── USER.md
 │   │   ├── HEARTBEAT.md
 │   │   └── workspace/
 │   │
 │   └── bot-b/
+│       ├── AGENTS.md
+│       ├── IDENTITY.md
+│       ├── MEMORY.md
 │       ├── SOUL.md
+│       ├── TOOLS.md
+│       ├── USER.md
 │       ├── HEARTBEAT.md
 │       └── workspace/
 │
@@ -7683,8 +7715,8 @@ DeepSeek Responses API 性能路径：OpenAI Responses adapter 现以严格 prov
 
 | ID | 优先级 | 计划 | 当前状态 | 依赖 / 顺序 | 完成验收条件 |
 |---|---|---|---|---|---|
-| GW-08 | P1 | 按 Native Execution 架构接入自研 Bash Tool：由 Tool Registry 注册，经现有 Agent Runtime、Worker、Native Bridge、Supervisor、Native Engine 和单一 Sandbox 执行 | 已接入并通过本轮验证；Bash crate 使用 OMP 派生 Parser/AST，不引入 OMP Runtime 或第二套 Sandbox | 当前已完成；兼容性继续按实际支持语法逐步扩展 | `qorkbot-bash` 与 Engine 离线 Rust 测试通过；模型发起的 Bash Tool 经 AgentLoop 到 Receipt adoption 端到端通过；普通模式与显式授权的外部进程模式均受限；权限撤销、取消关闭、输出与非零退出码可验证；未支持语法明确失败，不宣称完整 GNU Bash 兼容 |
-| GW-09 | P1 | 将自研 Bash Engine 完成到 Agent 日常可用水平：扩展 OMP Parser/AST 对应的 Shell 语义、变量与算术展开、条件/循环/函数、常用 Builtins、Pipeline/Redirection 和外部命令接入；保留显式权限、Sandbox 资源边界与明确不支持错误 | 进行中；默认 Rust 解释器支持整数算术/`for ((...))`、`case`（`;;`/`;&`/`;;&`）、`[[ ]]` 逻辑/字符串模式/数值比较子集、GNU 风格基础索引数组（复合/稀疏赋值、索引读写与追加、`[@]` 引用展开、元素计数、数组 for 循环及 `unset`、位置参数的 `"$@"`/`"$*"` 与数组 `[@]`/`[*]` 多字段展开及双引号前后缀拼接、函数内 `local name[=value]` 与 `local -a name[=value]` 局部变量/索引数组、OMP vars::shift 对应的位置参数移动（含默认/显式计数、--、零计数及越界状态）、OMP vars::set 对应的 set -- 位置参数替换（函数内执行后恢复调用者参数），并支持 OMP flow::return_ 对应的 return [n] 函数级控制流（退出当前函数而不退出整个脚本）、以及 OMP flow::break_ 对应的 break/continue 循环控制和嵌套层数；OMP io::read 可复用语义映射为 read [-r] [--] NAME、read -a ARRAY、IFS 拆分/转义/续行、EOF 状态与 stdin 游标；函数结束时恢复被遮蔽绑定）、`${var#pattern}`/`${var##pattern}`/`${var%pattern}`/`${var%%pattern}` 前后缀移除、`${var:offset:length}` 字符串切片、${var/pattern/replacement} 首个/全局/前缀/后缀替换及替换串 & 匹配文本展开；参数模式比较设有计算预算，负偏移按字符计数；数组和参数展开用例均加入 GNU Bash 差分，并通过真实 Gateway→Worker→Supervisor→Native Engine 只读 Sandbox / Receipt adoption 集成用例。本次新增 `local -a` 的 GNU Bash 差分 4/4、Native Rust workspace/toolchain 构建、根目录 `pnpm check` 与完整 Gateway 集成（51 文件、583 项）均通过；真实 Sandbox 用例验证局部数组初始化、字段边界及函数返回后的外层绑定恢复。通配符比较有计算预算并保留引用模式字面语义；既有 `[[ ]]`/`test`/`[` 文件条件通过共享 Native Engine workspace 安全打开并拒绝符号链接。本轮 printf 数值格式/宽度/精度/重放语义、read -d/-n/-N 与索引数组 unset 元素/全清空的 GNU Bash 差分、Bash crate 测试、pnpm check、Native toolchain 发布构建/Engine smoke 与 Gateway Sandbox E2E 通过；unset 支持 name[index]、name[@]/name[*]，稀疏槽位保留且显式拒绝非整数下标；printf %q 已按 OMP quote 语义实现并加入 GNU Bash 差分；%n、动态宽度、浮点转换仍未实现；%b 支持常用转义和 \c 截止；read 的 -t/-u/交互提示选项仍未实现；仍缺完整参数展开、更多内置命令及完整 Bash 语义；GNU 模式仍需 `bash_process` 权限 | GW-02；按 Agent 常见脚本语料逐项实现，不以 GNU 模式可用替代自研解释器完成 | Agent 常用命令和脚本语义有可复现的 GNU Bash 兼容矩阵；外部命令、管道、重定向和取消/超时均经过真实 Sandbox 验证；宿主文件不被 Bash overlay 持久修改；所有未实现语法明确报错；权限撤销和资源组关闭证据完整；不宣称完整 GNU Bash 兼容，除非兼容套件证明
+| GW-08 | P1 | 按 Native Execution 架构接入自研 Bash Tool：由 Tool Registry 注册，经现有 Agent Runtime、Worker、Native Bridge、Supervisor、Native Engine 和单一 Sandbox 执行 | 已接入并通过本轮验证；Bash crate 使用 QorkBot 派生 Parser/AST，不引入 QorkBot Runtime 或第二套 Sandbox | 当前已完成；兼容性继续按实际支持语法逐步扩展 | `qorkbot-bash` 与 Engine 离线 Rust 测试通过；模型发起的 Bash Tool 经 AgentLoop 到 Receipt adoption 端到端通过；普通模式与显式授权的外部进程模式均受限；权限撤销、取消关闭、输出与非零退出码可验证；未支持语法明确失败，不宣称完整 GNU Bash 兼容 |
+| GW-09 | P1 | 将自研 Bash Engine 完成到 Agent 日常可用水平：扩展 QorkBot Parser/AST 对应的 Shell 语义、变量与算术展开、条件/循环/函数、常用 Builtins、Pipeline/Redirection 和外部命令接入；保留显式权限、Sandbox 资源边界与明确不支持错误 | 进行中；默认 Rust 解释器支持整数算术/`for ((...))`、`case`（`;;`/`;&`/`;;&`）、`[[ ]]` 逻辑/字符串模式/数值比较子集、GNU 风格基础索引数组（复合/稀疏赋值、索引读写与追加、`[@]` 引用展开、元素计数、数组 for 循环及 `unset`、位置参数的 `"$@"`/`"$*"` 与数组 `[@]`/`[*]` 多字段展开及双引号前后缀拼接、函数内 `local name[=value]` 与 `local -a name[=value]` 局部变量/索引数组、QorkBot vars::shift 对应的位置参数移动（含默认/显式计数、--、零计数及越界状态）、QorkBot vars::set 对应的 set -- 位置参数替换（函数内执行后恢复调用者参数），并支持 QorkBot flow::return_ 对应的 return [n] 函数级控制流（退出当前函数而不退出整个脚本）、以及 QorkBot flow::break_ 对应的 break/continue 循环控制和嵌套层数；QorkBot io::read 可复用语义映射为 read [-r] [--] NAME、read -a ARRAY、IFS 拆分/转义/续行、EOF 状态与 stdin 游标；函数结束时恢复被遮蔽绑定）、`${var#pattern}`/`${var##pattern}`/`${var%pattern}`/`${var%%pattern}` 前后缀移除、`${var:offset:length}` 字符串切片、${var/pattern/replacement} 首个/全局/前缀/后缀替换及替换串 & 匹配文本展开；参数模式比较设有计算预算，负偏移按字符计数；数组和参数展开用例均加入 GNU Bash 差分，并通过真实 Gateway→Worker→Supervisor→Native Engine 只读 Sandbox / Receipt adoption 集成用例。本次新增 `local -a` 的 GNU Bash 差分 4/4、Native Rust workspace/toolchain 构建、根目录 `pnpm check` 与完整 Gateway 集成（51 文件、583 项）均通过；真实 Sandbox 用例验证局部数组初始化、字段边界及函数返回后的外层绑定恢复。通配符比较有计算预算并保留引用模式字面语义；既有 `[[ ]]`/`test`/`[` 文件条件通过共享 Native Engine workspace 安全打开并拒绝符号链接。本轮 printf 数值格式/宽度/精度/重放语义、read -d/-n/-N 与索引数组 unset 元素/全清空的 GNU Bash 差分、Bash crate 测试、pnpm check、Native toolchain 发布构建/Engine smoke 与 Gateway Sandbox E2E 通过；unset 支持 name[index]、name[@]/name[*]，稀疏槽位保留且显式拒绝非整数下标；printf %q 已按 QorkBot quote 语义实现并加入 GNU Bash 差分；%n、动态宽度、浮点转换仍未实现；%b 支持常用转义和 \c 截止；read 的 -t/-u/交互提示选项仍未实现；仍缺完整参数展开、更多内置命令及完整 Bash 语义；GNU 模式仍需 `bash_process` 权限 | GW-02；按 Agent 常见脚本语料逐项实现，不以 GNU 模式可用替代自研解释器完成 | Agent 常用命令和脚本语义有可复现的 GNU Bash 兼容矩阵；外部命令、管道、重定向和取消/超时均经过真实 Sandbox 验证；宿主文件不被 Bash overlay 持久修改；所有未实现语法明确报错；权限撤销和资源组关闭证据完整；不宣称完整 GNU Bash 兼容，除非兼容套件证明
 | GW-10 | P1 | 将客户端聊天入口统一为 QorkBot 自有请求与响应语义；Bot ID 使用资源路径，简化消息字段，并提供可读 JSON/SSE 结果 | 已实现 `POST /api/bots/:id/chat` 的 `message`、`requestId`、可选 `stream` 与 `{botId,runId,status,reply}`；`POST /messages` 也改用 `message`，历史修订可省略并由网关重试并发冲突；移除 `/v1/models` 与 `/v1/chat/completions` 入站路由和对应共享契约；Provider smoke、延迟基准、SDK 及文档迁至原生 API | 继续验证公开 API/SDK 合约，保持供应商协议只存在于 Gateway 出站模型适配器 | Client HTTP 与 Admin Socket 都使用 QorkBot 自有路径、camelCase 数据和清晰结果；同步/流式消息、幂等、并发 Admission、授权与错误语义均有测试；外部调用不依赖 OpenAI 请求字段 |
 | GW-01 | P0 | 完成 Ubuntu 26.04 生产 Gateway 集成基线：以真实配置启动 Gateway，覆盖 API、Admin、Provider、Worker、Supervisor、Native Engine 和 Store 的组合路径 | 2026-12-14 WSL2 Ubuntu 26.04 全量 `QORKBOT_NATIVE_INTEGRATION=1 pnpm test` 通过（Gateway 53 文件、633 项；SDK 9 项）；仍非完整发布主机验收 | 先确认可复现的 Linux 验收环境与配置 | 完整集成套件通过；启动、请求、停止和重启恢复均无未关闭进程、未决写入或数据不变量破坏 |
 | GW-02 | P0 | 验证 systemd/cgroup 执行生命周期、Launch Coordination、Launch Revocation 竞态与 Resource Closure | WSL2 真实 systemd/cgroup Integration 通过；全量套件覆盖正常成功、Bash 取消关闭、Worker/Supervisor 崩溃恢复、准备后启动前撤权、Gateway 重启与 Manual Review。生产主机及更多 launch 竞态矩阵仍未验收 | GW-01 | 在目标主机验证成功、取消、超时、撤权、启动失败和 Gateway 关闭场景；所有 Worker、Supervisor、Engine、cgroup 与临时资源均按预期关闭，未知结果进入恢复治理 |
@@ -7693,3 +7725,25 @@ DeepSeek Responses API 性能路径：OpenAI Responses adapter 现以严格 prov
 | GW-05 | P1 | 达成 S7 网关执行性能指标并验证模型流式延迟：优化 Read/Glob/Grep 全链路及写入排队；保留协议安全与执行治理语义 | WSL2/ext4、4 并发、每工具 1,000 样本正式基准已达门槛：Native Executor P95 Read/Glob/Grep 为 310.09/312.45/325.67 ms，事件循环 P95 为 1.87 ms；另一次同规模 Writer 诊断运行中 61,567 笔 Critical Transaction 聚合 P95 为 17.59 ms。完整执行关闭、资源组唯一、Receipt 采用/清理不变量通过。指标证明限于 WSL2；参考发布主机、真实 Provider 首字及完整流延迟仍未验收 | 每次优化后用相同基准、ext4 临时数据目录和固定并发复测；不得用短样本替代验收 | 参考环境下每工具至少 1,000 个测量样本；Warm Read/Glob/Grep Native Executor P95 均 <350ms，Critical Transaction P95 <20ms，Event Loop Delay P95 <20ms；执行、资源组、Receipt 清理不变量全部通过；模型首字和完整流按同模型/提示/协议报告并说明 Provider 波动 |
 | GW-06 | P1 | 完成 Provider Adapter 协议与真实上游验收，包括错误/拒绝/截断/工具调用/多模态内容边界及供应商兼容性 | Fixture 矩阵已有覆盖；2026-12-14 WSL2 全量 Gateway 回归 53/53 个文件、633/633 项，SDK 9/9 项通过；真实上游与非文本路径仍不完整 | GW-01；按每个已支持 Adapter 建立验收矩阵 | 所有已宣称支持的协议逐项通过完整帧、终态、usage、拒绝、不完整响应、工具调用及不支持内容拒绝测试；可用真实 Provider 成功完成 Gateway smoke，失败渠道明确记录，不宣称已验证 |
 | GW-07 | P0 | 完成发布主机安全与长稳验收：启用 AppArmor 的环境、参考 4 核/8 GiB/本地 SSD 主机、72 小时 Soak、备份/恢复和关闭流程 | 未完成 | GW-01 至 GW-06 的可发布候选 | AppArmor 实际 enforced；参考主机安全、资源、性能与恢复门均通过；72 小时运行无资源泄漏、队列持续增长、状态不变量破坏或未处置错误；发布检查单与证据归档齐全 |
+# Local memory
+
+The Gateway periodically processes completed interactive runs after five minutes of inactivity.
+It extracts durable notes with the bot's configured model, consolidates notes into a
+per-bot Markdown document and compact summary, and snapshots the summary on subsequent runs.
+The summary is historical data and is subject to the context budget. Existing manual and
+global memories remain separate. Failed extractions are retried after five minutes.
+Model calls reserve the configured maximum cost against the shared monthly budget before
+dispatch. Local call usage and unknown outcomes are recorded in SQLite.
+The first pass also processes existing completed runs. Generated content may be inaccurate
+and should be checked against current user instructions and workspace state.
+
+
+### Bot 所有权与人工审查
+
+Run 进入 manual_review 时释放 Bot 所有权和该 Run 的存储预留。后续请求可正常排队；旧 Run 的执行证据和审查记录保留，未知操作不会自动重放。管理员仅可在 Bot 空闲且恢复证据通过校验时重新取得所有权并恢复旧 Run。
+### Gateway 工具模式设置
+
+本地 Admin API 的 GET/PATCH /api/settings/tool-mode 读取和保存 tools.mode。保存时校验配置文件版本，重启 Gateway 后加载。实际能力仍由启动隔离探针、工作区配额和 Bot 权限决定。
+Bot 删除采用逻辑删除，保留工作区及未完成的恢复审查证据。活动 Run 仍阻止删除。
+
+Gateway 运行路径优化（当前工作区）：调度器使用游标范围扫描，SSE 合并同一轮事件通知；Bot 历史按调用序号读取工具状态。上下文拟合复用历史组计数，Run 与模型快照共用封套校验。工作区写入预检仅扫描目标 Bot，扫描中断或路径变化时拒绝，旧用量不能覆盖新记录。Writer 关闭共享同一操作。上述改动通过 Gateway TypeScript 静态检查，尚未完成性能和隔离环境动态验收。

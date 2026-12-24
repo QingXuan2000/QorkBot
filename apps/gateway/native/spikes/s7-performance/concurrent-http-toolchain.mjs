@@ -10,6 +10,7 @@ import path from 'node:path';
 import pino from 'pino';
 import { startGateway } from '../../../src/kernel/gateway.ts';
 import { NativeReadExecutor } from '../../../src/modules/execution/native-read-executor.ts';
+import { NativeMutationExecutor } from '../../../src/modules/execution/native-mutation-executor.ts';
 import { StorageWriteCommandQueue } from '../../../src/modules/store/storage-write-command-queue.ts';
 import { WorkerPool } from '../../../src/worker/pool.ts';
 import { WorkerProcessClient } from '../../../src/worker/client.ts';
@@ -27,12 +28,28 @@ const measured = Number(process.env.QORKBOT_S7_SAMPLES ?? 200);
 const statusPollMs = Number(process.env.QORKBOT_S7_STATUS_POLL_MS ?? 50);
 const contextResetEvery = Number(process.env.QORKBOT_S7_CONTEXT_RESET_EVERY ?? 0);
 const unknownUsageAlertCount = Number(process.env.QORKBOT_S7_UNKNOWN_USAGE_ALERTS ?? 0);
-const minimumAvailableBytes = 5_368_709_120;
+const supportedTools = ['read', 'glob', 'grep', 'write', 'edit', 'bash'];
+const TOOLS = (process.env.QORKBOT_S7_TOOLS ?? 'read,glob,grep').split(',').map((name) => name.trim()).filter(Boolean);
+if (TOOLS.length === 0 || new Set(TOOLS).size !== TOOLS.length || TOOLS.some((name) => !supportedTools.includes(name))) {
+  throw new Error('QORKBOT_S7_TOOLS must contain unique supported tools: ' + supportedTools.join(', '));
+}
+const mutationTools = TOOLS.some((name) => name === 'write' || name === 'edit');
+const toolMode = process.env.QORKBOT_S7_TOOL_MODE ?? (mutationTools ? 'sandboxed_mutation' : 'sandboxed_read');
+if (!['sandboxed_read', 'sandboxed_mutation'].includes(toolMode)) throw new Error('QORKBOT_S7_TOOL_MODE is invalid.');
+if (mutationTools && toolMode !== 'sandboxed_mutation') throw new Error('Write/Edit soak requires QORKBOT_S7_TOOL_MODE=sandboxed_mutation.');
+if (toolMode === 'sandboxed_mutation' && !process.env.QORKBOT_S7_DATA_DIR?.startsWith('/')) {
+  throw new Error('Mutation soak requires an absolute ext4 project-quota QORKBOT_S7_DATA_DIR.');
+}
+const minimumAvailableBytes = Number(process.env.QORKBOT_S7_MIN_AVAILABLE_BYTES ?? 5_368_709_120);
+const minimumFreeDiskBytes = Number(process.env.QORKBOT_S7_MIN_FREE_DISK_BYTES ?? minimumAvailableBytes);
+if (!Number.isSafeInteger(minimumAvailableBytes) || minimumAvailableBytes < 1
+  || !Number.isSafeInteger(minimumFreeDiskBytes) || minimumFreeDiskBytes < 1) throw new Error('Invalid disk reserve.');
 if (!Number.isSafeInteger(contextResetEvery) || contextResetEvery < 0) throw new Error('Invalid context reset interval.');
 if (!Number.isSafeInteger(unknownUsageAlertCount) || unknownUsageAlertCount < 0 || unknownUsageAlertCount > 100_000) {
   throw new Error('Invalid synthetic unknown-usage alert count.');
 }
-const dataDir = await mkdtemp(path.join(homedir(), '.qorkbot-s7-http-native-'));
+const externalDataDir = process.env.QORKBOT_S7_DATA_DIR?.startsWith('/') ? path.resolve(process.env.QORKBOT_S7_DATA_DIR) : undefined;
+const dataDir = externalDataDir ?? await mkdtemp(path.join(homedir(), '.qorkbot-s7-http-native-'));
 const workspaceRoot = path.join(dataDir, 'workspaces');
 const outputPath = path.resolve(process.argv[2] ?? path.join(dir,
   'results-wsl-http-full-toolchain-concurrent-' + concurrency + '-' + new Date().toISOString().slice(0, 10) + '.json'));
@@ -143,6 +160,15 @@ NativeReadExecutor.prototype.execute = async function(input) {
     return result;
   });
 };
+const nativeMutationExecute = NativeMutationExecutor.prototype.execute;
+NativeMutationExecutor.prototype.execute = async function(input) {
+  return toolCallStorage.run(input.toolCallId, async () => {
+    const started = process.hrtime.bigint();
+    const result = await nativeMutationExecute.call(this, input);
+    nativeExecutorSamples.set(input.toolCallId, Number(process.hrtime.bigint() - started) / 1e6);
+    return result;
+  });
+};
 function waitForQueueDrain(botId, afterGeneration, timeoutMs) {
   const currentGeneration = queueDrainGenerations.get(botId) ?? 0;
   if (currentGeneration > afterGeneration && queueDrainPromises.get(botId)) {
@@ -186,7 +212,7 @@ function queueExcludedByTool(samples) {
     if (typeof row.toolCallId !== 'string' || !Number.isFinite(body) || !Number.isFinite(row.wallMs)) continue;
     queueByCall.set(row.toolCallId, (queueByCall.get(row.toolCallId) ?? 0) + Math.max(0, row.wallMs - body));
   }
-  return Object.fromEntries(['read', 'glob', 'grep'].map((tool) => {
+  return Object.fromEntries(TOOLS.map((tool) => {
     const values = samples.filter((sample) => sample.tool === tool).map((sample) =>
       Math.max(0, sample.nativeToolExecutionMs - (queueByCall.get(sample.toolCallId) ?? 0)));
     return [tool, summarize(values)];
@@ -300,13 +326,16 @@ async function seed() {
   await mkdir(workspaceRoot, { recursive: true });
   for (let lane = 0; lane < concurrency; lane++) {
     const ws = path.join(workspaceRoot, 'lane-' + lane);
-    await mkdir(ws);
+    await mkdir(ws, { recursive: true });
     for (let i = 0; i < 1000; i++) {
       const bytes = i === 999 ? 65536 : i < 21 ? 32768 : 16384;
       const content = Buffer.alloc(bytes, 0x61);
       for (let offset = 4095; offset < bytes; offset += 4096) content[offset] = 10;
       if (i === 399) Buffer.from('UNIQUE_CRASH_MARKER').copy(content, 0);
       await writeFile(path.join(ws, 'fixture-' + String(i).padStart(4, '0') + '.txt'), content, { mode: 0o400 });
+    }
+    for (const tool of ['write', 'edit']) {
+      if (TOOLS.includes(tool)) await writeFile(path.join(ws, 'mutation-' + tool + '.txt'), 'before\n', { mode: 0o600 });
     }
     await writeFile(path.join(ws, '.ignore'), 'fixture-04*.txt\nfixture-05*.txt\nfixture-06*.txt\nfixture-07*.txt\nfixture-08*.txt\nfixture-09*.txt\n', { mode: 0o400 });
   }
@@ -332,7 +361,7 @@ async function seed() {
       db.prepare("INSERT INTO api_keys(id,principal_id,key_hash,status) VALUES (?, ?, ?,'active')")
         .run(randomUUID(), principalId, createHash('sha256').update(key).digest('hex'));
     });
-    store.transaction((db) => runtime.createBotInTransaction(db, "s7-http-admin", { id: botId, name: botId, workspacePath: path.join(workspaceRoot, "lane-" + lane), model: "default", permissionProfile: { tools: { read: true, glob: true, grep: true } } }));
+    store.transaction((db) => runtime.createBotInTransaction(db, "s7-http-admin", { id: botId, name: botId, workspacePath: path.join(workspaceRoot, "lane-" + lane), model: "default", permissionProfile: { tools: Object.fromEntries(TOOLS.map((tool) => [tool, true])) } }));
     keys.set(botId, key);
   }
   if (unknownUsageAlertCount > 0) {
@@ -374,7 +403,7 @@ function makeAdapter() {
   return scriptedAdapter('s7-http-native', async function* (request) {
     const latestUser = request.messages.filter((m) => m.role === 'user').at(-1);
     const prompt = latestUser?.content.map((p) => p.type === 'text' ? p.text : '').join(' ') ?? '';
-    const tool = /tool=(read|glob|grep)/.exec(prompt)?.[1];
+    const tool = /tool=(read|glob|grep|write|edit|bash)/.exec(prompt)?.[1];
     adapterObservations.push({ invocationId: request.invocationId, prompt: prompt.slice(0, 200),
       roles: request.messages.map((message) => ({ role: message.role, contentTypes: message.content.map((part) => part.type) })) });
     if (adapterObservations.length > 8) adapterObservations.shift();
@@ -386,7 +415,10 @@ function makeAdapter() {
       yield { type: 'text', text: 'HTTP Native benchmark completed.' };
     } else {
       const args = tool === 'read' ? { path: 'fixture-0999.txt' }
-        : tool === 'glob' ? { pattern: 'fixture-00[0-9][0-9].txt' } : { pattern: 'UNIQUE_CRASH_MARKER' };
+        : tool === 'glob' ? { pattern: 'fixture-00[0-9][0-9].txt' }
+        : tool === 'grep' ? { pattern: 'UNIQUE_CRASH_MARKER' }
+        : tool === 'bash' ? { command: "printf 'qorkbot soak bash\\n'" }
+        : { path: 'mutation-' + tool + '.txt', content: 'qorkbot soak ' + tool + ' ' + request.invocationId + '\n' };
       yield { type: 'tool', id: 'tool-' + request.invocationId, name: tool, arguments: args };
     }
     yield { type: 'usage', usage: fixtureUsage };
@@ -514,9 +546,9 @@ async function main() {
   const keys = await seed();
   gateway = await startGateway({
     config: { server: { host: '127.0.0.1', port: 0 }, dataDir, logLevel: 'silent', default_provider: 'mock',
-      workspace: { global: { min_free_disk_bytes: minimumAvailableBytes } },
+      workspace: { global: { min_free_disk_bytes: minimumFreeDiskBytes } },
       providers: { mock: { api_mode: 'mock', models: { default: {} }, default_model: 'default', models_discovered: false, priority: 100 } },
-      tools: { mode: 'sandboxed_read' } },
+      tools: { mode: toolMode } },
     logger: pino({ level: 'silent' }), authorizeAdministrator: (id) => {
       if (!['s7-http-admin', 'local-admin'].includes(id)) throw new Error('not_admin');
     }, adapterOverride: makeAdapter(),
@@ -528,7 +560,7 @@ async function main() {
     const { runSoak } = await import('./http-soak.mjs');
     collectingDiagnostics = phaseDiagnostics;
     return runSoak({ dataDir, seconds: Number(process.env.QORKBOT_S7_SOAK_SECONDS), outputPath, concurrency, contextResetEvery,
-      scenario: { unknownUsageAlertCount },
+      scenario: { unknownUsageAlertCount, tools: TOOLS },
       minimumAvailableBytes,
       signal: soakAbort.signal, phaseSnapshot: soakPhaseSnapshot, finalSnapshot: () => ({
         writerCommandStages: summarizeWriterCommandStages(),
@@ -547,7 +579,7 @@ async function main() {
   delay.enable();
   const eventLoopDelayByTool = {};
   try {
-    for (const tool of ['read', 'glob', 'grep']) {
+    for (const tool of TOOLS) {
       for (let wave = 0; wave < warmup + measured; wave++) {
       collectingDiagnostics = wave >= warmup;
       activeTool = tool;
@@ -573,24 +605,25 @@ async function main() {
   const queueExcludedNativeExecutorMs = queueExcludedByTool(samples);
   const criticalTransactionMs = summarizeCriticalTransactions();
   const writerCommandStages = summarizeWriterCommandStages();
-  const byTool = Object.fromEntries(["read", "glob", "grep"].map((tool) => {
+  const byTool = Object.fromEntries(TOOLS.map((tool) => {
     const rows = samples.filter((sample) => sample.tool === tool);
     return [tool, { admissionLatencyMs: summarize(rows.map((sample) => sample.admissionMs)),
       nativeExecutorMs: summarize(rows.map((sample) => sample.nativeToolExecutionMs)),
       nativeLifecycleMs: summarize(rows.map((sample) => sample.nativeLifecycleMs)),
       httpEndToEndLatencyMs: summarize(rows.map((sample) => sample.endToEndMs)) }];
   }))
-  const expected = concurrency * 3 * (warmup + measured)
+  const expected = concurrency * TOOLS.length * (warmup + measured)
   const invariants = { expectedExecutions: expected, actualExecutions: Number(counts.count),
     uniqueResourceGroups: Number(counts.groups), closedSucceeded: Number(counts.closed), adoptedAndCleaned: Number(counts.receipts) }
-  const targets = { allNativeExecutorP95Below350ms: ["read", "glob", "grep"].every((name) => byTool[name].nativeExecutorMs.p95Ms < 350),
+  const targets = { allNativeExecutorP95Below350ms: TOOLS.every((name) => byTool[name].nativeExecutorMs.p95Ms < 350),
     ...(criticalTransactionMs ? { criticalTransactionP95Below20ms: criticalTransactionMs.overall.p95Ms < 20,
       allCriticalOperationP95Below20ms: Object.values(criticalTransactionMs.byOperation).every((metric) => metric.p95Ms < 20) } : {}),
     everyExecutionClosedAndReceiptCleaned: invariants.actualExecutions === expected
       && invariants.uniqueResourceGroups === expected && invariants.closedSucceeded === expected && invariants.adoptedAndCleaned === expected }
   const output = { schemaVersion: 1, startedAt: new Date().toISOString(),
     host: { release: release(), node: process.version, cpuCount: cpus().length, memoryGiB: totalmem() / 1024 ** 3, filesystem: fstype },
-    method: { path: 'Gateway HTTP -> Admission -> AgentLoop -> NativeReadExecutor -> Worker/Supervisor/Engine -> Receipt -> Settlement',
+    method: { path: 'Gateway HTTP -> Admission -> AgentLoop -> Native ' + (mutationTools ? 'Mutation/Read' : 'Read') + 'Executor -> Worker/Supervisor/Engine -> Receipt -> Settlement',
+      tools: TOOLS, toolMode,
       concurrency, warmupWaves: warmup, measuredWaves: measured, workerPoolSize: 4, mockedProvider: true, phaseDiagnostics,
       completionObserver: 'in-process AgentLoop Promise; direct Store state assertion',
       engineBinaryFilesystem: (await import('node:child_process')).execFileSync('/usr/bin/findmnt', ['-T', engineBinaryPath, '-no', 'FSTYPE'], { encoding: 'utf8' }).trim() },
@@ -623,5 +656,5 @@ finally {
   if (gateway) await gateway.stop().catch(() => undefined);
   if (originalEngineBinaryPath === undefined) delete process.env.QORKBOT_ENGINE_BINARY_PATH;
   else process.env.QORKBOT_ENGINE_BINARY_PATH = originalEngineBinaryPath;
-  await rm(dataDir, { recursive: true, force: true });
+  if (!externalDataDir) await rm(dataDir, { recursive: true, force: true }).catch(() => undefined);
 }

@@ -200,7 +200,9 @@ impl SandboxExecutionProfile {
         if !self.process.no_new_privileges || !self.process.isolated_pid_namespace {
             return Err(ProfileError("required_process_isolation_missing"));
         }
-        if self.network.mode != "none" || !self.network.independent_namespace {
+        let isolated = self.network.mode == "none" && self.network.independent_namespace;
+        let shared = self.network.mode == "full" && !self.network.independent_namespace;
+        if !isolated && !shared {
             return Err(ProfileError("network_profile_not_isolated"));
         }
         let r = &self.resources;
@@ -392,6 +394,14 @@ mod tests {
     fn rejects_policy_expansion_and_invalid_paths() {
         let mut profile = valid_profile();
         profile.network.mode = "full".into();
+        assert_eq!(
+            profile.validate().unwrap_err().0,
+            "network_profile_not_isolated"
+        );
+        profile.network.independent_namespace = false;
+        profile.validate().unwrap();
+        profile = valid_profile();
+        profile.network.mode = "restricted".into();
         assert_eq!(
             profile.validate().unwrap_err().0,
             "network_profile_not_isolated"

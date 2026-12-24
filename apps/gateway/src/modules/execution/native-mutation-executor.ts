@@ -51,10 +51,11 @@ export class NativeMutationExecutor {
   }
 
   private executionWorkspaceRequest(toolCallId: string): { botId: string; workspacePath: string; maximumTemporaryGrowthBytes: number } | undefined {
-    const row = this.store.read((db) => db.prepare('SELECT t.bot_id AS botId,t.arguments,b.workspace_path AS workspacePath FROM tool_calls t JOIN bots b ON b.id=t.bot_id WHERE t.id=?')
-      .get(toolCallId) as { botId: string; arguments: string; workspacePath: string } | undefined);
+    const row = this.store.read((db) => db.prepare('SELECT t.bot_id AS botId,t.tool_name AS toolName,t.arguments,b.workspace_path AS workspacePath FROM tool_calls t JOIN bots b ON b.id=t.bot_id WHERE t.id=?')
+      .get(toolCallId) as { botId: string; toolName: string; arguments: string; workspacePath: string } | undefined);
     if (!row || typeof row.workspacePath !== 'string') return undefined;
     try {
+      if (row.toolName === 'edit') return { botId: row.botId, workspacePath: row.workspacePath, maximumTemporaryGrowthBytes: 65_536 };
       const arguments_ = JSON.parse(row.arguments) as { content?: unknown };
       if (typeof arguments_.content !== 'string') return undefined;
       const maximumTemporaryGrowthBytes = Buffer.byteLength(arguments_.content, 'utf8');

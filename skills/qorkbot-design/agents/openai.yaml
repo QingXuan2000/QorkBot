@@ -1,0 +1,4 @@
+interface:
+  display_name: "QorkBot Web 设计系统"
+  short_description: "复用 QorkBot 灰阶主题、连续圆角和自适应交互，构建或审查 Web 界面"
+  default_prompt: "使用 $qorkbot-design 创建与 QorkBot 一致的响应式页面，并验证深浅主题和键盘操作。"

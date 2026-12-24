@@ -10,6 +10,18 @@ assert.equal(result.enforcement, 'unavailable')
 assert.equal(result.profileDigest.length, 64)
 assert.equal(result.profileDigest, createHash('sha256').update(JSON.stringify(profile)).digest('hex'))
 assert.equal(result.profile.network.mode, 'none')
-assert.throws(() => validateSandboxProfile(JSON.stringify({ ...profile, network: { mode: 'full', independentNamespace: false } })), /network_profile_not_isolated/)
+assert.equal(result.profile.network.independentNamespace, true)
+const shared = { mode: 'full', independentNamespace: false }
+const explicit = JSON.parse(validateSandboxProfile(JSON.stringify({ ...profile, network: shared })))
+assert.deepEqual(explicit.profile.network, shared)
+assert.notEqual(explicit.profileDigest, result.profileDigest)
+assert.equal(explicit.enforcement, 'unavailable')
+for (const network of [
+  { mode: 'full', independentNamespace: true },
+  { mode: 'none', independentNamespace: false },
+  { mode: 'restricted', independentNamespace: true },
+]) {
+  assert.throws(() => validateSandboxProfile(JSON.stringify({ ...profile, network })), /network_profile_not_isolated/)
+}
 assert.equal(nativeBackendStatus(), 'unavailable')
 process.stdout.write('Native binding passed: profile validation, digest, error conversion, fail-closed backend status.\n')

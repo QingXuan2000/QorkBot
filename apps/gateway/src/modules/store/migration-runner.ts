@@ -45,7 +45,11 @@ export function applyMigrations(database: Database, migrations: readonly Migrati
       throw new Error(`Migration ledger is missing version ${index + 1} before version ${row.version}.`);
     }
     const checksum = migrationChecksum(migration);
-    if (row.name !== migration.name || row.checksum !== checksum) {
+    // v44 originally rounded the clock down to seconds when detaching a Run.
+    // Accept its exact historical checksum for databases that already applied it.
+    const priorV44 = row.version === 44 && migration.name === 'detach-reviewed-runs'
+      && row.checksum === '9ff849dfa0c35e1f22d9e1aabc1a195877ad85cbb29b6571dd0214dedd8bb658';
+    if (row.name !== migration.name || row.checksum !== checksum && !priorV44) {
       throw new Error(`Migration checksum mismatch for version ${row.version} (${row.name}).`);
     }
   }

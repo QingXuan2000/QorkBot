@@ -35,7 +35,32 @@ const configSchema = z.strictObject({
   logLevel: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'silent']).default('info'),
   default_provider:z.string().regex(/^[a-z][a-z0-9._-]{0,63}$/).default('mock'),
   providers:providersSchema.default({mock:{api_mode:'mock',models:{default:{}},default_model:'default',models_discovered:false,priority:100}}),
-  tools: z.strictObject({ mode: z.enum(['mock', 'sandboxed_read', 'sandboxed_mutation', 'disabled']).default('mock') }).default({ mode: 'mock' }),
+  tools: z.strictObject({
+    mode: z.enum(['mock', 'sandboxed_read', 'sandboxed_mutation', 'disabled']).default('mock'),
+    shellFilesystem: z.enum(['workspace', 'host']).default('workspace'),
+    plugins: z.strictObject({
+      search: z.strictObject({
+        enabled: z.boolean().default(true),
+        endpoint: z.string().url().optional(),
+      }).optional(),
+      fetch: z.strictObject({
+        enabled: z.boolean().default(true),
+        allowPrivateNetwork: z.boolean().default(false),
+      }).optional(),
+      skills: z.strictObject({
+        directories: z.array(z.string().min(1).max(512)).max(16).default([]),
+        approved_sha256: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(1024).default([]),
+      }).optional(),
+      mcpServers: z.array(z.strictObject({
+        name: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
+        command: z.string().min(1).max(512),
+        args: z.array(z.string().max(256)).max(32).default([]),
+      })).max(16).optional(),
+      terminal: z.strictObject({
+        enabled: z.boolean().default(true),
+      }).optional(),
+    }).optional(),
+  }).default({ mode: 'mock', shellFilesystem: 'workspace' }),
   storage: z.strictObject({
     control_plane: z.strictObject({
       run_reservation_bytes: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).default(536_870_912),
@@ -80,7 +105,10 @@ const configSchema = z.strictObject({
   }),
 });
 
-export type GatewayConfig = Omit<z.infer<typeof configSchema>, 'workspace' | 'storage' | 'retention'> & {
+export type GatewayConfig = Omit<z.infer<typeof configSchema>, 'workspace' | 'storage' | 'retention' | 'tools'> & {
+  tools: Omit<z.infer<typeof configSchema>['tools'], 'shellFilesystem'> & {
+    shellFilesystem?: z.infer<typeof configSchema>['tools']['shellFilesystem'];
+  };
   workspace?: z.infer<typeof configSchema>['workspace'];
   storage?: z.infer<typeof configSchema>['storage'];
   retention?: z.infer<typeof configSchema>['retention'];
@@ -149,6 +177,11 @@ export async function loadConfig(options: LoadConfigOptions = {}): Promise<Gatew
   }
 
   const raw = document as Record<string, unknown>;
+  // Old installations may retain this setting. Shell networking now requires
+  // approval for each request and never inherits the legacy setting.
+  const rawTools = raw.tools && typeof raw.tools === 'object' && !Array.isArray(raw.tools)
+    ? { ...raw.tools as Record<string, unknown> } : raw.tools;
+  if (rawTools && typeof rawTools === 'object' && !Array.isArray(rawTools)) delete (rawTools as Record<string, unknown>).bashNetwork;
   const rawServer = typeof raw.server === 'object' && raw.server !== null
     ? raw.server as Record<string, unknown>
     : {};
@@ -156,6 +189,7 @@ export async function loadConfig(options: LoadConfigOptions = {}): Promise<Gatew
   const rawDefaultProvider=raw.default_provider??(Object.keys(rawProviders).length===1?Object.keys(rawProviders)[0]:undefined);
   const parsed = configSchema.safeParse({
     ...raw,
+    ...(rawTools !== undefined ? { tools: rawTools } : {}),
     providers: rawProviders,
     ...(rawDefaultProvider!==undefined?{default_provider:rawDefaultProvider}:{}),
     server: {

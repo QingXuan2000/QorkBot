@@ -26,7 +26,7 @@ export class ModelPricingCatalog {
     if (!/^[A-Z]{3}$/.test(currency)) throw new TypeError('Pricing currency must be an ISO-style three-letter code.');
     const now=this.now(),effectiveAt=input.effectiveAt??now;
     if (!Number.isSafeInteger(effectiveAt)||effectiveAt<0) throw new RangeError('Pricing effectiveAt must be a non-negative timestamp.');
-    const channelModel=db.prepare('SELECT 1 FROM channel_models WHERE id=?').get(input.channelModelId);
+    const channelModel=db.prepare('SELECT 1 FROM channel_models cm JOIN channels c ON cm.channel_id=c.id JOIN logical_models lm ON cm.logical_model_id=lm.id WHERE cm.id=? AND cm.deleted_at IS NULL AND c.deleted_at IS NULL AND lm.deleted_at IS NULL').get(input.channelModelId);
     if(!channelModel)throw new Error('Channel Model does not exist.');
     const revision=Number(db.prepare('SELECT COALESCE(MAX(revision),0)+1 AS n FROM model_pricings WHERE channel_model_id=?').get(input.channelModelId)?.n);
     db.prepare(`INSERT INTO model_pricings(channel_model_id,revision,currency,input_micros_per_million,output_micros_per_million,cached_input_micros_per_million,effective_at,created_at)

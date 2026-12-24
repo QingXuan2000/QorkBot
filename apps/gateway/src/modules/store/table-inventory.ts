@@ -1,5 +1,7 @@
 export type TableStage = 'A2' | 'A3' | 'A4' | 'A5' | 'A6' | 'P0-C' | 'P0-D' | 'P0-E' | 'B1' | 'B2' | 'B3' | 'B5' | 'C1' | 'C3' | 'S7';
 
+// v39 adds deleted_at to logical_models, channels, channel_models, api_keys and secret_refs.
+// Full database backups restore these markers with their original rows.
 export const p0TableInventory = [
   { name: 'bots', stage: 'A2' },
   { name: 'messages', stage: 'A2' },
@@ -44,8 +46,13 @@ export const p0TableInventory = [
   { name: 'model_pricings', stage: 'P0-E' },
   { name: 'storage_commit_ledger', stage: 'S7' },
   { name: 'model_invocation_response_staging', stage: 'S7' },
+  { name: 'model_budget_periods', stage: 'S7' },
+  { name: 'local_memory_calls', stage: 'S7' },
+  { name: 'local_memory_extractions', stage: 'S7' },
+  { name: 'local_memory_summaries', stage: 'S7' },
+  { name: 'tool_permission_grants', stage: 'S7' },
 ] as const satisfies readonly { name: string; stage: TableStage }[];
 
-if (p0TableInventory.length !== 43 || new Set(p0TableInventory.map((table) => table.name)).size !== 43) {
-  throw new Error('The P0 and S7 table inventory must contain exactly 43 unique tables.');
+if (p0TableInventory.length !== 48 || new Set(p0TableInventory.map((table) => table.name)).size !== 48) {
+  throw new Error('The P0 and S7 table inventory must contain exactly 48 unique tables.');
 }

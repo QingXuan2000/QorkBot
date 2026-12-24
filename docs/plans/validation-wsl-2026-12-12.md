@@ -76,7 +76,7 @@ Installed the Ubuntu quota-tools package in the WSL test environment. On a dispo
 
 ### Bash printf -v Gateway verification — 2026-12-14
 
-The self-authored evaluator now supports OMP-informed printf -v assignments to scalar names, numeric indexed-array elements and an existing array's element zero while preserving other elements. GNU Bash differential cases passed, and a real Gateway-to-Native Sandbox E2E compared the formatted scalar and array results against /bin/bash. Offline Native Rust workspace tests passed 100 tests. This does not close the remaining Bash compatibility or performance work.
+The self-authored evaluator now supports QorkBot-informed printf -v assignments to scalar names, numeric indexed-array elements and an existing array's element zero while preserving other elements. GNU Bash differential cases passed, and a real Gateway-to-Native Sandbox E2E compared the formatted scalar and array results against /bin/bash. Offline Native Rust workspace tests passed 100 tests. This does not close the remaining Bash compatibility or performance work.
 
 ### Bash conditional variable-existence test — 2026-12-14
 
@@ -589,7 +589,7 @@ WSL2 Ubuntu 26.04、ext4、4 并发、20 波预热、每种工具 250 测量波�
 
 ### 2026-12-13 Bash Engine Gateway 集成复验
 
-你提供的 `OMP Bash/qorkbot-bash` 与 Gateway 内 `apps/gateway/native/crates/bash` 共 29 个文件；27 个文件内容相同。Gateway 版本保留 Rust workspace 元数据，并额外提供只在受控 Bash overlay 下启用的重定向 Host 接口。Engine 通过本地 Cargo path dependency 使用该 crate，Gateway 已将 `bash` 注册为工具并接入 AgentLoop、Worker、Native Bridge、Supervisor、Sandbox、Engine 与 Receipt adoption。离线 `cargo test --offline --locked -p qorkbot-bash -p qorkbot-engine` 通过：Bash 57 个库测试、3 个兼容性测试、2 个 doctest；Engine 7 个库测试、19 个主程序测试。设置 `QORKBOT_NATIVE_INTEGRATION=1` 后，Gateway Bash 重点集成测试 4/4 通过：模型发起并采用 Receipt、读模式与非零退出码、进程中断和 cgroup 关闭、授权撤销后的执行关闭。测试证明当前已接入路径，不代表 GNU Bash 完整兼容或所有生产主机安全门已通过。
+你提供的 `QorkBot Bash/qorkbot-bash` 与 Gateway 内 `apps/gateway/native/crates/bash` 共 29 个文件；27 个文件内容相同。Gateway 版本保留 Rust workspace 元数据，并额外提供只在受控 Bash overlay 下启用的重定向 Host 接口。Engine 通过本地 Cargo path dependency 使用该 crate，Gateway 已将 `bash` 注册为工具并接入 AgentLoop、Worker、Native Bridge、Supervisor、Sandbox、Engine 与 Receipt adoption。离线 `cargo test --offline --locked -p qorkbot-bash -p qorkbot-engine` 通过：Bash 57 个库测试、3 个兼容性测试、2 个 doctest；Engine 7 个库测试、19 个主程序测试。设置 `QORKBOT_NATIVE_INTEGRATION=1` 后，Gateway Bash 重点集成测试 4/4 通过：模型发起并采用 Receipt、读模式与非零退出码、进程中断和 cgroup 关闭、授权撤销后的执行关闭。测试证明当前已接入路径，不代表 GNU Bash 完整兼容或所有生产主机安全门已通过。
 
 ### 2026-12-13 全仓集成回归
 
@@ -688,47 +688,47 @@ Grep 搜索改为每次执行只安全打开一次 workspace 根目录，并对�
 
 ### 2026-12-14 Bash 函数局部变量
 
-参考 OMP 的函数局部作用域栈与 local shadowing 语义，将必要行为映射到 QorkBot 的现有变量/数组状态：函数执行时建立局部帧，local 声明时保存同名外层标量或数组并创建局部绑定，嵌套函数按动态可见性读取，返回时恢复遮蔽前绑定。先前已支持函数内标量 `local name[=value]`；本轮加入 `local -a name[=value]`，可创建空局部索引数组或由单一初值构成的局部数组；函数结束后恢复被遮蔽的外层标量/数组。GNU Bash 差分新增声明与初始化场景，4/4 通过；真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox / Receipt adoption 用例覆盖数组字段边界及返回后的外层变量恢复。Native Rust workspace 测试、toolchain 发布构建、artifact 校验与 Engine smoke、根目录 `pnpm check` 通过；完整 Gateway 集成 51/51 文件、583/583 项通过，SDK 9/9 项通过。该实现只覆盖所述 local 形式，不表示支持 `local` 的完整 Bash 属性/选项语义。
+参考 QorkBot 的函数局部作用域栈与 local shadowing 语义，将必要行为映射到 QorkBot 的现有变量/数组状态：函数执行时建立局部帧，local 声明时保存同名外层标量或数组并创建局部绑定，嵌套函数按动态可见性读取，返回时恢复遮蔽前绑定。先前已支持函数内标量 `local name[=value]`；本轮加入 `local -a name[=value]`，可创建空局部索引数组或由单一初值构成的局部数组；函数结束后恢复被遮蔽的外层标量/数组。GNU Bash 差分新增声明与初始化场景，4/4 通过；真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox / Receipt adoption 用例覆盖数组字段边界及返回后的外层变量恢复。Native Rust workspace 测试、toolchain 发布构建、artifact 校验与 Engine smoke、根目录 `pnpm check` 通过；完整 Gateway 集成 51/51 文件、583/583 项通过，SDK 9/9 项通过。该实现只覆盖所述 local 形式，不表示支持 `local` 的完整 Bash 属性/选项语义。
 
 
 ### 2026-12-14 Bash shift 位置参数移动
 
-参考 OMP crates/shell/src/bash/vm/builtins/vars.rs 的 shift 行为，QorkBot 复用相同的位置参数移除与越界判断语义，并操作现有函数调用参数向量；支持默认移动 1 项、shift n、shift -- n 与 shift 0。计数超过当前参数数时返回状态 1；非数字/多个计数明确报 unsupported，不伪装成完整 Bash 诊断。GNU Bash 差分新增默认移动、显式计数、--、零计数及越界状态场景并通过；Native Bash crate 57 个单测、4 个兼容/边界测试、2 个 doctest 通过，Native toolchain 测试/发布构建、artifact 校验及 Engine smoke 通过，根目录 pnpm check 通过。真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption 集成用例通过 1/1，验证 shift 后带空格的参数仍以独立字段展开。
+参考 QorkBot crates/shell/src/bash/vm/builtins/vars.rs 的 shift 行为，QorkBot 复用相同的位置参数移除与越界判断语义，并操作现有函数调用参数向量；支持默认移动 1 项、shift n、shift -- n 与 shift 0。计数超过当前参数数时返回状态 1；非数字/多个计数明确报 unsupported，不伪装成完整 Bash 诊断。GNU Bash 差分新增默认移动、显式计数、--、零计数及越界状态场景并通过；Native Bash crate 57 个单测、4 个兼容/边界测试、2 个 doctest 通过，Native toolchain 测试/发布构建、artifact 校验及 Engine smoke 通过，根目录 pnpm check 通过。真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption 集成用例通过 1/1，验证 shift 后带空格的参数仍以独立字段展开。
 
 
 ### 2026-12-14 Bash 函数 return 控制流
 
-参考 OMP crates/shell/src/bash/vm/builtins/flow.rs 的 return_ 控制流语义，为解释器增加 return [n]：带状态参数时函数调用保留低 8 位退出状态；省略参数时沿用函数内上一条命令状态。return 从当前函数体退出并传播到顺序命令、条件分支、case、for/while 循环；嵌套函数返回只结束内层函数，函数外使用 return 明确报 unsupported。GNU Bash 差分覆盖显式/隐式状态、函数嵌套、条件/循环退出，兼容套件通过；Bash crate 57 个单测、4 个兼容/边界测试、2 个 doctest 通过，根目录 pnpm check 通过。重建 Native toolchain 后发布构建、产物校验和 Engine smoke 通过；真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption 用例 1/1 通过，检查函数 return 不执行后续命令并返回状态 8。
+参考 QorkBot crates/shell/src/bash/vm/builtins/flow.rs 的 return_ 控制流语义，为解释器增加 return [n]：带状态参数时函数调用保留低 8 位退出状态；省略参数时沿用函数内上一条命令状态。return 从当前函数体退出并传播到顺序命令、条件分支、case、for/while 循环；嵌套函数返回只结束内层函数，函数外使用 return 明确报 unsupported。GNU Bash 差分覆盖显式/隐式状态、函数嵌套、条件/循环退出，兼容套件通过；Bash crate 57 个单测、4 个兼容/边界测试、2 个 doctest 通过，根目录 pnpm check 通过。重建 Native toolchain 后发布构建、产物校验和 Engine smoke 通过；真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption 用例 1/1 通过，检查函数 return 不执行后续命令并返回状态 8。
 
 
 ### 2026-12-14 Bash break 与 continue 循环控制
 
-参考 OMP crates/shell/src/bash/vm/builtins/flow.rs 的 break_ 语义，为自研解释器增加 break/continue 与正整数嵌套层数。循环节点消费本层控制或递减层数后向外传播；顺序命令、条件与 case 不再执行循环控制之后的语句。算术 for、for、while 均处理 break/continue；控制作用域按 GNU Bash 函数边界隔离，函数调用者循环不会被函数内部 break 越界修改。层数超出当前函数内循环嵌套、零/非数字/多参数及循环外使用明确失败。GNU Bash 差分覆盖基本 break/continue、break 2、continue 2、条件内 continue 与算术 for continue，通过；Bash crate 57 个单测、4 个兼容/边界测试、2 个 doctest 和根目录 pnpm check 通过。重建 Native toolchain 后发布构建、产物校验与 Engine smoke 通过；真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption 用例 1/1 通过，验证 for 循环 continue、嵌套循环 break 2 与控制流后的脚本继续执行。
+参考 QorkBot crates/shell/src/bash/vm/builtins/flow.rs 的 break_ 语义，为自研解释器增加 break/continue 与正整数嵌套层数。循环节点消费本层控制或递减层数后向外传播；顺序命令、条件与 case 不再执行循环控制之后的语句。算术 for、for、while 均处理 break/continue；控制作用域按 GNU Bash 函数边界隔离，函数调用者循环不会被函数内部 break 越界修改。层数超出当前函数内循环嵌套、零/非数字/多参数及循环外使用明确失败。GNU Bash 差分覆盖基本 break/continue、break 2、continue 2、条件内 continue 与算术 for continue，通过；Bash crate 57 个单测、4 个兼容/边界测试、2 个 doctest 和根目录 pnpm check 通过。重建 Native toolchain 后发布构建、产物校验与 Engine smoke 通过；真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption 用例 1/1 通过，验证 for 循环 continue、嵌套循环 break 2 与控制流后的脚本继续执行。
 
 
 ### 2026-12-14 Bash read 与可消费 stdin
 
-参考 OMP crates/shell/src/bash/vm/builtins/io.rs 的 read 分词与行读取语义，未搬入其依赖 VM/终端/FD 子系统的实现；在 QorkBot 现有字符串 stdin、Sandbox 文件读取和 Native 执行链上实现轻量子集。支持 read [--|-r] NAME...、read -a ARRAY、当前 IFS 拆分、默认反斜杠转义与反斜杠续行、REPLY、EOF/末尾无换行时的状态及消费式 stdin 偏移；重定向循环和管道阶段按各自输入流推进游标，Read/Write Sandbox 边界未改变。GNU Bash 差分覆盖单/多变量、read -r、read -a、自定义 IFS、转义续行、while/read 重定向、printf 管道读取，通过；Bash crate 全部 57 个单测、兼容/边界测试及 doctest 通过，根目录 pnpm check 通过。Native toolchain 发布构建、产物校验及 Engine smoke 通过；Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption Bash E2E 1/1 通过，验证多行读取与数组字段展开。read 的 FD、timeout 和交互提示参数仍不支持，非实现选项明确失败。
+参考 QorkBot crates/shell/src/bash/vm/builtins/io.rs 的 read 分词与行读取语义，未搬入其依赖 VM/终端/FD 子系统的实现；在 QorkBot 现有字符串 stdin、Sandbox 文件读取和 Native 执行链上实现轻量子集。支持 read [--|-r] NAME...、read -a ARRAY、当前 IFS 拆分、默认反斜杠转义与反斜杠续行、REPLY、EOF/末尾无换行时的状态及消费式 stdin 偏移；重定向循环和管道阶段按各自输入流推进游标，Read/Write Sandbox 边界未改变。GNU Bash 差分覆盖单/多变量、read -r、read -a、自定义 IFS、转义续行、while/read 重定向、printf 管道读取，通过；Bash crate 全部 57 个单测、兼容/边界测试及 doctest 通过，根目录 pnpm check 通过。Native toolchain 发布构建、产物校验及 Engine smoke 通过；Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption Bash E2E 1/1 通过，验证多行读取与数组字段展开。read 的 FD、timeout 和交互提示参数仍不支持，非实现选项明确失败。
 
 
 ### 2026-12-14 Bash read 分隔符与定长读取
 
-沿用 OMP io.rs LineState 的分隔符优先级、反斜杠保护和字符计数语义，扩展 read -d DELIM、read -n COUNT 与 read -N COUNT。-d 使用分隔符首字符，空分隔符表示 NUL；-n 在分隔符或字符数先到时结束，-N 忽略换行分隔符并读取指定字符数、关闭 IFS 拆分；-n 0 不消费输入并成功。默认非 raw 模式下反斜杠转义 delimiter/普通字符、反斜杠换行和反斜杠 NUL 按转义规则处理；EOF 未满足分隔符/字符数时返回状态 1，已读内容仍赋值。GNU Bash 差分覆盖自定义和转义分隔符、普通/精确/零字符数，通过。Bash crate 全部测试通过；根目录 pnpm check、Native toolchain 发布构建、产物验证和 Engine smoke 以及 Gateway Native Sandbox E2E 通过，集成用例验证 -d ':' 和 -N 3 的结果。-t timeout、-u FD、readline/提示仍依赖当前不具备的异步输入或终端 FD 子系统，继续显式拒绝。
+沿用 QorkBot io.rs LineState 的分隔符优先级、反斜杠保护和字符计数语义，扩展 read -d DELIM、read -n COUNT 与 read -N COUNT。-d 使用分隔符首字符，空分隔符表示 NUL；-n 在分隔符或字符数先到时结束，-N 忽略换行分隔符并读取指定字符数、关闭 IFS 拆分；-n 0 不消费输入并成功。默认非 raw 模式下反斜杠转义 delimiter/普通字符、反斜杠换行和反斜杠 NUL 按转义规则处理；EOF 未满足分隔符/字符数时返回状态 1，已读内容仍赋值。GNU Bash 差分覆盖自定义和转义分隔符、普通/精确/零字符数，通过。Bash crate 全部测试通过；根目录 pnpm check、Native toolchain 发布构建、产物验证和 Engine smoke 以及 Gateway Native Sandbox E2E 通过，集成用例验证 -d ':' 和 -N 3 的结果。-t timeout、-u FD、readline/提示仍依赖当前不具备的异步输入或终端 FD 子系统，继续显式拒绝。
 
 
 ### 2026-12-14 Bash set -- 位置参数替换
 
-参考 OMP crates/shell/src/bash/vm/builtins/vars.rs 的 set positional 处理，在现有 State.args 中实现 set -- [ARG...]。替换结果由 $#、$1.. 和 "$@"/"$*" 共享读取，for name in ... 未提供显式 in 列表时遍历这组参数；函数调用结束仍恢复调用者参数。只支持位置参数形式，set 的 shell 选项和变量/函数打印形式明确失败；参数个数受引擎数组上限约束。GNU Bash 差分覆盖含空格参数、清空参数列表、函数局部替换及隐式 for，兼容用例通过。真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption Bash E2E 覆盖函数内替换和返回后调用者参数恢复；Native crate 全测、根目录 pnpm check、Native toolchain 发布构建/Engine smoke 均通过。
+参考 QorkBot crates/shell/src/bash/vm/builtins/vars.rs 的 set positional 处理，在现有 State.args 中实现 set -- [ARG...]。替换结果由 $#、$1.. 和 "$@"/"$*" 共享读取，for name in ... 未提供显式 in 列表时遍历这组参数；函数调用结束仍恢复调用者参数。只支持位置参数形式，set 的 shell 选项和变量/函数打印形式明确失败；参数个数受引擎数组上限约束。GNU Bash 差分覆盖含空格参数、清空参数列表、函数局部替换及隐式 for，兼容用例通过。真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption Bash E2E 覆盖函数内替换和返回后调用者参数恢复；Native crate 全测、根目录 pnpm check、Native toolchain 发布构建/Engine smoke 均通过。
 
 
 ### 2026-12-14 Bash unset 索引数组元素
 
-参考 OMP crates/shell/src/bash/vm/builtins/vars.rs 对 unset 和 Shell 数组的职责拆分，在现有 Rust evaluator 中支持 unset name[index]、unset name[@] 与 unset name[*]。单元素删除将槽位置空以保留稀疏索引；全清空保留数组变量但移除元素；普通 unset name 仍删除变量。只接受有效变量名和非负十进制下标，拒绝超界资源消耗及未实现的下标形式。GNU Bash 差分覆盖稀疏删除、全清空和删除后追加；真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption 用例覆盖删除元素后的展开。GNU Bash 差分、Bash crate 57+4+2 测试、Native toolchain 发布构建/Engine smoke、根目录 pnpm check 和目标 Sandbox E2E（1 passed）均通过。
+参考 QorkBot crates/shell/src/bash/vm/builtins/vars.rs 对 unset 和 Shell 数组的职责拆分，在现有 Rust evaluator 中支持 unset name[index]、unset name[@] 与 unset name[*]。单元素删除将槽位置空以保留稀疏索引；全清空保留数组变量但移除元素；普通 unset name 仍删除变量。只接受有效变量名和非负十进制下标，拒绝超界资源消耗及未实现的下标形式。GNU Bash 差分覆盖稀疏删除、全清空和删除后追加；真实 Gateway→Worker→Supervisor→Native Engine→只读 Sandbox→Receipt adoption 用例覆盖删除元素后的展开。GNU Bash 差分、Bash crate 57+4+2 测试、Native toolchain 发布构建/Engine smoke、根目录 pnpm check 和目标 Sandbox E2E（1 passed）均通过。
 
 
 ### 2026-12-14 Bash printf 常用格式
 
-对照 OMP 固定提交 18eece4314290ecd302b71734673f91027b47c63 的 bash/vm/builtins/printf.rs，将与 QorkBot evaluator 解耦的格式转换规则移植到现有 builtin：%s/%c、%d/%i/%u/%o/%x/%X、%%，标志位、宽度/精度、整数长度修饰符、格式串按参数重放，以及 \n/\t/反斜杠转义。宽度和精度受 Shell 的 64 KiB 资源限额约束；动态宽度、浮点及 OMP 依赖 shell state 的 %q/%n 未接入，仍明确失败；%b 复用 OMP 的转义消耗和 \c 停止语义，八进制/十六进制字节限制在 UTF-8 文本范围内。GNU Bash 差分覆盖补零、左对齐、符号、八/十六进制、精度、格式串重放，以及 %b 的八/十六进制/Unicode 转义、\c 和格式串 ESC 转义。真实 Gateway Sandbox Bash 用例覆盖 %04d 和 %b 输出。GNU Bash 差分及 Bash crate 57+4+2 测试通过；Native toolchain 发布构建/Engine smoke、根目录 pnpm check 和目标 Sandbox E2E（1 passed）通过。
+对照 QorkBot 固定提交 18eece4314290ecd302b71734673f91027b47c63 的 bash/vm/builtins/printf.rs，将与 QorkBot evaluator 解耦的格式转换规则移植到现有 builtin：%s/%c、%d/%i/%u/%o/%x/%X、%%，标志位、宽度/精度、整数长度修饰符、格式串按参数重放，以及 \n/\t/反斜杠转义。宽度和精度受 Shell 的 64 KiB 资源限额约束；动态宽度、浮点及 QorkBot 依赖 shell state 的 %q/%n 未接入，仍明确失败；%b 复用 QorkBot 的转义消耗和 \c 停止语义，八进制/十六进制字节限制在 UTF-8 文本范围内。GNU Bash 差分覆盖补零、左对齐、符号、八/十六进制、精度、格式串重放，以及 %b 的八/十六进制/Unicode 转义、\c 和格式串 ESC 转义。真实 Gateway Sandbox Bash 用例覆盖 %04d 和 %b 输出。GNU Bash 差分及 Bash crate 57+4+2 测试通过；Native toolchain 发布构建/Engine smoke、根目录 pnpm check 和目标 Sandbox E2E（1 passed）通过。
 
 
 ### 2026-12-15 Receipt spool 并发快照与 GW-05 性能复验

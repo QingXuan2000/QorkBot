@@ -1,0 +1,66 @@
+/* Motion tokens keep overlays, controls and disclosures in one rhythm. */
+:root {
+  --motion-fast: 140ms;
+  --motion-normal: 220ms;
+  --motion-ease: cubic-bezier(.2,.8,.2,1);
+}
+.modal-layer, .modal-layer .modal-card, .sidebar-more-actions { animation: none; }
+.bot-settings-selector, .spotlight-surface {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+.bot-settings-selector > :not(.motion-spotlight),
+.spotlight-surface > :not(.motion-spotlight) { position: relative; z-index: 1; }
+.motion-spotlight {
+  position: absolute;
+  pointer-events: none;
+  z-index: 0;
+  border-radius: var(--radius-circle);
+  background: radial-gradient(circle, color-mix(in srgb, var(--foreground-strong) 9%, transparent), transparent 70%);
+}
+.settings-nav-item, .bot-settings-tabs button { position: relative; isolation: isolate; }
+.settings-nav-indicator, .bot-tab-indicator {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--background);
+  pointer-events: none;
+}
+.settings-modal .settings-nav .settings-nav-item.is-active,
+.settings-content .bot-settings-tabs button[aria-pressed="true"] { background: transparent; }
+.bot-settings-panel:not([hidden]) {
+  animation: page-blur-in 320ms cubic-bezier(.2,.7,.2,1) both;
+}
+.settings-content :is(summary, .settings-nav-item, .settings-disclosure-summary),
+.bot-settings-tabs button, .button, .icon-button, .message-action,
+.sidebar-footer-button, .bot-list-item, .settings-page-tabs button {
+  transition: background-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease),
+    box-shadow var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
+}
+:is(.button, .icon-button, .create-bot-submit, .sidebar-create):active:not(:disabled) {
+  transform: scale(.97);
+}
+@supports (interpolate-size: allow-keywords) and selector(::details-content) {
+  details {
+    interpolate-size: allow-keywords;
+  }
+  details::details-content {
+    height: 0;
+    opacity: 0;
+    overflow: clip;
+    transition: height var(--motion-normal) var(--motion-ease),
+      opacity var(--motion-fast) var(--motion-ease),
+      content-visibility var(--motion-normal) allow-discrete;
+  }
+  details[open]::details-content { height: auto; opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --motion-fast: 0ms; --motion-normal: 0ms; }
+  .motion-spotlight { display: none; }
+  .bot-settings-panel:not([hidden]) { animation: none; }
+  :is(.button, .icon-button, .create-bot-submit, .sidebar-create):active:not(:disabled) { transform: none; }
+}

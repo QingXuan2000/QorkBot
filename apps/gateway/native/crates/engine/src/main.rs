@@ -1,11 +1,10 @@
-mod bash_process;
 use qorkbot_engine::{
     mutation_ack_digest, mutation_plan_digest, parse_message, MessageType, ProtocolMessage,
     MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -201,6 +200,21 @@ fn error_reply(mut message: ProtocolMessage<Value>, code: &str) -> ProtocolMessa
     message
 }
 
+fn protected_path(path: &str) -> bool {
+    // The supervisor may authorize exactly one resolved file for this execution.
+    // Directory traversal and other credential files remain protected.
+    if std::env::var("QORKBOT_APPROVED_FILE").ok().as_deref() == Some(path) {
+        return false;
+    }
+    path.split('/').any(|part| {
+        let p = part.to_ascii_lowercase();
+        p == ".env" || p.starts_with(".env.") || [".ssh", ".aws", ".gnupg", ".git", ".npmrc", ".netrc", ".pypirc", ".kube", ".docker"].contains(&p.as_str())
+            || p == "credentials" || p.starts_with("credentials.")
+            || ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"].iter().any(|key| p == *key || p.starts_with(&format!("{key}.")))
+            || [".pem", ".key", ".p12", ".pfx"].iter().any(|suffix| p.ends_with(suffix))
+    })
+}
+
 fn open_workspace_entry(root: &str, relative_path: &str, flags: i32) -> io::Result<OwnedFd> {
     open_workspace_entry_with_mode(root, relative_path, flags, 0o600)
 }
@@ -235,6 +249,9 @@ fn open_workspace_entry_at_with_mode(
     flags: i32,
     mode: u32,
 ) -> io::Result<OwnedFd> {
+    if protected_path(relative_path) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "protected_path"));
+    }
     if relative_path.is_empty()
         || relative_path.len() > 4096
         || relative_path.contains('\0')
@@ -320,6 +337,8 @@ fn metadata_digest(mode: u32, uid: u32, gid: u32) -> String {
 
 #[derive(Debug, Clone)]
 struct MutationSnapshot {
+    exists: bool,
+    content: Vec<u8>,
     target_identity_digest: String,
     before_content_digest: String,
     metadata_digest: String,
@@ -396,11 +415,6 @@ fn file_has_extended_attributes(fd: i32) -> bool {
     size != 0
 }
 
-fn snapshot_target(root: &str, relative_path: &str) -> Result<MutationSnapshot, &'static str> {
-    let (parent_fd, name) = open_parent_and_name(root, relative_path)?;
-    snapshot_child(&parent_fd, &name)
-}
-
 fn snapshot_child(parent_fd: &OwnedFd, name: &str) -> Result<MutationSnapshot, &'static str> {
     let parent_meta = duplicate_fd(parent_fd.as_raw_fd())
         .and_then(|parent| parent.metadata())
@@ -441,6 +455,8 @@ fn snapshot_child(parent_fd: &OwnedFd, name: &str) -> Result<MutationSnapshot, &
         "targetCtimeNsec": metadata.ctime_nsec(),
     });
     Ok(MutationSnapshot {
+        exists: true,
+        content: bytes.clone(),
         target_identity_digest: sha256(
             serde_json::to_string(&identity)
                 .expect("identity serializes")
@@ -452,6 +468,49 @@ fn snapshot_child(parent_fd: &OwnedFd, name: &str) -> Result<MutationSnapshot, &
         uid: metadata.uid(),
         gid: metadata.gid(),
     })
+}
+
+// A missing target is bound to its parent directory and name. Creation uses
+// RENAME_NOREPLACE so another writer can never be overwritten.
+fn mutation_snapshot(parent: &OwnedFd, name: &str, allow_create: bool) -> Result<MutationSnapshot, &'static str> {
+    match snapshot_child(parent, name) {
+        Ok(snapshot) => Ok(snapshot),
+        Err("target_not_found") if allow_create => {
+            let meta = duplicate_fd(parent.as_raw_fd()).and_then(|file| file.metadata())
+                .map_err(|_| "target_parent_unavailable")?;
+            let uid = unsafe { libc::geteuid() };
+            let gid = if meta.mode() & 0o2000 != 0 { meta.gid() } else { unsafe { libc::getegid() } };
+            let identity = json!({ "parentDev": meta.dev(), "parentInode": meta.ino(), "name": name, "absent": true });
+            Ok(MutationSnapshot {
+                exists: false, content: Vec::new(), target_identity_digest: sha256(identity.to_string().as_bytes()),
+                before_content_digest: "absent".into(), metadata_digest: String::new(),
+                mode: 0o600, uid, gid,
+            })
+        }
+        Err(code) => Err(code),
+    }
+}
+
+fn mutation_content(tool: &str, arguments: &serde_json::Map<String, Value>, before: &MutationSnapshot)
+    -> Result<String, &'static str> {
+    let content = if tool == "write" {
+        if arguments.keys().any(|key| key != "path" && key != "content") {
+            return Err("invalid_tool_request");
+        }
+        arguments.get("content").and_then(Value::as_str).ok_or("invalid_tool_request")?.to_owned()
+    } else if tool == "edit" {
+        if !before.exists { return Err("target_not_found"); }
+        if arguments.keys().any(|key| key != "path" && key != "old" && key != "new") {
+            return Err("invalid_tool_request");
+        }
+        let old = arguments.get("old").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("invalid_tool_request")?;
+        let new = arguments.get("new").and_then(Value::as_str).ok_or("invalid_tool_request")?;
+        let original = std::str::from_utf8(&before.content).map_err(|_| "target_not_utf8")?;
+        if original.match_indices(old).count() != 1 { return Err("edit_match_not_unique"); }
+        original.replacen(old, new, 1)
+    } else { return Err("tool_unavailable"); };
+    if content.len() > MAX_MUTATION_BYTES { return Err("write_limit_exceeded"); }
+    Ok(content)
 }
 
 fn dispatch_mutation_plan(
@@ -474,24 +533,14 @@ fn dispatch_mutation_plan(
         .get("arguments")
         .and_then(Value::as_object)
         .ok_or_else(|| ("invalid_tool_request", message.clone()))?;
-    if arguments
-        .keys()
-        .any(|key| key != "path" && key != "content")
-    {
-        return Err(("invalid_tool_request", message));
-    }
     let Some(path) = arguments.get("path").and_then(Value::as_str) else {
         return Err(("invalid_tool_request", message));
     };
-    let Some(content) = arguments.get("content").and_then(Value::as_str) else {
-        return Err(("invalid_tool_request", message));
-    };
-    if content.len() > MAX_MUTATION_BYTES {
-        return Err(("write_limit_exceeded", message));
-    }
-    let before = snapshot_target(workspace_root, path).map_err(|code| (code, message.clone()))?;
+    let (parent, name) = open_parent_and_name(workspace_root, path).map_err(|code| (code, message.clone()))?;
+    let before = mutation_snapshot(&parent, &name, tool == "write").map_err(|code| (code, message.clone()))?;
+    let content = mutation_content(tool, arguments, &before).map_err(|code| (code, message.clone()))?;
     let after_content_digest = sha256(content.as_bytes());
-    if before.before_content_digest == after_content_digest {
+    if before.exists && before.before_content_digest == after_content_digest {
         message.message_type = MessageType::ExecutionResult;
         message.envelope.payload =
             json!({ "noOp": true, "path": path, "contentDigest": after_content_digest });
@@ -503,9 +552,9 @@ fn dispatch_mutation_plan(
         "relativePath": path,
         "targetIdentityDigest": before.target_identity_digest,
         "beforeContentDigest": before.before_content_digest,
-        "beforeMetadataDigest": before.metadata_digest,
+        "beforeMetadataDigest": if before.exists { Some(before.metadata_digest.as_str()) } else { None },
         "afterContentDigest": after_content_digest,
-        "afterMetadataDigest": before.metadata_digest,
+        "afterMetadataDigest": if before.exists { before.metadata_digest.clone() } else { metadata_digest(before.mode, before.uid, before.gid) },
         "protocolVersion": PROTOCOL_VERSION,
     });
     Ok(message)
@@ -543,10 +592,6 @@ fn dispatch_mutation_ack(
         .get("path")
         .and_then(Value::as_str)
         .ok_or_else(|| ("invalid_tool_request", ack.clone()))?;
-    let content = arguments
-        .get("content")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ("invalid_tool_request", ack.clone()))?;
     let plan_digest = ack
         .envelope
         .payload
@@ -564,7 +609,9 @@ fn dispatch_mutation_ack(
     }
     let (parent_fd, name) =
         open_parent_and_name(workspace_root, path).map_err(|code| (code, ack.clone()))?;
-    let current = snapshot_child(&parent_fd, &name).map_err(|code| (code, ack.clone()))?;
+    let tool = launch_payload.get("tool").and_then(Value::as_str).ok_or_else(|| ("invalid_tool_request", ack.clone()))?;
+    let current = mutation_snapshot(&parent_fd, &name, tool == "write").map_err(|code| (code, ack.clone()))?;
+    let content = mutation_content(tool, arguments, &current).map_err(|code| (code, ack.clone()))?;
     let planned = expected_plan
         .envelope
         .payload
@@ -622,15 +669,15 @@ fn dispatch_mutation_ack(
         }
         temp.write_all(content.as_bytes())
             .map_err(|_| "mutation_temp_write_failed")?;
-        let current_ids = unsafe { (libc::geteuid(), libc::getegid()) };
-        if current.uid != current_ids.0 || current.gid != current_ids.1 {
+        let temp_meta = temp.metadata().map_err(|_| "mutation_temp_metadata_failed")?;
+        if current.uid != temp_meta.uid() || current.gid != temp_meta.gid() {
             return Err("target_owner_unsupported");
         }
         temp.set_permissions(std::fs::Permissions::from_mode(current.mode))
             .map_err(|_| "mutation_metadata_apply_failed")?;
         temp.sync_all().map_err(|_| "mutation_file_sync_failed")?;
         mutation_test_crash("after_temp_sync_before_replace");
-        let latest = snapshot_child(&parent_fd, &name)?;
+        let latest = mutation_snapshot(&parent_fd, &name, tool == "write")?;
         if latest.target_identity_digest != current.target_identity_digest
             || latest.before_content_digest != current.before_content_digest
             || latest.metadata_digest != current.metadata_digest
@@ -638,14 +685,15 @@ fn dispatch_mutation_ack(
             return Err("mutation_target_changed");
         }
         let target_c = std::ffi::CString::new(name.as_str()).map_err(|_| "path_denied")?;
-        if unsafe {
-            libc::renameat(
-                parent_fd.as_raw_fd(),
-                temp_c.as_ptr(),
-                parent_fd.as_raw_fd(),
-                target_c.as_ptr(),
-            )
-        } != 0
+        let renamed = unsafe {
+            if current.exists {
+                libc::renameat(parent_fd.as_raw_fd(), temp_c.as_ptr(), parent_fd.as_raw_fd(), target_c.as_ptr()) as i64
+            } else {
+                libc::syscall(libc::SYS_renameat2, parent_fd.as_raw_fd(), temp_c.as_ptr(),
+                    parent_fd.as_raw_fd(), target_c.as_ptr(), libc::RENAME_NOREPLACE) as i64
+            }
+        };
+        if renamed != 0
         {
             return Err("mutation_atomic_replace_failed");
         }
@@ -681,7 +729,7 @@ fn dispatch_mutation_ack(
         "version": 1, "executionId": ack.envelope.execution_id, "requestId": launch.envelope.request_id,
         "tool": launch_payload.get("tool"), "relativePath": path,
         "targetIdentityDigest": current.target_identity_digest,
-        "beforeContentDigest": current.before_content_digest, "beforeMetadataDigest": current.metadata_digest,
+        "beforeContentDigest": current.before_content_digest, "beforeMetadataDigest": if current.exists { Some(current.metadata_digest.as_str()) } else { None },
         "afterContentDigest": after.before_content_digest, "afterMetadataDigest": after.metadata_digest,
         "appliedMarker": true, "createdAt": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .map(|value| value.as_millis() as u64).unwrap_or(0),
@@ -721,6 +769,33 @@ fn read_text(workspace_root: &str, path: &str, requested: u64) -> Result<String,
     Ok(text)
 }
 
+fn read_line_range(root: &str, path: &str, start: u64, end: u64) -> Result<String, &'static str> {
+    const MAX_SCAN: u64 = 8 * 1024 * 1024;
+    if start == 0 || end < start || end > 1_000_000 || end - start >= 2000 {
+        return Err("invalid_range");
+    }
+    let fd = open_workspace_entry(root, path, libc::O_RDONLY | libc::O_NONBLOCK)
+        .map_err(|_| "read_failed")?;
+    let file = std::fs::File::from(fd);
+    if !file.metadata().map_err(|_| "read_failed")?.is_file() { return Err("not_a_regular_file"); }
+    let mut reader = BufReader::new(file.take(MAX_SCAN + 1));
+    let mut selected = Vec::new();
+    let mut line = Vec::new();
+    let mut scanned = 0u64;
+    for number in 1..=end {
+        line.clear();
+        let count = reader.read_until(b'\n', &mut line).map_err(|_| "read_failed")?;
+        if count == 0 { break; }
+        scanned += count as u64;
+        if scanned > MAX_SCAN { return Err("read_limit_exceeded"); }
+        if number >= start {
+            if selected.len() + line.len() > MAX_READ_BYTES as usize { return Err("read_limit_exceeded"); }
+            selected.extend_from_slice(&line);
+        }
+    }
+    String::from_utf8(selected).map_err(|_| "file_is_not_utf8")
+}
+
 fn workspace_glob(workspace_root: &str, pattern: &str) -> Result<Vec<String>, &'static str> {
     workspace_glob_with_extglob(workspace_root, pattern, false)
 }
@@ -748,20 +823,10 @@ fn workspace_glob_with_options(
     {
         return Err("invalid_pattern");
     }
-    let matcher = if extglob {
-        None
-    } else {
-        Some(
-            match globset::GlobBuilder::new(pattern)
-                .literal_separator(true)
-                .case_insensitive(nocase)
-                .build()
-            {
-                Ok(glob) => glob.compile_matcher(),
-                Err(_) => return Err("invalid_pattern"),
-            },
-        )
-    };
+    if extglob || dotglob { return Err("invalid_pattern"); }
+    let matcher = globset::GlobBuilder::new(pattern)
+        .literal_separator(true).case_insensitive(nocase).build()
+        .map_err(|_| "invalid_pattern")?.compile_matcher();
     let walker = ignore::WalkBuilder::new(workspace_root)
         .hidden(false)
         .follow_links(false)
@@ -771,7 +836,6 @@ fn workspace_glob_with_options(
         .build();
     let mut matches = Vec::new();
     let mut scanned = 0usize;
-    let mut matcher_work = 0usize;
     for entry in walker {
         let entry = match entry {
             Ok(entry) => entry,
@@ -797,22 +861,8 @@ fn workspace_glob_with_options(
         let Some(relative_text) = relative.to_str() else {
             return Err("filename_not_utf8");
         };
-        let matched = if let Some(matcher) = &matcher {
-            matcher.is_match(relative)
-        } else {
-            matcher_work =
-                matcher_work.saturating_add(pattern.len().saturating_mul(relative_text.len()));
-            if matcher_work > 2_000_000 {
-                return Err("glob_limit_exceeded");
-            }
-            qorkbot_bash::pathname_matches_with_options(
-                pattern.as_bytes(),
-                relative_text.as_bytes(),
-                dotglob,
-                nocase,
-            )
-                .ok_or("glob_limit_exceeded")?
-        };
+        if protected_path(relative_text) { continue; }
+        let matched = matcher.is_match(relative);
         if matched {
             matches.push(relative_text.to_owned());
             if matches.len() > MAX_GLOB_MATCHES {
@@ -822,355 +872,6 @@ fn workspace_glob_with_options(
     }
     matches.sort();
     Ok(matches)
-}
-
-fn workspace_glob_for_shell(
-    workspace_root: &str,
-    pattern: &str,
-    extglob: bool,
-    dotglob: bool,
-    nocase: bool,
-) -> Result<Vec<String>, &'static str> {
-    let mut hits = workspace_glob_with_options(workspace_root, pattern, extglob, dotglob, nocase)?;
-    if !dotglob && !extglob {
-        hits.retain(|path| {
-            path.split('/')
-                .zip(pattern.split('/'))
-                .all(|(name, part)| !name.starts_with('.') || part.starts_with('.'))
-        });
-    }
-    if hits.iter().map(String::len).sum::<usize>() > 65536 {
-        return Err("glob_limit_exceeded");
-    }
-    Ok(hits)
-}
-
-fn resolve_workspace_executable(
-    workspace_root: &str,
-    name: &str,
-    search_path: &str,
-    cwd: &str,
-) -> std::result::Result<Option<String>, &'static str> {
-    if name.is_empty() {
-        return Ok(None);
-    }
-    if name.len() > 4096 || name.contains('\0') || search_path.len() > 65_536 {
-        return Err("bash_resource_limit");
-    }
-    let candidate_is_executable = |candidate: &std::path::Path| {
-        std::fs::metadata(candidate).is_ok_and(|metadata| {
-            metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-        })
-    };
-    if name.contains('/') {
-        let candidate = std::path::Path::new(name);
-        let candidate = if candidate.is_absolute() {
-            candidate.to_path_buf()
-        } else {
-            workspace_relative_path(workspace_root, cwd, name).ok_or("path_denied")?
-        };
-        if candidate_is_executable(&candidate) {
-            return candidate
-                .to_str()
-                .map(|path| Some(path.to_owned()))
-                .ok_or("bash_invalid_utf8");
-        }
-        return Ok(None);
-    }
-    for (index, directory) in search_path.split(':').enumerate() {
-        if index >= 256 {
-            return Err("bash_resource_limit");
-        }
-        let directory = std::path::Path::new(directory);
-        let directory = if directory.as_os_str().is_empty() {
-            workspace_relative_path(workspace_root, cwd, "").ok_or("path_denied")?
-        } else if directory.is_absolute() {
-            directory.to_path_buf()
-        } else {
-            workspace_relative_path(workspace_root, cwd, directory.to_str().ok_or("bash_invalid_utf8")?)
-                .ok_or("path_denied")?
-        };
-        let candidate = directory.join(name);
-        if candidate.as_os_str().len() > 65_536 {
-            return Err("bash_resource_limit");
-        }
-        if candidate_is_executable(&candidate) {
-            return candidate
-                .to_str()
-                .map(|path| Some(path.to_owned()))
-                .ok_or("bash_invalid_utf8");
-        }
-    }
-    Ok(None)
-}
-
-fn workspace_relative_path(root: &str, cwd: &str, path: &str) -> Option<std::path::PathBuf> {
-    let mut components = Vec::<&str>::new();
-    for part in cwd.split('/').chain(path.split('/')) {
-        match part {
-            "" | "." => {}
-            ".." => { components.pop()?; }
-            value => components.push(value),
-        }
-    }
-    let mut result = std::path::PathBuf::from(root);
-    for part in components { result.push(part); }
-    Some(result)
-}
-
-struct BashWorkspace<'a>(&'a str, u64, bool, std::cell::RefCell<String>);
-
-impl qorkbot_bash::Host for BashWorkspace<'_> {
-    fn environment(&self) -> BTreeMap<String, String> {
-        BTreeMap::from([
-            ("PATH".to_owned(), "/opt/node/bin:/usr/bin:/bin".to_owned()),
-            ("HOME".to_owned(), WORKSPACE_ROOT.to_owned()),
-            ("LANG".to_owned(), "C.UTF-8".to_owned()),
-            ("PWD".to_owned(), self.0.to_owned()),
-        ])
-    }
-
-    fn checkpoint(&self) -> Result<(), &'static str> {
-        if self.2 {
-            bash_process::check_control()?;
-        }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|_| "bash_clock_error")?;
-        if now.as_millis() >= u128::from(self.1) {
-            return Err("bash_timeout");
-        }
-        Ok(())
-    }
-
-    fn redirect(&self, path: &str, append: bool) -> Result<Box<dyn Write>, &'static str> {
-        self.redirect_with_options(path, append, false, false, 0o022)
-    }
-
-    fn redirect_with_options(
-        &self,
-        path: &str,
-        append: bool,
-        noclobber: bool,
-        force: bool,
-        umask: u32,
-    ) -> Result<Box<dyn Write>, &'static str> {
-        if !self.2 {
-            return Err("bash_write_redirect_denied");
-        }
-        let exclusive = noclobber && !append && !force;
-        let flags = libc::O_WRONLY
-            | libc::O_CREAT
-            | libc::O_NONBLOCK
-            | if append {
-                libc::O_APPEND
-            } else if exclusive {
-                libc::O_EXCL
-            } else {
-                libc::O_TRUNC
-            };
-        let fd = open_workspace_entry_with_mode(self.0, path, flags, 0o666 & !umask).map_err(|error| {
-            if exclusive && error.kind() == std::io::ErrorKind::AlreadyExists {
-                "bash_noclobber"
-            } else {
-                "bash_write_failed"
-            }
-        })?;
-        let file = std::fs::File::from(fd);
-        if !file.metadata().is_ok_and(|m| m.is_file()) {
-            return Err("not_a_regular_file");
-        }
-        Ok(Box::new(file))
-    }
-    fn external(&self, argv: &[String], input: &str) -> Result<(String, u8), &'static str> {
-        self.external_with_env(argv, input, &BTreeMap::new())
-    }
-
-    fn external_with_env(
-        &self, argv: &[String], input: &str, environment: &BTreeMap<String, String>,
-    ) -> Result<(String, u8), &'static str> {
-        self.external_with_env_and_path(
-            argv,
-            input,
-            environment,
-            environment.get("PATH").map_or("/opt/node/bin:/usr/bin:/bin", String::as_str),
-        )
-    }
-
-    fn external_with_env_and_path(
-        &self,
-        argv: &[String],
-        input: &str,
-        environment: &BTreeMap<String, String>,
-        search_path: &str,
-    ) -> Result<(String, u8), &'static str> {
-        if !self.2 {
-            return Err("bash_external_process_denied");
-        }
-        bash_process::run(self, argv, input, environment, search_path, &mut self.3.borrow_mut())
-    }
-    fn external_with_env_and_path_at(
-        &self,
-        argv: &[String],
-        input: &str,
-        environment: &BTreeMap<String, String>,
-        search_path: &str,
-        cwd: &str,
-        umask: u32,
-    ) -> Result<(String, u8), &'static str> {
-        if !self.2 {
-            return Err("bash_external_process_denied");
-        }
-        bash_process::run_at(self, argv, input, environment, search_path, cwd, umask, &mut self.3.borrow_mut())
-    }
-    fn resolve_external(&self, name: &str, path: &str) -> Result<Option<String>, &'static str> {
-        resolve_workspace_executable(self.0, name, path, "")
-    }
-    fn resolve_external_at(&self, name: &str, path: &str, cwd: &str) -> Result<Option<String>, &'static str> {
-        resolve_workspace_executable(self.0, name, path, cwd)
-    }
-    fn diagnostic(&self, message: &str) -> Result<(), &'static str> {
-        let mut stderr = self.3.borrow_mut();
-        if stderr.len().saturating_add(message.len()) > 65_536 {
-            return Err("bash_output_limit");
-        }
-        stderr.push_str(message);
-        Ok(())
-    }
-    fn read(&self, path: &str) -> Result<String, &'static str> {
-        read_text(self.0, path, MAX_READ_BYTES)
-    }
-
-    fn file_test(&self, path: &str, test: qorkbot_bash::FileTest) -> Result<bool, &'static str> {
-        if path.is_empty() {
-            return Ok(false);
-        }
-        let entry = if path == "." {
-            open_workspace_directory(self.0, path)
-        } else {
-            open_workspace_entry(self.0, path, libc::O_PATH)
-        };
-        let fd = match entry {
-            Ok(fd) => fd,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
-            {
-                return Ok(false)
-            }
-            Err(error)
-                if error.kind() == io::ErrorKind::PermissionDenied
-                    || matches!(error.raw_os_error(), Some(libc::ELOOP | libc::EXDEV)) =>
-            {
-                return Err("path_denied")
-            }
-            Err(_) => return Err("bash_file_test_failed"),
-        };
-        let metadata = std::fs::File::from(fd)
-            .metadata()
-            .map_err(|_| "bash_file_test_failed")?;
-        if !metadata.is_file() && !metadata.is_dir() {
-            return Ok(false);
-        }
-        Ok(match test {
-            qorkbot_bash::FileTest::Exists => true,
-            qorkbot_bash::FileTest::RegularFile => metadata.is_file(),
-            qorkbot_bash::FileTest::Directory => metadata.is_dir(),
-            qorkbot_bash::FileTest::NonEmpty => metadata.len() > 0,
-        })
-    }
-
-    fn glob(&self, pattern: &str) -> Result<Vec<String>, &'static str> {
-        workspace_glob_for_shell(self.0, pattern, false, false, false)
-    }
-
-    fn glob_extglob(&self, pattern: &str) -> Result<Vec<String>, &'static str> {
-        workspace_glob_for_shell(self.0, pattern, true, false, false)
-    }
-
-    fn glob_dotglob(&self, pattern: &str) -> Result<Vec<String>, &'static str> {
-        workspace_glob_for_shell(self.0, pattern, false, true, false)
-    }
-
-    fn glob_extglob_dotglob(&self, pattern: &str) -> Result<Vec<String>, &'static str> {
-        workspace_glob_for_shell(self.0, pattern, true, true, false)
-    }
-
-    fn glob_with_options(
-        &self,
-        pattern: &str,
-        options: qorkbot_bash::GlobOptions,
-    ) -> Result<Vec<String>, &'static str> {
-        workspace_glob_for_shell(
-            self.0,
-            pattern,
-            options.extglob,
-            options.dotglob,
-            options.nocase,
-        )
-    }
-}
-
-fn dispatch_bash(mut message: ProtocolMessage<Value>, root: &str) -> ProtocolMessage<Value> {
-    let Some(args) = message
-        .envelope
-        .payload
-        .get("arguments")
-        .and_then(Value::as_object)
-    else {
-        return error_reply(message, "invalid_tool_request");
-    };
-    let Some(source) = args.get("command").and_then(Value::as_str).filter(|s| {
-        !s.trim().is_empty()
-            && s.len() <= 8192
-            && !s.contains('\0')
-            && args
-                .keys()
-                .all(|key| matches!(key.as_str(), "command" | "mode"))
-    }) else {
-        return error_reply(message, "invalid_tool_request");
-    };
-    let Some(deadline) = message
-        .envelope
-        .payload
-        .pointer("/authorization/executionDeadlineAt")
-        .and_then(Value::as_u64)
-    else {
-        return error_reply(message, "invalid_launch_authorization");
-    };
-    use qorkbot_bash::Host;
-    let enabled = std::env::args_os()
-        .nth(1)
-        .is_some_and(|a| a == "--bash-overlay")
-        && root == WORKSPACE_ROOT;
-    let host = BashWorkspace(root, deadline, enabled, Default::default());
-    let result = match (enabled, args.get("mode")) {
-        (false, None) => qorkbot_bash::execute(source, &host),
-        (true, Some(Value::String(mode))) if mode == "process" => {
-            qorkbot_bash::execute(source, &host)
-        }
-        (true, Some(Value::String(mode))) if mode == "gnu" => host.external(
-            &[
-                "/usr/bin/bash".into(),
-                "--noprofile".into(),
-                "--norc".into(),
-                "-c".into(),
-                source.into(),
-            ],
-            "",
-        ),
-        _ => Err("bash_profile_mismatch"),
-    };
-    match result {
-        Ok((stdout, status)) => {
-            message.message_type = MessageType::ExecutionResult;
-            message.envelope.payload = json!({"stdout": stdout, "stderr": host.3.into_inner(), "exitCode": status});
-            message
-        }
-        Err(code) => error_reply(message, code),
-    }
 }
 
 fn dispatch_read(
@@ -1191,7 +892,7 @@ fn dispatch_read(
     };
     if arguments
         .keys()
-        .any(|key| key != "path" && key != "maxBytes")
+        .any(|key| key != "path" && key != "maxBytes" && key != "range")
     {
         return error_reply(message, "invalid_tool_request");
     }
@@ -1205,7 +906,14 @@ fn dispatch_read(
     if requested == 0 || requested > MAX_READ_BYTES {
         return error_reply(message, "read_limit_exceeded");
     }
-    let text = match read_text(workspace_root, path, requested) {
+    let result = if let Some(range) = arguments.get("range") {
+        let Some(range) = range.as_object() else { return error_reply(message, "invalid_range"); };
+        if range.keys().any(|key| key != "start" && key != "end") { return error_reply(message, "invalid_range"); }
+        let (Some(start), Some(end)) = (range.get("start").and_then(Value::as_u64), range.get("end").and_then(Value::as_u64))
+            else { return error_reply(message, "invalid_range"); };
+        read_line_range(workspace_root, path, start, end)
+    } else { read_text(workspace_root, path, requested) };
+    let text = match result {
         Ok(value) => value,
         Err(code) => return error_reply(message, code),
     };
@@ -1500,7 +1208,7 @@ fn dispatch_grep(
     let Some(arguments) = payload.get("arguments").and_then(Value::as_object) else {
         return error_reply(message, "invalid_tool_request");
     };
-    if arguments.keys().any(|key| key != "pattern") {
+    if arguments.keys().any(|key| key != "pattern" && key != "path") {
         return error_reply(message, "invalid_tool_request");
     }
     let Some(pattern) = arguments.get("pattern").and_then(Value::as_str) else {
@@ -1523,12 +1231,31 @@ fn dispatch_grep(
         }
         Err(_) => return error_reply(message, "grep_failed"),
     };
+    let scope = match arguments.get("path") {
+        None => None,
+        Some(value) => {
+            let Some(path) = value.as_str() else { return error_reply(message, "path_denied"); };
+            if path == "." { None } else {
+                if split_target(path).is_err() || open_workspace_entry(workspace_root, path, libc::O_RDONLY | libc::O_NONBLOCK).is_err() {
+                    return error_reply(message, "path_denied");
+                }
+                Some(path.to_owned())
+            }
+        }
+    };
+    let filter_scope = scope.clone();
+    let filter_root = std::path::PathBuf::from(workspace_root);
     let walker = ignore::WalkBuilder::new(workspace_root)
         .hidden(false)
         .follow_links(false)
         .parents(false)
         .git_global(false)
         .threads(1)
+        .filter_entry(move |entry| {
+            let Some(scope) = filter_scope.as_ref() else { return true; };
+            let Ok(relative) = entry.path().strip_prefix(&filter_root) else { return false; };
+            relative.starts_with(scope) || std::path::Path::new(scope).starts_with(relative)
+        })
         .build();
     let mut searcher = grep_searcher::SearcherBuilder::new()
         .line_number(true)
@@ -1562,6 +1289,8 @@ fn dispatch_grep(
         let Some(relative_text) = relative.to_str() else {
             return error_reply(message, "filename_not_utf8");
         };
+        if protected_path(relative_text) { continue; }
+        if scope.as_ref().is_some_and(|path| !relative.starts_with(std::path::Path::new(path))) { continue; }
         let fd = match open_workspace_entry_at(&workspace_root_fd, relative_text, libc::O_RDONLY) {
             Ok(fd) => fd,
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
@@ -1657,7 +1386,6 @@ fn run_with_io<R: Read, W: Write>(input: R, output: W, workspace_root: &str) -> 
                 let response = match session.admit(&message) {
                     Ok(()) if single_execution_finished => {
                         match message.envelope.payload.get("tool").and_then(Value::as_str) {
-                            Some("bash") => dispatch_bash(message, workspace_root),
                             Some("read") => dispatch_read(message, workspace_root),
                             Some("stat") => dispatch_stat(message, workspace_root),
                             Some("list") => dispatch_list(message, workspace_root),
@@ -1751,54 +1479,6 @@ fn main() {
 mod tests {
     use super::*;
     use std::io::Cursor;
-
-    #[test]
-    fn bash_uses_the_same_workspace_boundary() {
-        let root = mutation_workspace("bash");
-        std::fs::write(root.join("one.txt"), "hello\n").unwrap();
-        std::os::unix::fs::symlink("one.txt", root.join("link")).unwrap();
-        let host = BashWorkspace(root.to_str().unwrap(), u64::MAX, false, Default::default());
-        assert_eq!(
-            qorkbot_bash::execute("echo late", &BashWorkspace(host.0, 0, false, Default::default())),
-            Err("bash_timeout")
-        );
-        assert_eq!(
-            qorkbot_bash::execute("echo *.txt; cat < one.txt | wc -l", &host),
-            Ok(("one.txt\n1\n".into(), 0))
-        );
-        assert_eq!(
-            qorkbot_bash::execute(
-                "items=(one 'two words'); x=abcabc; printf '<%s>\\n' \"${items[@]}\"; echo \"${x#a*c}\"; echo \"${x//b/X}\"",
-                &host
-            ),
-            Ok(("<one>\n<two words>\nabc\naXcaXc\n".into(), 0))
-        );
-        assert_eq!(
-            qorkbot_bash::execute(
-                "[[ -f one.txt && -s one.txt ]] && echo file; [[ -d . ]] && echo dir; [[ -e missing ]] || echo missing",
-                &host
-            ),
-            Ok(("file\ndir\nmissing\n".into(), 0))
-        );
-        for source in [
-            "cat link",
-            "cat ../file",
-            "cat /etc/passwd",
-            "echo x > one.txt",
-            "/bin/echo x",
-        ] {
-            assert!(qorkbot_bash::execute(source, &host).is_err(), "{source}");
-        }
-        assert_eq!(
-            qorkbot_bash::execute("[[ -f link ]]", &host),
-            Err("path_denied")
-        );
-        assert_eq!(
-            std::fs::read_to_string(root.join("one.txt")).unwrap(),
-            "hello\n"
-        );
-        std::fs::remove_dir_all(root).unwrap();
-    }
 
     fn mutation_workspace(label: &str) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!(

@@ -280,8 +280,6 @@ dependencies = [
 [[package]]
 name = "grep-searcher"
 version = "0.1.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10863a5777b86c61ef2b19bd5f34b9983d5093af1758c7f88036e88c3134bf28"
 dependencies = [
  "bstr",
  "encoding_rs",
@@ -443,15 +441,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "qorkbot-bash"
-version = "0.1.0"
-dependencies = [
- "bstr",
- "grep-matcher",
- "grep-regex",
-]
-
-[[package]]
 name = "qorkbot-engine"
 version = "0.1.0"
 dependencies = [
@@ -460,7 +449,6 @@ dependencies = [
  "grep-searcher",
  "ignore",
  "libc",
- "qorkbot-bash",
  "serde",
  "serde_json",
  "sha2",

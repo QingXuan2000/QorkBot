@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, open, opendir, readdir, rename, unlink } from 'node:fs/promises';
+import { lstat, open, opendir, rename, unlink } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { assertOwnershipInvariant } from '../store/sqlite-store.js';

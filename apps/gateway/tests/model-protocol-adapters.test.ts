@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import type { HttpSseRequest, HttpSseTransport } from '../src/modules/model/http-sse-transport.js';
 import { ModelGatewayService } from '../src/modules/model/service.js';
 import { OpenAIChatAdapter } from '../src/modules/model/openai-chat.js';
-import { encodeOpenAIChatRequest } from '../src/modules/model/openai-chat-codec.js';
+import { encodeOpenAIChatRequest, decodeOpenAIChatChunk } from '../src/modules/model/openai-chat-codec.js';
+import { encodeProviderToolName } from '../src/modules/model/provider-tool-name.js';
 import { OpenAIResponsesAdapter } from '../src/modules/model/openai-responses.js';
 import { encodeOpenAIResponsesRequest } from '../src/modules/model/openai-responses-codec.js';
 import { AnthropicMessagesAdapter } from '../src/modules/model/anthropic-messages.js';
@@ -41,6 +42,51 @@ describe('native QMP protocol adapters', () => {
     expect([...permittedToolNames({ read: true, edit: false, write: 'true', bash: 1 })]).toEqual(['read']);
     expect([...permittedToolNames(['read', 'read', false])]).toEqual(['read']);
     expect(permittedToolNames(undefined).size).toBe(0);
+  });
+
+  it('maps dotted tool names to wire-safe provider names across adapters', () => {
+    const dotted: ModelRequest = {
+      ...request,
+      tools: [{ name: 'memory.global.write', description: 'Write global memory', inputSchema: { type: 'object', properties: { key: { type: 'string' }, value: { type: 'string' } } } }],
+      toolChoice: { type: 'specific', name: 'memory.global.write' },
+      messages: [
+        request.messages[0],
+        request.messages[1],
+        { id: 'a-dot', role: 'assistant', content: [{ type: 'tool_call', call: { id: 'call-dot', name: 'memory.global.write', arguments: { key: 'k', value: 'v' } } }] },
+        { id: 't-dot', role: 'tool', content: [{ type: 'tool_result', result: { callId: 'call-dot', content: [{ type: 'text', text: '{"ok":true}' }], isError: false } }] },
+      ],
+    };
+    const wireName = encodeProviderToolName('memory.global.write');
+    expect(wireName).toMatch(/^[a-zA-Z0-9_-]+$/);
+    const chatBody = encodeOpenAIChatRequest(dotted) as { tools: Array<{ function: { name: string } }>; tool_choice: { function: { name: string } }; messages: Array<Record<string, unknown>> };
+    expect(chatBody.tools[0].function.name).toBe(wireName);
+    expect(chatBody.tool_choice).toEqual({ type: 'function', function: { name: wireName } });
+    expect(chatBody.messages.some((message) => message.role === 'assistant' && Array.isArray(message.tool_calls)
+      && (message.tool_calls as Array<{ function: { name: string } }>).some((call) => call.function.name === wireName))).toBe(true);
+    expect(decodeOpenAIChatChunk({ choices: [{ delta: { tool_calls: [{ index: 0, function: { name: wireName } }] } }] }, ['memory.global.write']).tools?.[0]?.name).toBe('memory.global.write');
+
+    const responsesBody = encodeOpenAIResponsesRequest(dotted) as { tools: Array<{ name: string }>; tool_choice: { name: string }; input: Array<{ name?: string }> };
+    expect(responsesBody.tools[0].name).toBe(wireName);
+    expect(responsesBody.tool_choice).toEqual({ type: 'function', name: wireName });
+    expect(responsesBody.input.some((item) => item.name === wireName)).toBe(true);
+
+    const anthropicBody = encodeAnthropicMessagesRequest(dotted) as { tools: Array<{ name: string }>; tool_choice: { name: string }; messages: Array<{ content: Array<{ name?: string }> }> };
+    expect(anthropicBody.tools[0].name).toBe(wireName);
+    expect(anthropicBody.tool_choice).toEqual({ type: 'tool', name: wireName });
+    expect(anthropicBody.messages.some((message) => message.content.some((block) => block.name === wireName))).toBe(true);
+
+    const googleOnly: ModelRequest = {
+      protocolVersion: dotted.protocolVersion, requestId: dotted.requestId, invocationId: dotted.invocationId, model: dotted.model,
+      tools: dotted.tools, toolChoice: dotted.toolChoice,
+      messages: [
+        { id: 'u', role: 'user', content: [{ type: 'text', text: 'go' }] },
+        { id: 'a', role: 'assistant', content: [{ type: 'tool_call', call: { id: 'call-dot', name: 'memory.global.write', arguments: { key: 'k', value: 'v' } } }] },
+        { id: 't', role: 'tool', content: [{ type: 'tool_result', result: { callId: 'call-dot', content: [{ type: 'text', text: '{}' }], isError: false } }] },
+      ],
+    };
+    const googleBody = encodeGoogleGenerateContentRequest(googleOnly) as { tools: Array<{ functionDeclarations: Array<{ name: string }> }>; toolConfig: { functionCallingConfig: { allowedFunctionNames: string[] } } };
+    expect(googleBody.tools[0].functionDeclarations[0].name).toBe(wireName);
+    expect(googleBody.toolConfig.functionCallingConfig.allowedFunctionNames).toEqual([wireName]);
   });
 
   it('keeps Responses tool calls adjacent to their outputs when the assistant also sends text', () => {
@@ -83,7 +129,7 @@ describe('native QMP protocol adapters', () => {
 
   it('encodes OpenAI Chat requests and assembles streamed tool calls and usage', async () => {
     const transport = new FixtureTransport([
-      JSON.stringify({ id: 'c1', choices: [{ delta: { tool_calls: [{ index: 0, id: 'call-2', type: 'function', function: { name: 'mock.echo', arguments: '{"input":' } }] }, finish_reason: null }] }),
+      JSON.stringify({ id: 'c1', choices: [{ delta: { tool_calls: [{ index: 0, id: 'call-2', type: 'function', function: { name: encodeProviderToolName('mock.echo'), arguments: '{"input":' } }] }, finish_reason: null }] }),
       JSON.stringify({ id: 'c1', choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '"y"}' } }] }, finish_reason: null }] }),
       JSON.stringify({ id: 'c1', choices: [{ delta: {}, finish_reason: 'tool_calls' }] }),
       JSON.stringify({ id: 'c1', choices: [], usage: { prompt_tokens: 11, completion_tokens: 4, total_tokens: 15 } }),
@@ -122,6 +168,25 @@ describe('native QMP protocol adapters', () => {
     }
   });
 
+  it('sends historical image parts through the OpenAI Chat adapter', async () => {
+    const imageRequest: ModelRequest = {
+      ...request,
+      messages: [
+        { id: 'u-image', role: 'user', content: [{ type: 'image', source: { type: 'inline', mediaType: 'image/png', data: 'AA==' } }] },
+        { id: 'u-text', role: 'user', content: [{ type: 'text', text: 'what is in the picture?' }] },
+      ],
+    };
+    const transport = new FixtureTransport([
+      JSON.stringify({ choices: [{ delta: { content: 'a pixel' }, finish_reason: 'stop' }] }),
+      '[DONE]',
+    ]);
+    const events = [];
+    for await (const event of new ModelGatewayService(new OpenAIChatAdapter('fixture', transport)).invoke(imageRequest)) events.push(event);
+    expect(transport.lastRequest?.body).toBeDefined();
+    expect(JSON.stringify(transport.lastRequest?.body)).toContain('image_url');
+    expect(events.find((event) => event.type === 'response.completed')).toMatchObject({ response: { finishReason: 'stop' } });
+  });
+
   it('does not accept OpenAI Chat DONE without a finish reason as a completed response', async () => {
     const events = await collect(new OpenAIChatAdapter('fixture', new FixtureTransport([
       JSON.stringify({ choices: [{ delta: { content: 'partial' }, finish_reason: null }] }),
@@ -133,7 +198,7 @@ describe('native QMP protocol adapters', () => {
 
   it('does not release partial OpenAI Chat tool calls when the provider ends at the token limit', async () => {
     const events = await collect(new OpenAIChatAdapter('fixture', new FixtureTransport([
-      JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'partial-call', type: 'function', function: { name: 'mock.echo', arguments: '{"input":"x"}' } }] }, finish_reason: null }] }),
+      JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'partial-call', type: 'function', function: { name: encodeProviderToolName('mock.echo'), arguments: '{"input":"x"}' } }] }, finish_reason: null }] }),
       JSON.stringify({ choices: [{ delta: {}, finish_reason: 'length' }] }),
       '[DONE]',
     ])));
@@ -145,7 +210,7 @@ describe('native QMP protocol adapters', () => {
 
   it('converts deprecated OpenAI Chat function_call deltas into a canonical tool call', async () => {
     const events = await collect(new OpenAIChatAdapter('fixture', new FixtureTransport([
-      JSON.stringify({ choices: [{ delta: { function_call: { name: 'mock.echo', arguments: '{"input":' } }, finish_reason: null }] }),
+      JSON.stringify({ choices: [{ delta: { function_call: { name: encodeProviderToolName('mock.echo'), arguments: '{"input":' } }, finish_reason: null }] }),
       JSON.stringify({ choices: [{ delta: { function_call: { arguments: '"legacy"}' } }, finish_reason: 'function_call' }] }),
       '[DONE]',
     ])));
@@ -219,7 +284,7 @@ describe('native QMP protocol adapters', () => {
   it('does not release OpenAI Responses function calls from an incomplete response', async () => {
     const transport = new FixtureTransport([
       JSON.stringify({ type: 'response.output_item.done', item: {
-        type: 'function_call', call_id: 'partial-call', name: 'mock.echo', arguments: '{"input":"x"}',
+        type: 'function_call', call_id: 'partial-call', name: encodeProviderToolName('mock.echo'), arguments: '{"input":"x"}',
       } }),
       JSON.stringify({ type: 'response.incomplete', response: {
         id: 'resp-incomplete', incomplete_details: { reason: 'max_output_tokens' },
@@ -236,7 +301,7 @@ describe('native QMP protocol adapters', () => {
   it('maps Anthropic Messages stream lifecycle, tool-use JSON, and token usage', async () => {
     const transport = new FixtureTransport([
       JSON.stringify({ type: 'message_start', message: { id: 'msg', usage: { input_tokens: 8 } } }),
-      JSON.stringify({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu-1', name: 'mock.echo', input: {} } }),
+      JSON.stringify({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu-1', name: encodeProviderToolName('mock.echo'), input: {} } }),
       JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"input":"z"}' } }),
       JSON.stringify({ type: 'content_block_stop', index: 0 }),
       JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { input_tokens: 8, cache_read_input_tokens: 4, cache_creation_input_tokens: 1, output_tokens: 3 } }),
@@ -269,7 +334,7 @@ describe('native QMP protocol adapters', () => {
     expect(events.at(-1)).toMatchObject({ type: 'response.failed', error: { code: 'missing_terminal_event' } });
   });
 
-  it('discards pre-refusal Anthropic text and maps refusal explanation and finish reasons', async () => {
+  it('maps a late Anthropic refusal after streamed text and maps finish reasons', async () => {
     const refusalTransport = new FixtureTransport([
       JSON.stringify({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }),
       JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'partial unsafe output' } }),
@@ -282,7 +347,7 @@ describe('native QMP protocol adapters', () => {
     ]);
     const refusalEvents = await collect(new AnthropicMessagesAdapter('fixture', refusalTransport));
     expect(refusalEvents.some((event) => event.type === 'tool_call.completed')).toBe(false);
-    expect(refusalEvents.filter((event) => event.type === 'text.delta')).toEqual([]);
+    expect(refusalEvents.filter((event) => event.type === 'text.delta')).toMatchObject([{ text: 'partial unsafe output' }]);
     expect(refusalEvents.find((event) => event.type === 'content.completed')).toMatchObject({
       content: { type: 'refusal', text: 'Policy refusal.' },
     });
@@ -336,7 +401,7 @@ describe('native QMP protocol adapters', () => {
       error: { code: 'missing_terminal_event' },
     });
     const transport = new FixtureTransport([JSON.stringify({
-      candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'mock.echo', args: { input: 'x' } } }] }, finishReason: 'STOP' }],
+      candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: encodeProviderToolName('mock.echo'), args: { input: 'x' } } }] }, finishReason: 'STOP' }],
     })]);
     const events = await collect(new GoogleGenerateContentAdapter('fixture', transport));
     expect(events.find((event) => event.type === 'response.completed'))
@@ -368,7 +433,7 @@ describe('native QMP protocol adapters', () => {
     expect(encodeAnthropicMessagesRequest(request)).toEqual(anthropicRequestFixture);
   });
 
-  it('rejects unsupported non-text tool result content instead of silently dropping it', () => {
+  it('encodes non-text tool result content instead of dropping it', () => {
     const imageResultRequest: ModelRequest = {
       ...request,
       messages: request.messages.map((message) => message.id === 't1' ? {
@@ -378,10 +443,25 @@ describe('native QMP protocol adapters', () => {
         } }],
       } : message),
     };
-    expect(() => encodeOpenAIChatRequest(imageResultRequest)).toThrow('non-text tool result content');
-    expect(() => encodeOpenAIResponsesRequest(imageResultRequest)).toThrow('non-text tool result content');
-    expect(() => encodeAnthropicMessagesRequest(imageResultRequest)).toThrow('non-text tool result content');
-    expect(() => encodeGoogleGenerateContentRequest(imageResultRequest)).toThrow('non-text tool result content');
+    expect(JSON.stringify(encodeOpenAIChatRequest(imageResultRequest))).toContain('image_url');
+    expect(JSON.stringify(encodeOpenAIResponsesRequest(imageResultRequest))).toContain('input_image');
+    expect(JSON.stringify(encodeAnthropicMessagesRequest(imageResultRequest))).toContain('"type":"image"');
+    expect(JSON.stringify(encodeGoogleGenerateContentRequest(imageResultRequest))).toContain('inlineData');
+    const mediaResultRequest: ModelRequest = {
+      ...request,
+      messages: request.messages.map((message) => message.id === 't1' ? {
+        ...message,
+        content: [{ type: 'tool_result', result: {
+          callId: 'call-1', content: [
+            { type: 'audio', source: { type: 'inline', mediaType: 'audio/wav', data: 'AA==' } },
+            { type: 'video', source: { type: 'inline', mediaType: 'video/mp4', data: 'AA==' } },
+          ], isError: false,
+        } }],
+      } : message),
+    };
+    expect(JSON.stringify(encodeOpenAIChatRequest(mediaResultRequest))).toContain('input_audio');
+    expect(JSON.stringify(encodeGoogleGenerateContentRequest(mediaResultRequest))).toContain('video/mp4');
+    expect(JSON.stringify(encodeAnthropicMessagesRequest(mediaResultRequest))).toContain('[audio audio/wav]');
   });
 
   it('omits blank OpenAI Chat system messages while preserving instructions and tool calls', () => {
@@ -415,7 +495,7 @@ describe('native QMP protocol adapters', () => {
 
   it('maps Google GenerateContent roles, function results, streamed parts, and usage', async () => {
     const transport = new FixtureTransport([JSON.stringify({
-      candidates: [{ content: { role: 'model', parts: [{ text: 'done' }, { functionCall: { name: 'mock.echo', args: { input: 'g' } } }] }, finishReason: 'STOP' }],
+      candidates: [{ content: { role: 'model', parts: [{ text: 'done' }, { functionCall: { name: encodeProviderToolName('mock.echo'), args: { input: 'g' } } }] }, finishReason: 'STOP' }],
       usageMetadata: { promptTokenCount: 7, candidatesTokenCount: 2, totalTokenCount: 9 },
     })]);
     const events = await collect(new GoogleGenerateContentAdapter('fixture', transport));
@@ -430,7 +510,7 @@ describe('native QMP protocol adapters', () => {
 
   it('does not release Google function calls when the candidate did not stop normally', async () => {
     const events = await collect(new GoogleGenerateContentAdapter('fixture', new FixtureTransport([JSON.stringify({
-      candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'mock.echo', args: { input: 'partial' } } }] }, finishReason: 'MAX_TOKENS' }],
+      candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: encodeProviderToolName('mock.echo'), args: { input: 'partial' } } }] }, finishReason: 'MAX_TOKENS' }],
     })])));
     expect(events.some((event) => event.type === 'tool_call.completed')).toBe(false);
     expect(events.find((event) => event.type === 'response.completed')).toMatchObject({

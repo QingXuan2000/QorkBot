@@ -51,7 +51,7 @@ function sameJson(left: unknown, right: unknown): boolean {
 /** Reconciles durable, non-native Run facts before AgentLoop may resume them. */
 export class RecoveryGate {
   private readonly modelWrites: StorageWriteCommandQueue;
-  constructor(private readonly store: GatewayStore, private readonly now: () => number = Date.now,
+  constructor(store: GatewayStore, private readonly now: () => number = Date.now,
     modelWrites?: StorageWriteCommandQueue, storageProcessor?: StorageWriteCommandProcessor, registerStorageCommand = true) {
     const processor = storageProcessor ?? new StorageWriteCommandProcessor(store);
     if (registerStorageCommand) {
@@ -100,14 +100,20 @@ export class RecoveryGate {
   }
 
   reconcileReviewInTransaction(db: import('node:sqlite').DatabaseSync, reviewId: string, reason: string, now: number): RecoveryGateDecision {
-    const review = db.prepare(`SELECT rr.id,rr.bot_id AS botId,rr.run_id AS runId,rr.status,b.active_run_id AS activeRunId
+    const review = db.prepare(`SELECT rr.id,rr.bot_id AS botId,rr.run_id AS runId,rr.status,b.active_run_id AS activeRunId,b.lifecycle_status AS botStatus
       FROM recovery_reviews rr JOIN bots b ON b.id=rr.bot_id WHERE rr.id=?`).get(reviewId) as Row | undefined;
     if (!review) throw new RecoveryReviewCommandError(404, 'recovery_review_not_found');
+    if (review.botStatus === 'deleted' || review.botStatus === 'deleting') throw new RecoveryReviewCommandError(409, 'bot_deleted');
     if (review.status !== 'open' && review.status !== 'investigating') throw new RecoveryReviewCommandError(409, 'recovery_review_not_active');
-    if (review.activeRunId !== review.runId) throw new RecoveryReviewCommandError(409, 'recovery_ownership_conflict');
     const runId = String(review.runId);
     const run = db.prepare('SELECT status FROM runs WHERE id=? AND bot_id=?').get(runId, String(review.botId)) as Row | undefined;
     if (!run || run.status !== 'manual_review') throw new RecoveryReviewCommandError(409, 'run_not_in_manual_review');
+
+    // A reviewed run no longer owns the Bot. Reacquire ownership only when idle.
+    if (review.activeRunId !== null) throw new RecoveryReviewCommandError(409, 'bot_busy');
+    const acquired = db.prepare('UPDATE bots SET active_run_id=?,updated_at=? WHERE id=? AND active_run_id IS NULL')
+      .run(runId, now, String(review.botId));
+    if (acquired.changes !== 1) throw new RecoveryReviewCommandError(409, 'bot_busy');
 
     const changed = db.prepare("UPDATE runs SET status='recovering',updated_at=? WHERE id=? AND status='manual_review'").run(now, runId);
     if (changed.changes !== 1) throw new RecoveryReviewCommandError(409, 'recovery_ownership_conflict');
@@ -130,6 +136,8 @@ export class RecoveryGate {
     // A valid signature is not enough to resume a Run. Preserve quarantine if
     // Recovery Gate cannot prove every checkpoint and external outcome safe.
     db.prepare("UPDATE runs SET status='manual_review',updated_at=? WHERE id=? AND status='recovering'").run(now, runId);
+    db.prepare('UPDATE bots SET active_run_id=NULL,updated_at=? WHERE id=? AND active_run_id=?')
+      .run(now, String(review.botId), runId);
     db.prepare('INSERT INTO audit_log(principal_id,bot_id,action,decision,payload,created_at) VALUES (?,?,?,?,?,?)')
       .run('local-admin', String(review.botId), 'recovery.review_reconcile', 'deny',
         JSON.stringify({ reviewId, runId, reason, decision: decision.kind }), now);
@@ -267,9 +275,13 @@ export class RecoveryGate {
     
   }
   #persistManualReview(db: import('node:sqlite').DatabaseSync, runId: string, checkpoint: Row | undefined, now: number): void {
+    db.prepare('UPDATE bots SET active_run_id=NULL,updated_at=? WHERE active_run_id=?').run(now, runId);
+    db.prepare('DELETE FROM run_storage_reservations WHERE run_id=?').run(runId);
+    db.prepare('DELETE FROM workspace_storage_reservations WHERE run_id=?').run(runId);
     const calls = db.prepare(`SELECT id,status,current_execution_id AS currentExecutionId,selected_execution_id AS selectedExecutionId
       FROM tool_calls WHERE run_id=? AND (status IN ('unknown','reconciling','manual_review','cancelling','abandoned')
         OR current_execution_id IS NOT NULL OR selected_execution_id IS NOT NULL
+        OR (status='executing' AND (tool_name='shell' OR tool_name GLOB 'terminal.*' OR tool_name GLOB 'bash.*' OR tool_name GLOB 'mcp.*'))
         OR (status IN ('authorized','intent_committed','executing','succeeded') AND idempotency_class<>'read_only')) ORDER BY id`).all(runId) as Row[];
     const executionId = calls.map((call) => call.currentExecutionId ?? call.selectedExecutionId).find((value) => typeof value === 'string');
     const details = JSON.stringify({
@@ -333,7 +345,7 @@ export class RecoveryGate {
         e.lifecycle_status AS executionLifecycle,e.launch_status AS executionLaunchStatus,e.start_status AS executionStartStatus,
         e.process_status AS executionProcessStatus,e.outcome AS executionOutcome,e.effect_status AS executionEffectStatus,
         er.adopted_at AS receiptAdoptedAt,json_extract(er.payload,'$.outcome') AS receiptOutcome,
-        i.status AS invocationStatus,i.transport_status AS transportStatus,i.response,
+        i.status AS invocationStatus,i.transport_status AS transportStatus,i.response,i.delegation_call_id AS delegationCallId,
         (SELECT COUNT(*) FROM messages m WHERE m.run_id=t.run_id AND m.tool_call_id=t.id
           AND m.model_invocation_id=t.invocation_id AND m.role='tool' AND m.visibility='staged') AS referenceCount
       FROM tool_calls t JOIN model_invocations i ON i.id=t.invocation_id AND i.run_id=t.run_id
@@ -341,7 +353,11 @@ export class RecoveryGate {
         AND e.tool_call_id=t.id AND e.bot_id=t.bot_id
       LEFT JOIN execution_receipts er ON er.execution_id=e.id
       WHERE t.run_id=? ORDER BY t.invocation_id,t.ordinal`).all(runId) as Row[];
-    const inFlight = calls.filter((call) => ['proposed','evaluating','awaiting_approval','authorized','intent_committed','executing'].includes(String(call.status)));
+    const allInFlight = calls.filter((call) => ['proposed','evaluating','awaiting_approval','authorized','intent_committed','executing'].includes(String(call.status)));
+    // A task remains executing while its child owns the current checkpoint.
+    // Validate the child normally; only its directly referenced task is suspended.
+    const suspendedTasks = new Set(calls.filter(call => typeof call.delegationCallId === 'string').map(call => String(call.delegationCallId)));
+    const inFlight = allInFlight.filter(call => !(call.toolName === 'task' && call.status === 'executing' && suspendedTasks.has(String(call.id))));
     const settledMutation = (call: Row): boolean => call.status === 'succeeded'
       && call.idempotencyClass === 'conditional_idempotent' && ['write', 'edit'].includes(String(call.toolName))
       && call.currentExecutionId == null && call.selectedExecutionId === call.executionId
@@ -350,6 +366,12 @@ export class RecoveryGate {
       && call.executionOutcome === 'succeeded' && ['none', 'confirmed'].includes(String(call.executionEffectStatus))
       && call.receiptOutcome === 'succeeded' && call.receiptAdoptedAt !== null && call.receiptAdoptedAt !== undefined;
     const unresolvedSelection = calls.some((call) => call.selectedExecutionId != null && !(
+      call.currentExecutionId == null && call.executionLifecycle === 'stopped' && call.executionLaunchStatus === 'closed'
+      && call.executionStartStatus === 'started' && call.executionProcessStatus === 'stopped'
+      && call.executionOutcome === 'failed' && call.executionEffectStatus === 'none'
+      && call.receiptOutcome === 'failed' && call.receiptAdoptedAt != null
+      && call.selectedExecutionId === call.executionId && call.status === 'failed' && call.idempotencyClass === 'read_only'
+    ) && !(
       call.currentExecutionId == null && call.executionLifecycle === 'stopped' && call.executionLaunchStatus === 'closed'
       && call.executionStartStatus === 'started' && call.executionProcessStatus === 'stopped'
       && call.executionOutcome === 'succeeded' && call.executionEffectStatus === 'none'
@@ -371,6 +393,7 @@ export class RecoveryGate {
         && !safelyClosedCancelledExecution(call))
       || (call.currentExecutionId != null && !safelyClosedCancelledExecution(call))
       || (['read','stat','list','glob','grep','bash'].includes(String(call.toolName)) && call.status === 'executing')
+      || (call.status === 'executing' && (call.toolName === 'shell' || /^(terminal|bash|mcp)\./.test(String(call.toolName))))
       || (['authorized','intent_committed','executing','succeeded'].includes(String(call.status))
         && call.idempotencyClass !== 'read_only' && !settledMutation(call)));
     if (unsafe || unresolvedSelection) return 'manual_review';
@@ -392,7 +415,7 @@ export class RecoveryGate {
     const pendingApproval = inFlight.filter((call) => call.status === 'awaiting_approval');
     if (runStatus === 'awaiting_approval') {
       if (checkpoint.phase !== 'await_approval' || pendingApproval.length !== 1
-        || inFlight.length !== 1 || checkpoint.pendingToolCallId !== pendingApproval[0]!.id
+        || inFlight.filter(call => call.status !== 'proposed').length !== 1 || checkpoint.pendingToolCallId !== pendingApproval[0]!.id
         || !Number.isSafeInteger(checkpoint.approvalDeadlineAt)) return 'invalid';
       const approval = db.prepare('SELECT status,request_digest AS requestDigest,deadline_at AS deadlineAt FROM approvals WHERE run_id=$runId AND tool_call_id=$toolCallId')
         .get({ $runId: runId, $toolCallId: String(pendingApproval[0]!.id) }) as Row | undefined;
@@ -406,10 +429,13 @@ export class RecoveryGate {
     if (active.length > 1) return 'invalid';
     const activeCall = active[0];
     if (activeCall) {
+      if (activeCall.toolName === 'task' && activeCall.status === 'executing'
+        && ['execute_tool','tool_governance','consume_result'].includes(String(checkpoint.phase))) return 'valid';
       if (checkpoint.pendingToolCallId !== activeCall.id) return 'invalid';
       if (['proposed','evaluating'].includes(String(activeCall.status)) && checkpoint.phase !== 'evaluate_tool') return 'invalid';
       if (['authorized','intent_committed','executing'].includes(String(activeCall.status)) && checkpoint.phase !== 'execute_tool') return 'invalid';
-    } else if (checkpoint.pendingToolCallId != null) {
+    } else if (checkpoint.pendingToolCallId != null && !(checkpoint.phase === 'tool_governance'
+      && suspendedTasks.has(String(checkpoint.pendingToolCallId)))) {
       return 'invalid';
     }
     if (['evaluate_tool','execute_tool','await_approval'].includes(String(checkpoint.phase)) && !activeCall) return 'invalid';

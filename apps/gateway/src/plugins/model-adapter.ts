@@ -1,6 +1,5 @@
 import type { Plugin } from 'cordis';
 import type { GatewayContext } from '../kernel/context.js';
-import type { CanonicalModelAdapter } from '../modules/model/service.js';
 import { ModelAdapterRegistry } from '../modules/model/service.js';
 import { ModelRoutingCatalog, type AdapterProtocol, type ModelCapability } from '../modules/model/routing-catalog.js';
 import { MockProtocolAdapter } from '../modules/model/adapters/mock.js';

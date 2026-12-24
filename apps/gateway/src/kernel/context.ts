@@ -13,6 +13,7 @@ import type { ModelInvocationService } from '../modules/model/model-invocation.j
 import type { AgentLoop } from '../modules/runtime/agent-loop.js';
 import type { IntervalScheduler } from '../modules/runtime/scheduler.js';
 import type { MockTools } from '../modules/execution/mock-tools.js';
+import type { PluginToolRegistry } from '../modules/plugins/tool-registry.js';
 import type { BotRuntime } from "../modules/runtime/bot-runtime.js";
 import type { HttpAccess } from '../modules/api/http-access.js';
 import type { AdminSocket } from '../modules/api/admin-socket.js';
@@ -28,6 +29,7 @@ import type { NativeReadExecutor } from '../modules/execution/native-read-execut
 import type { NativeMutationExecutor } from '../modules/execution/native-mutation-executor.js';
 import type { ControlPlaneCapacityProtection } from '../modules/ops/control-plane-capacity-protection.js';
 import type { ExecutionReceiptSpool } from '../modules/execution/receipt-spool.js';
+import type { PluginApiRegistry } from '../modules/api/plugin-api-registry.js';
 
 declare module 'cordis' {
   interface Context {
@@ -52,6 +54,8 @@ declare module 'cordis' {
     executionReceiptSpool: ExecutionReceiptSpool;
     scheduler: IntervalScheduler;
     tools: MockTools;
+    pluginTools: PluginToolRegistry;
+    pluginApis: PluginApiRegistry;
     access: HttpAccess;
     adminSocket: AdminSocket;
     persistentAlerts: PersistentAlertService;
@@ -64,6 +68,8 @@ declare module 'cordis' {
     botRuntime: BotRuntime;
     administratorAuthorizer: (principalId: string) => void;
     systemAvailability: (workspacePath?: string) => boolean;
+    createAvailabilitySnapshot: () => (workspacePath?: string) => boolean;
+    verifyRestoreCapabilities: () => Promise<string[]>;
   }
 }
 

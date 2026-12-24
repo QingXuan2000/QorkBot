@@ -24,7 +24,7 @@ bash scripts/bootstrap.sh
 | `scripts/doctor.sh` / `pnpm run doctor` | 检查 Ubuntu 26.04、WSL 2、Node 与 pnpm 版本及命令来源；Windows 挂载的源码工作区会给出运行数据应放在 Linux 文件系统的提示。`--native` 还检查 Rust 和 C 编译工具。CI 使用 Ubuntu 26.04 Runner。 |
 | `scripts/install-toolchain.sh` | 将仓库固定版本的 Linux Node.js 与 pnpm 安装到当前用户的 `~/.local/share/qorkbot/toolchain`，校验官方 Node.js SHA-256，把 Linux 工具链路径加入 `~/.profile`，并将 pnpm store 放在 Linux home 以适配挂载的源码目录。 |
 | `scripts/bootstrap.sh` / `pnpm run bootstrap` | 先执行环境检查，再使用仓库锁文件安装工作区依赖，并准备当前用户的开发数据目录。重复运行时保留已有本地配置。 |
-| `pnpm dev` | 以根目录 `config.yaml` 启动本地 Gateway，默认 `127.0.0.1:4317`；真实 Provider 与工具模式由该配置决定。 |
+| `pnpm dev` | 通过 `scripts/gateway-supervisor.mjs` 以根目录 `config.yaml` 启动本地 Gateway，默认 `127.0.0.1:4317`；真实 Provider 与工具模式由该配置决定。监督器监听 `src/` 与根配置变更并重启子进程；Web 的“重启 Gateway”通过退出码 75 由监督器重新拉起。 |
 
 ## 3. Linux 原生验证
 

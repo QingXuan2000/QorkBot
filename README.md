@@ -1,5 +1,11 @@
 # QorkBot
 
+## 当前架构与进度
+
+当前工作区包含 Gateway、`apps/web` React Web 客户端、公开契约和 SDK，命令行通过根目录脚本提供。最新组件图见[产品架构](docs/architecture/overview.md)，实现边界见 [Gateway 架构](docs/architecture/gateway.md)，后续工作见[行动计划](docs/plans/action-plan.md)。开发约定见 [AGENTS.md](AGENTS.md)。
+
+2026-12-20 在 WSL 启用原生集成后，Gateway 全量测试 55 个文件、689 项通过。目标主机隔离、恢复和长期运行仍需发布验收。下方保留早期实施说明。
+
 QorkBot 是一个以插件组织能力、使用原生工具执行并支持长期运行的 Agent 产品。产品规划包括 Gateway、Web、CLI 及共享客户端包。Gateway 是可独立部署的应用，控制平面采用 TypeScript、Cordis 与 SQLite，原生执行采用 Rust 与独立的 Node 绑定。
 
 - [产品架构与目标目录](docs/architecture/overview.md)
@@ -17,7 +23,7 @@ QorkBot 是一个以插件组织能力、使用原生工具执行并支持长期
 
 当前工作区已完成 A0 工程基线和 A1 最小 Gateway；A2 Store 与迁移核心、A3 Bot / Admission / Claim / Settlement、A4 Context / Provider Invocation / 预算持久化、A5 Agent Loop / Mock 工具治理 / 取消与 Checkpoint 恢复已落地。启动时会在 readiness 开放前恢复已拥有的 Runs，并在开放后继续持久队列；未分发的模型请求可续跑，结果未知的已分发请求不会重发。Recovery Gate 现已采用经过验证的成功 Read-only Receipt，并可在取消意图、闭合 Launch Gate 和签名 not_started Receipt 齐备时安全中止；其他不确定的原生执行仍进入 ManualReview。AgentLoop 支持显式 sandboxed_read；独立 `sandboxed_mutation` 模式可在签名可写 Sandbox 探针通过后发布 Write/Edit，仍要求 Bot 权限、逐次 project-quota 与容量校验。已在 WSL 受限 systemd + 真实 ext4 project quota 下完成一次可复现的 Write/Receipt 冒烟；目标机配额部署及生产恢复验收尚未完成。
 
-A6 已提供 scope 限制的 Client API 和本机 Unix Admin Socket。客户端使用 QorkBot 原生语义 `POST /api/bots/{botId}/chat`，发送 `message` 并直接读取 `reply`；Bot ID 从路径选择，历史修订和 Admission 由网关处理。packages/sdk/ 提供 Fetch HTTP 客户端、带幂等重试的消息提交和 SSE 续接；根目录 pnpm client 提供基础 CLI。Web 客户端仍待完成。A7 曾通过真实 deepseek Anthropic Messages Provider 验证客户端聊天请求与持久化回复一致；2026-12-11 以当前配置重验返回 HTTP 402，未产生模型文本或用量，因此当前凭据下的 Provider 回复尚未重新验收。真实入口子进程与文件 SQLite 已验收跨进程恢复已提交响应、输入快照、排队输入和 Ownership。可重复步骤与 Control Plane Only 能力范围见 docs/operations/a7-control-plane-acceptance.md。
+A6 已提供 scope 限制的 Client API 和本机 Unix Admin Socket。客户端使用 QorkBot 原生语义 `POST /api/bots/{botId}/chat`，发送 `message` 并直接读取 `reply`；Bot ID 从路径选择，历史修订和 Admission 由网关处理。packages/sdk/ 提供 Fetch HTTP 客户端、带幂等重试的消息提交和 SSE 续接；`chat()` 支持 `stream: true` 并通过 `onDelta` 消费 `reply.delta`，最终返回 `reply.completed` 的完整回复，也保留 `stream: false` 的 JSON 路径。根目录 pnpm client 提供基础 CLI。`apps/web` 提供参考 Claude Design 的 React 对话客户端：未选择 Bot 时显示门槛，侧边栏作为 Bot 选择器并承载创建入口，聊天通过 Vite `/api` 代理提交；设置中的流式输出默认开启并保存在浏览器本地，可关闭后等待完整 JSON 回复。开发服务器的回环 Admin 桥接支持设置模态框中的 Bot、模型网关、自动化、凭据和运维管理，详细边界见 [`apps/web/README.md`](apps/web/README.md)。A7 曾通过真实 deepseek Anthropic Messages Provider 验证客户端聊天请求与持久化回复一致；2026-12-11 以当前配置重验返回 HTTP 402，未产生模型文本或用量，因此当前凭据下的 Provider 回复尚未重新验收。真实入口子进程与文件 SQLite 已验收跨进程恢复已提交响应、输入快照、排队输入和 Ownership。可重复步骤与 Control Plane Only 能力范围见 docs/operations/a7-control-plane-acceptance.md。
 
 Interval Job 的持久化、到期扫描、Admin Socket 管理接口及手动触发已进入 C1 初始实现；Gateway 单实例锁、持久 `ready` / `paused` 模式、运维状态、持久告警、版本化 Provider 用量/费用对账、临界磁盘空间 Admission 门控和 Linux systemd 参考部署资产已加入 C3/C6。Heartbeat 已支持持久调度、skip/coalesce、手动幂等与精确 Sentinel，但默认关闭且不带工具；备份/恢复、Restore Quarantine、受审计人工处置与 Approval 的核心路径已实现。目标主机部署、跨主机恢复演练、完整故障矩阵、预算上限策略与 Always On 长稳仍未验收。因此当前结论仍是 **Control Plane Only 开发候选**，不是 Always On 或 Native 发布验收。根配置默认关闭真实工具；仅显式设置 `tools.mode: sandboxed_read` 才会发布受限 Read、Stat、List、Glob、Grep 和 Bash。只有在专用验收环境显式设为 `sandboxed_mutation`，且签名可写 Sandbox 探针与 Control Plane 容量保护通过时，才会另外发布 Write/Edit；Bot 权限及每次执行的 project-quota/用量校验仍生效。该模式已在 WSL 受限 systemd + 真实项目配额下通过 Write/Receipt 冒烟，但目标机配额部署与 Native 发布验收仍未完成。
 

@@ -218,32 +218,42 @@ export function registerAlertStorageCommands(processor: StorageWriteCommandProce
       updateAlert.run(condition.severity,condition.title,json(condition.details),input.now,reopened?1:0,input.now,existing.id);
       if (reopened) insertReopenedEvent.run(json({ alertId:existing.id,kind:condition.kind,severity:condition.severity }),input.now);
     }
+    const insertResolvedEvent = db.prepare("INSERT INTO events(bot_id,run_id,type,payload,created_at) VALUES (NULL,NULL,'ops.alert_resolved',?,?)");
     if (input.includeUnknownUsage) {
-      const usagePredicate = "(u.usage_status='unknown' OR u.cost_status='unknown')";
-      const usageJoins = `FROM usage u JOIN model_invocations i ON i.id=u.invocation_id JOIN runs r ON r.id=i.run_id
-        WHERE ${usagePredicate}`;
-      const reopenedUsage = db.prepare(`SELECT a.id FROM alerts a JOIN usage u ON a.dedup_key='usage:unknown:'||u.invocation_id
-        JOIN model_invocations i ON i.id=u.invocation_id JOIN runs r ON r.id=i.run_id
-        WHERE a.kind='unknown_usage' AND a.status='resolved' AND ${usagePredicate}`).all() as Row[];
-      db.prepare(`UPDATE alerts AS a SET severity='warning',title='Provider usage or cost requires reconciliation',
-        details=json_object('invocationId',u.invocation_id,'runId',i.run_id,'botId',r.bot_id),
-        last_seen_at=?,occurrences=occurrences+CASE WHEN a.status='resolved' THEN 1 ELSE 0 END,
-        status=CASE WHEN a.status='resolved' THEN 'open' ELSE a.status END,
-        acknowledged_by=CASE WHEN a.status='resolved' THEN NULL ELSE a.acknowledged_by END,
-        acknowledged_at=CASE WHEN a.status='resolved' THEN NULL ELSE a.acknowledged_at END,
-        resolved_at=CASE WHEN a.status='resolved' THEN NULL ELSE a.resolved_at END,updated_at=?
-        ${usageJoins} AND a.kind='unknown_usage' AND a.dedup_key='usage:unknown:'||u.invocation_id`).run(input.now, input.now);
-      const missingUsage = db.prepare(`SELECT u.invocation_id AS invocationId,i.run_id AS runId,r.bot_id AS botId ${usageJoins}
-        AND NOT EXISTS (SELECT 1 FROM alerts a WHERE a.dedup_key='usage:unknown:'||u.invocation_id)`).all() as Row[];
-      for (const row of missingUsage) {
-        const id = randomUUID();
-        const details = { invocationId: String(row.invocationId), runId: String(row.runId), botId: String(row.botId) };
-        insertAlert.run(id, 'usage:unknown:' + String(row.invocationId), 'unknown_usage', 'warning',
-          'Provider usage or cost requires reconciliation', json(details), input.now, input.now, input.now);
-        insertOpenedEvent.run(json({ alertId: id, kind: 'unknown_usage', severity: 'warning' }), input.now);
+      // Keep accounting facts per invocation; present one actionable alert per Bot.
+      const groups = db.prepare(`SELECT r.bot_id AS botId,COUNT(*) AS count,MIN(u.invocation_id) AS sampleInvocationId
+        FROM usage u JOIN model_invocations i ON i.id=u.invocation_id JOIN runs r ON r.id=i.run_id
+        WHERE u.usage_status='unknown' OR u.cost_status='unknown' GROUP BY r.bot_id`).all() as Row[];
+      const keys = new Set<string>();
+      for (const group of groups) {
+        const key = 'usage:unknown:bot:' + String(group.botId);
+        keys.add(key);
+        const details = json({ botId: String(group.botId), count: Number(group.count), sampleInvocationId: String(group.sampleInvocationId) });
+        const existing = findExisting.get(key) as { id: string; status: string } | undefined;
+        if (!existing) {
+          const id = randomUUID();
+          insertAlert.run(id, key, 'unknown_usage', 'warning', 'Provider usage or cost requires reconciliation', details, input.now, input.now, input.now);
+          insertOpenedEvent.run(json({ alertId: id, kind: 'unknown_usage', severity: 'warning' }), input.now);
+        } else {
+          const previous = db.prepare("SELECT json_extract(details,'$.count') AS count FROM alerts WHERE id=?").get(existing.id);
+          const newOccurrences = Number(group.count) > Number(previous?.count ?? 0);
+          updateAlert.run('warning', 'Provider usage or cost requires reconciliation', details, input.now,
+            existing.status === 'resolved' ? 1 : 0, input.now, existing.id);
+          if (existing.status === 'acknowledged' && newOccurrences) {
+            db.prepare("UPDATE alerts SET status='open',acknowledged_by=NULL,acknowledged_at=NULL,occurrences=occurrences+1 WHERE id=?").run(existing.id);
+          }
+          if (existing.status === 'resolved' || existing.status === 'acknowledged' && newOccurrences) {
+            insertReopenedEvent.run(json({ alertId: existing.id, kind: 'unknown_usage', severity: 'warning' }), input.now);
+          }
+        }
       }
-      for (const row of reopenedUsage) {
-        insertReopenedEvent.run(json({ alertId: String(row.id), kind: 'unknown_usage', severity: 'warning' }), input.now);
+      const obsolete = db.prepare("SELECT id,dedup_key FROM alerts WHERE kind='unknown_usage' AND status IN ('open','acknowledged')").all() as Row[];
+      for (const alert of obsolete) {
+        if (keys.has(String(alert.dedup_key))) continue;
+        // Legacy per-invocation alerts are superseded; this does not settle usage.
+        db.prepare("UPDATE alerts SET status='resolved',resolved_at=?,updated_at=?,details=json_set(details,'$.resolution','superseded_or_reconciled') WHERE id=?")
+          .run(input.now, input.now, String(alert.id));
+        insertResolvedEvent.run(json({ alertId: String(alert.id), kind: 'unknown_usage' }), input.now);
       }
     }
     const activeKeyJson = JSON.stringify([...activeKeys]);
@@ -251,7 +261,6 @@ export function registerAlertStorageCommands(processor: StorageWriteCommandProce
     const unresolved = db.prepare(`SELECT id,dedup_key,kind FROM alerts WHERE status IN ('open','acknowledged')
       AND kind<>'unknown_usage' ${storageFilter} AND dedup_key NOT IN (SELECT value FROM json_each(?))`).all(activeKeyJson) as Row[];
     const resolveAlert = db.prepare("UPDATE alerts SET status='resolved',resolved_at=?,updated_at=? WHERE id=? AND status IN ('open','acknowledged')");
-    const insertResolvedEvent = db.prepare("INSERT INTO events(bot_id,run_id,type,payload,created_at) VALUES (NULL,NULL,'ops.alert_resolved',?,?)");
     for(const row of unresolved){
       if(row.kind==='low_storage'&&!input.storageProbeSucceeded)continue;
       if(row.kind==='unknown_usage'&&!input.includeUnknownUsage)continue;
@@ -259,17 +268,8 @@ export function registerAlertStorageCommands(processor: StorageWriteCommandProce
       resolveAlert.run(input.now,input.now,String(row.id));
       insertResolvedEvent.run(json({ alertId:String(row.id),kind:String(row.kind) }),input.now);
     }
-    if (input.includeUnknownUsage) {
-      const staleUsage = db.prepare(`SELECT a.id FROM alerts a WHERE a.kind='unknown_usage' AND a.status IN ('open','acknowledged')
-        AND NOT EXISTS (SELECT 1 FROM usage u JOIN model_invocations i ON i.id=u.invocation_id JOIN runs r ON r.id=i.run_id
-          WHERE u.invocation_id=substr(a.dedup_key,15) AND (u.usage_status='unknown' OR u.cost_status='unknown'))`).all() as Row[];
-      for (const row of staleUsage) {
-        resolveAlert.run(input.now, input.now, String(row.id));
-        insertResolvedEvent.run(json({ alertId: String(row.id), kind: 'unknown_usage' }), input.now);
-      }
-    }
     const unknownUsageCount = input.includeUnknownUsage
-      ? Number(db.prepare("SELECT COUNT(*) AS count FROM usage WHERE usage_status='unknown' OR cost_status='unknown'").get()?.count ?? 0)
+      ? Number(db.prepare("SELECT COUNT(DISTINCT r.bot_id) AS count FROM usage u JOIN model_invocations i ON i.id=u.invocation_id JOIN runs r ON r.id=i.run_id WHERE u.usage_status='unknown' OR u.cost_status='unknown'").get()?.count ?? 0)
       : 0;
     return { reconciled: true, activeCount: active.length + unknownUsageCount };
   });

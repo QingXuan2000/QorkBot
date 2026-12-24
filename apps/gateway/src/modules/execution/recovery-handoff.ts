@@ -4,6 +4,7 @@ import type { StorageWriteCommandQueue } from '../store/storage-write-command-qu
 import type { DurableExecutionRecoveryHandoff } from './receipt-spool.js';
 import { createExecutionWriteQueue } from './storage-commands.js';
 import { mutationTempNamespace } from './mutation-temp.js';
+import { resolveBotWorkDirectory } from '../workspace/bot-workspace.js';
 
 export interface RecoveryHandoffImportResult {
   evidenceCount: number;
@@ -29,7 +30,7 @@ export async function importExecutionRecoveryHandoff(
 
   const execution = store.read((db) => db.prepare(`SELECT e.anchor_identity AS anchorIdentity,e.launch_status AS launchStatus,
       e.lifecycle_status AS lifecycleStatus,e.start_status AS startStatus,e.outcome,e.effect_status AS effectStatus,
-      t.tool_name AS toolName,t.idempotency_class AS idempotencyClass,b.workspace_path AS workspacePath,
+      t.tool_name AS toolName,t.idempotency_class AS idempotencyClass,COALESCE(b.retained_workspace_path,b.workspace_path) AS workspacePath,
       (SELECT relative_path FROM execution_mutation_plans WHERE execution_id=e.id) AS mutationPath
     FROM execution_instances e JOIN tool_calls t ON t.id=e.tool_call_id AND t.bot_id=e.bot_id
     JOIN bots b ON b.id=e.bot_id WHERE e.id=?`)
@@ -120,9 +121,14 @@ export async function importExecutionRecoveryHandoff(
   }
 
   if (mutation && execution.mutationPath) {
+    // A deleted Bot's retained workspace may now belong to a different Bot.
+    const reassigned = store.read((db) => db.prepare(`SELECT 1 FROM bots b JOIN execution_instances e ON e.bot_id<>b.id
+      WHERE e.id=? AND b.workspace_path=? AND b.lifecycle_status<>'deleted' LIMIT 1`)
+      .get(handoff.executionId, execution.workspacePath));
+    if (reassigned) throw new Error('recovery_workspace_reassigned');
     let workspaceRoot: string | undefined;
     try {
-      workspaceRoot = realpathSync(execution.workspacePath);
+      workspaceRoot = realpathSync(resolveBotWorkDirectory(execution.workspacePath));
       if (!statSync(workspaceRoot).isDirectory()) throw new Error('recovery_workspace_invalid');
     } catch (error) {
       const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;

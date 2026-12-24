@@ -1,0 +1,87 @@
+/* Bot settings use a compact profile header and focused panels. */
+.settings-content .bot-settings-page { gap: var(--space-gap-lg); }
+.bot-settings-selector {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3-5);
+  padding: var(--space-inset-lg);
+  border-radius: var(--radius-xl);
+  background: var(--surface-quiet);
+}
+.bot-settings-selector-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 60px;
+  height: 60px;
+  border-radius: var(--radius-lg);
+  background: var(--background);
+  color: var(--foreground-strong);
+}
+.settings-content .bot-settings-selector .field { flex: 1; gap: var(--space-gap-xs); }
+.settings-content .bot-settings-selector .field select {
+  min-height: 30px;
+  padding: var(--space-0-5) var(--space-6) var(--space-0-5) 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background-color: transparent;
+  font-size: 16px;
+  font-weight: var(--weight-semibold);
+}
+.bot-settings-model { color: var(--muted-foreground); font-size: 12px; overflow-wrap: anywhere; }
+.bot-settings-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-gap-xs);
+  padding: var(--space-inset-xs);
+  align-self: flex-start;
+  background: var(--surface-quiet);
+  border-radius: var(--radius-md);
+}
+.bot-settings-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+.bot-settings-tabs button[aria-pressed="true"] {
+  background: var(--background);
+  color: var(--foreground-strong);
+  font-weight: var(--weight-semibold);
+}
+.bot-settings-panel[hidden] { display: none; }
+.bot-settings-panel { display: grid; gap: var(--space-gap-lg); min-width: 0; }
+.bot-settings-panel .settings-section-content { padding: var(--space-inset-lg); }
+.bot-settings-panel .settings-form-grid { gap: var(--space-3-5); }
+.bot-settings-panel .settings-inline-disclosure { background: var(--background); }
+.bot-settings-facts { display: grid; }
+.bot-settings-facts > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-gap-lg);
+  padding: var(--space-2-5) 0;
+}
+.bot-settings-facts > div + div { border-top: 1px solid var(--border); }
+.bot-settings-facts span { color: var(--muted-foreground); font-size: 13px; flex: none; }
+.bot-settings-facts strong { color: var(--foreground-strong); font-size: 13px; font-weight: var(--weight-medium); overflow-wrap: anywhere; text-align: right; }
+.bot-settings-panel .bot-settings-management .settings-inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-gap-sm);
+}
+.bot-settings-danger-actions {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+.bot-settings-panel .danger-text { color: var(--danger); }
+@media (max-width: 600px) {
+  .bot-settings-selector { flex-wrap: wrap; gap: var(--space-gap-sm); }
+  .bot-settings-tabs { width: 100%; }
+  .bot-settings-tabs button { flex: 1; justify-content: center; padding: var(--space-2) var(--space-1-5); }
+}

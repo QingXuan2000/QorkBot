@@ -1,0 +1,84 @@
+/* Dialogs keep their own scroll area so the heading and close action stay reachable. */
+.modal-layer .modal-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.modal-layer .modal-header { flex: none; }
+.modal-layer .modal-body { min-height: 0; overscroll-behavior: contain; }
+.modal-layer .modal-card:focus { outline: none; }
+
+@media (max-width: 760px) {
+  .modal-layer .settings-modal .settings-layout { display: flex; flex-direction: column; }
+  .modal-layer .settings-modal .settings-nav {
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+    flex: none; width: 100%; padding: var(--space-1-5) var(--space-2); gap: var(--space-gap-xs); overflow: visible;
+  }
+  .modal-layer .settings-modal .settings-nav-item {
+    display: flex; flex-direction: column; justify-content: center; align-items: center;
+    width: 100%; min-width: 0; min-height: 52px; padding: var(--space-1-5) var(--space-0-5); gap: var(--space-gap-xs);
+  }
+  .modal-layer .settings-modal .settings-nav-label { font-size: 12px; line-height: 1.3; }
+  .modal-layer .settings-modal .settings-content { flex: 1; min-height: 0; margin: 0 var(--space-2) var(--space-2); }
+  .modal-layer .settings-modal .settings-content-header { flex: none; padding: var(--space-3-5) var(--space-4) var(--space-2-5); }
+  .modal-layer .settings-modal .settings-content-body {
+    padding: 0 var(--space-4) max(var(--space-5), env(safe-area-inset-bottom));
+    overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: auto;
+  }
+  .modal-layer .settings-modal .settings-page-tabs {
+    flex: none; align-self: stretch; flex-wrap: nowrap; margin: 0 var(--space-4) var(--space-3);
+    overflow-x: auto; scrollbar-width: none;
+  }
+  .settings-page-tabs::-webkit-scrollbar { display: none; }
+  .modal-layer .settings-page-tabs button { flex: none; min-height: 36px; }
+}
+
+@media (max-width: 600px) {
+  .modal-layer {
+    padding: 0; align-items: end; overflow: hidden;
+  }
+  .modal-layer .modal-card {
+    width: 100%; max-height: calc(100dvh - max(12px, env(safe-area-inset-top)));
+    border-radius: var(--radius-2xl) var(--radius-2xl) 0 0; border-bottom: 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .modal-layer .modal-header { padding: var(--space-4) var(--space-4) var(--space-3); gap: var(--space-gap-md); }
+  .modal-layer .modal-header h2 { font-size: 21px; }
+  .modal-layer .modal-close { width: 40px; height: 40px; margin: calc(var(--space-1) * -1) calc(var(--space-1) * -1) 0 0; }
+  .modal-layer .modal-body { padding: var(--space-inset-lg); max-height: none; overflow-y: auto; }
+  .modal-layer .modal-card.settings-modal {
+    height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  }
+  .modal-layer .settings-modal .settings-modal-body { padding: 0; overflow: hidden; }
+  .modal-layer .settings-modal .settings-content { margin: 0; border-radius: 0; }
+  .modal-layer .settings-modal .settings-content-body {
+    padding: 0 var(--space-3) max(var(--space-5), env(safe-area-inset-bottom));
+  }
+  .modal-layer .settings-modal .settings-content-header { padding: var(--space-3-5) var(--space-3) var(--space-2-5); }
+  .modal-layer .settings-modal .settings-section-content { padding: var(--space-inset-md); }
+  .modal-layer .settings-modal .settings-section-content:has(> .settings-subpanels) { padding: 0; }
+  .modal-layer .settings-modal .settings-panel-stack { gap: var(--space-5); }
+  .modal-layer .settings-modal .settings-permission-table,
+  .modal-layer .settings-modal .settings-permission-table tbody { display: block; width: 100%; }
+  .modal-layer .settings-modal .settings-permission-table thead { display: none; }
+  .modal-layer .settings-modal .settings-permission-table tr {
+    display: flex; flex-direction: column; align-items: stretch; gap: var(--space-gap-sm);
+    padding: var(--space-inset-md); border-bottom: 1px solid var(--border);
+  }
+  .modal-layer .settings-modal .settings-permission-table tr:last-child { border-bottom: 0; }
+  .modal-layer .settings-modal .settings-permission-table td {
+    display: block; width: 100%; padding: 0; border: 0; text-align: left;
+  }
+  .modal-layer .settings-modal .settings-permission-table td select { width: 100%; }
+  .modal-layer .modal-body.create-bot-body { padding: 0; }
+  .modal-layer .create-bot-form { padding: var(--space-3) var(--space-4) var(--space-4); gap: var(--space-3-5); }
+  .modal-layer .create-bot-submit { position: sticky; bottom: 0; z-index: 2; }
+  .modal-layer :is(input:not([type="checkbox"]):not([type="radio"]), textarea, select) {
+    font-size: 16px; min-width: 0; max-width: 100%;
+  }
+  .modal-layer :is(.form-grid-two, .form-grid-three) { grid-template-columns: minmax(0, 1fr); }
+  .modal-layer .dialog-actions { flex-wrap: wrap; }
+  .modal-layer .dialog-actions-right { width: 100%; justify-content: flex-end; }
+  .modal-layer .dialog-actions-right .button { min-height: 42px; }
+}

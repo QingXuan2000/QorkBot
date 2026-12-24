@@ -1,6 +1,7 @@
-import { ModelEventSchema, type JsonValue, type ModelEvent, type ModelRequest, type ModelUsage } from './protocol/index.js';
+import { ModelEventSchema, type ModelEvent, type ModelRequest, type ModelUsage } from './protocol/index.js';
 import type { CanonicalModelAdapter, ProviderStateContinuation } from './service.js';
 import { encodeOpenAIResponsesRequest, decodeOpenAIResponsesEvent } from './openai-responses-codec.js';
+import { knownToolNames } from './provider-tool-name.js';
 import { FetchHttpSseTransport, type HttpSseTransport } from './http-sse-transport.js';
 
 export class OpenAIResponsesAdapter implements CanonicalModelAdapter {
@@ -38,13 +39,14 @@ export class OpenAIResponsesAdapter implements CanonicalModelAdapter {
     });
     yield emit({ type: 'response.started', responseId: request.invocationId + ':response' });
 
+    const toolNames = knownToolNames(request);
     for await (const payload of this.transport.stream({
       url: this.endpoint, headers: { authorization: 'Bearer ' + this.apiKey }, body: encodeOpenAIResponsesRequest(request, providerState), signal,
     })) {
       signal?.throwIfAborted();
       if (terminalSeen) continue;
       if (payload === '[DONE]') continue;
-      const decoded = decodeOpenAIResponsesEvent(JSON.parse(payload));
+      const decoded = decodeOpenAIResponsesEvent(JSON.parse(payload), toolNames);
       if (!decoded) continue;
       if (decoded.type === 'text_delta') {
         text += decoded.text;

@@ -169,7 +169,7 @@ describe('Gateway A1 acceptance', () => {
     || !existsSync(fileURLToPath(new URL('../dist/worker/index.js', import.meta.url))))(
     'adopts a real Supervisor Receipt after Gateway, Worker, and Supervisor are SIGKILLed together', async () => {
       const clientKey = 'simultaneous-crash-client-key-material-123';
-      const workspacePath = join(dataDir, 'simultaneous-crash-workspace');
+      const workspacePath = join(dataDir, 'workspaces', 'simultaneous-crash-bot');
       await mkdir(workspacePath, { recursive: true });
       const fixtureBytes = Buffer.alloc(2 * 1024, 0x61);
       for (let index = 0; index < 4096; index++) {
@@ -367,7 +367,7 @@ describe('Gateway A1 acceptance', () => {
     const seedRuntime = new BotRuntime(seedStore, {
       authorizeAdministrator: (id) => { if (id !== 'recovery-admin') throw new Error('not admin'); },
     });
-    const workspacePath = join(dataDir, 'unresolved-execution-workspace');
+    const workspacePath = join(dataDir, 'workspaces', 'unresolved-execution-bot');
     await mkdir(workspacePath, { recursive: true });
     seedRuntime.createBot('recovery-admin', {
       id: 'unresolved-execution-bot', name: 'Unresolved Execution Bot', workspacePath, model: 'default',
@@ -453,7 +453,7 @@ describe('Gateway A1 acceptance', () => {
       observer = await GatewayStore.open(dataDir);
       expect(observer.read((db) => db.prepare('SELECT status FROM runs WHERE id=?').get(admitted.runId)?.status)).toBe('manual_review');
       expect(observer.read((db) => db.prepare('SELECT active_run_id FROM bots WHERE id=?').get('unresolved-execution-bot')?.active_run_id))
-        .toBe(admitted.runId);
+        .toBeNull();
       expect(observer.read((db) => db.prepare('SELECT status,reason_code,execution_id FROM recovery_reviews WHERE run_id=?').get(admitted.runId)))
         .toEqual({ status: 'open', reason_code: 'execution_outcome_unresolved', execution_id: 'restart-unknown-execution' });
       expect(observer.read((db) => db.prepare('SELECT count(*) AS count FROM tool_calls WHERE run_id=? AND status=\'executing\'').get(admitted.runId)?.count)).toBe(1);
@@ -495,7 +495,7 @@ describe('Gateway A1 acceptance', () => {
               (SELECT COUNT(*) FROM model_invocations WHERE run_id=r.id) AS invocationCount
             FROM runs r JOIN bots b ON b.id=r.bot_id JOIN tool_calls t ON t.run_id=r.id
             JOIN recovery_reviews rr ON rr.run_id=r.id WHERE r.id=?`).get(admitted.runId)))
-            .toEqual({ status: 'manual_review', activeRunId: admitted.runId, toolStatus: 'executing',
+            .toEqual({ status: 'manual_review', activeRunId: null, toolStatus: 'executing',
               executionId: 'restart-unknown-execution', reviewId: firstReviewId, reviewStatus: 'open', invocationCount: 1 });
         } finally {
           restartObserver.close();
@@ -586,7 +586,7 @@ describe('Gateway A1 acceptance', () => {
     const seedRuntime = new BotRuntime(seedStore, {
       authorizeAdministrator: (id) => { if (id !== 'admin') throw new Error('not admin'); },
     });
-    const workspacePath = join(dataDir, 'workspace');
+    const workspacePath = join(dataDir, 'workspaces', 'restart-bot');
     await mkdir(workspacePath, { recursive: true });
     await writeFile(join(workspacePath, 'HEARTBEAT.md'), 'Check the restart status.');
     seedRuntime.createBot('admin', { id: 'restart-bot', name: 'Restart bot', workspacePath, model: 'default', soul: 'Be useful.' });
@@ -602,14 +602,14 @@ describe('Gateway A1 acceptance', () => {
         .run(JSON.stringify({ ...committed.checkpoint, phase: 'model_response_committed', invocationId, updatedAt: now }), committed.runId);
     });
     seedRuntime.admitMessage({ principalId: 'client', botId: 'restart-bot', idempotencyKey: 'queued-input', expectedHistoryRevision: 2, content: 'then resume the queued run' });
-    const cancellationWorkspace = join(dataDir, 'cancellation-recovery-workspace');
+    const cancellationWorkspace = join(dataDir, 'workspaces', 'cancellation-recovery-bot');
     await mkdir(cancellationWorkspace, { recursive: true });
     seedRuntime.createBot('admin', { id: 'cancellation-recovery-bot', name: 'Cancellation recovery bot', workspacePath: cancellationWorkspace, model: 'default' });
     const cancellationRun = seedRuntime.admitMessage({ principalId: 'client', botId: 'cancellation-recovery-bot',
       idempotencyKey: 'restart-cancellation-input', expectedHistoryRevision: 1, content: 'cancel this safely' });
     seedRuntime.claimNext('cancellation-recovery-bot');
     seedRuntime.requestCancellation(cancellationRun.runId, 'process_restart_cancellation');
-    const heartbeatRecoveryWorkspace = join(dataDir, 'heartbeat-recovery-workspace');
+    const heartbeatRecoveryWorkspace = join(dataDir, 'workspaces', 'heartbeat-recovery-bot');
     await mkdir(heartbeatRecoveryWorkspace, { recursive: true });
     await writeFile(join(heartbeatRecoveryWorkspace, 'HEARTBEAT.md'), 'Verify restart recovery.');
     seedRuntime.createBot('admin', { id: 'heartbeat-recovery-bot', name: 'Heartbeat recovery bot', workspacePath: heartbeatRecoveryWorkspace, model: 'default' });
@@ -717,9 +717,10 @@ describe('Gateway A1 acceptance', () => {
     const seedRuntime = new BotRuntime(seedStore, {
       authorizeAdministrator: (id) => { if (id !== 'approval-restart-admin') throw new Error('not admin'); },
     });
+    await mkdir(join(dataDir, 'workspaces', 'approval-restart-bot'), { recursive: true });
     seedRuntime.createBot('approval-restart-admin', {
-      id: 'approval-restart-bot', name: 'Approval restart bot', workspacePath: join(dataDir, 'approval-restart-workspace'),
-      model: 'default', permissionProfile: { askTools: ['mock.echo'] },
+      id: 'approval-restart-bot', name: 'Approval restart bot', workspacePath: join(dataDir, 'workspaces', 'approval-restart-bot'),
+      model: 'default', permissionProfile: { askTools: ['todo'] },
     });
     const admission = seedRuntime.admitMessage({
       principalId: 'approval-restart-client', botId: 'approval-restart-bot',
@@ -731,7 +732,7 @@ describe('Gateway A1 acceptance', () => {
     let providerCalls = 0;
     const adapter = scriptedAdapter('approval-gateway-restart', async function* () {
       providerCalls += 1;
-      yield { type: 'tool', id: 'approval-restart-call', name: 'mock.echo', arguments: { input: 'waiting' } };
+      yield { type: 'tool', id: 'approval-restart-call', name: 'todo', arguments: { items: [{ text: 'waiting', status: 'pending' }] } };
       yield { type: 'usage', usage: fixtureUsage };
       yield { type: 'complete' };
     });

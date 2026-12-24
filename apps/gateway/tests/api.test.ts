@@ -62,11 +62,15 @@ async function readWithTimeout<T>(pending: Promise<T>, timeoutMs: number, messag
   } finally { if (timer) clearTimeout(timer); }
 }
 
+const builtInPlugins = [
+  'web.fetch', 'memory_read', 'memory_write', 'task', 'todo', 'ask_user', 'shell', 'web.search',
+];
+
 describe('A6 authenticated Client API', () => {
   it.skipIf(process.env.QORKBOT_NATIVE_INTEGRATION !== '1' || !existsSync(engineBinary) || !existsSync(workerEntry))(
     'serves the configured Read capability through Client API and completes a real Worker-backed Read Tool call', async () => {
       const clientKey = 'native-read-client-key-material-long-enough-123';
-      const workspace = join(dataDir, 'native-read-workspace');
+      const workspace = join(dataDir, 'workspaces', 'native-read-bot');
       const fileContent = 'Client API native Read\n';
       await mkdir(workspace, { recursive: true });
       await writeFile(join(workspace, 'hello.txt'), fileContent, { mode: 0o400 });
@@ -108,7 +112,7 @@ describe('A6 authenticated Client API', () => {
       const base = `http://127.0.0.1:${port}`;
       const headers = { authorization: `Bearer ${clientKey}` };
       expect(await fetch(`${base}/api/capabilities`, { headers }).then((response) => response.json())).toEqual({
-        modelAdapter: 'mock', tools: ['read','stat','list','glob','grep','bash'], executionProfile: 'sandboxed_read_only', realExecutionEnabled: true,
+        modelAdapter: 'mock', tools: expect.arrayContaining(['read','glob','grep', ...builtInPlugins]), executionProfile: 'sandboxed_read_only', realExecutionEnabled: true,
       });
       const admitted = await fetch(`${base}/api/bots/native-read-bot/messages`, {
         method: 'POST',
@@ -146,9 +150,10 @@ describe('A6 authenticated Client API', () => {
         .run(JSON.stringify({ roles: ['approver'], botIds: ['approval-bot'] }), now);
     });
     const runtime = new BotRuntime(seed, { authorizeAdministrator: (id) => { if (id !== 'approval-admin') throw new Error('not admin'); } });
+    await mkdir(join(dataDir, 'workspaces', 'approval-bot'), { recursive: true });
     runtime.createBot('approval-admin', {
-      id: 'approval-bot', name: 'Approval Bot', workspacePath: join(dataDir, 'approval-workspace'), model: 'default',
-      permissionProfile: { askTools: ['mock.echo'] },
+      id: 'approval-bot', name: 'Approval Bot', workspacePath: join(dataDir, 'workspaces', 'approval-bot'), model: 'default',
+      permissionProfile: { askTools: ['todo'] },
     });
     seed.transaction((db) => {
       db.prepare("INSERT INTO api_keys(id,principal_id,key_hash,status) VALUES ('approval-client-key','approval-client',?,'active')")
@@ -172,7 +177,7 @@ describe('A6 authenticated Client API', () => {
       const call = [...request.messages.flatMap((message) => message.content)].reverse()
         .find((part) => part.type === 'tool_result');
       if (turn === 0) {
-        yield { type: 'tool', id: 'approval-echo-1', name: 'mock.echo', arguments: { input: 'approved input' } };
+        yield { type: 'tool', id: 'approval-echo-1', name: 'todo', arguments: { items: [{ text: 'approved input', status: 'pending' }] } };
       } else {
         const output = call?.type === 'tool_result'
           ? call.result.content.filter((part) => part.type === 'text').map((part) => part.text).join('')
@@ -190,19 +195,21 @@ describe('A6 authenticated Client API', () => {
     const base = `http://127.0.0.1:${port}`;
     const clientHeaders = { authorization: `Bearer ${clientKey}` };
     expect(await fetch(`${base}/api/capabilities`, { headers: clientHeaders }).then((response) => response.json())).toEqual({
-      modelAdapter: 'mock', tools: ['mock.echo'], executionProfile: 'control_plane_only', realExecutionEnabled: false,
+      modelAdapter: 'mock', tools: expect.arrayContaining(builtInPlugins),
+      executionProfile: 'control_plane_only', realExecutionEnabled: false,
     });
     const approverHeaders = { authorization: `Bearer ${approverKey}` };
     expect((await fetch(`${base}/api/bots/approval-bot/approvals`, { headers: clientHeaders })).status).toBe(403);
     expect((await fetch(`${base}/api/bots/other-bot/approvals`, { headers: approverHeaders })).status).toBe(404);
 
-    const admitted = await fetch(`${base}/api/bots/approval-bot/messages`, {
+    const admitted = await fetch(`${base}/api/bots/approval-bot/chat`, {
       method: 'POST',
       headers: { ...clientHeaders, 'content-type': 'application/json', 'idempotency-key': 'approval-run-1' },
-      body: JSON.stringify({ message: 'call the tool', expectedHistoryRevision: 1 }),
+      body: JSON.stringify({ message: 'call the tool', stream: true }),
     });
-    expect(admitted.status).toBe(202);
-    const { runId } = await admitted.json() as { runId: string };
+    expect(admitted.status).toBe(200);
+    let streamFinished = false;
+    const streamed = admitted.text().then((text) => { streamFinished = true; return text; });
     const waitUntil = Date.now() + 5_000;
     let pending: Array<{ approvalId: string; runId: string; toolName: string }> = [];
     while (Date.now() < waitUntil && pending.length === 0) {
@@ -211,7 +218,9 @@ describe('A6 authenticated Client API', () => {
       if (pending.length === 0) await new Promise((resolve) => setTimeout(resolve, 20));
     }
     expect(pending).toHaveLength(1);
-    expect(pending[0]).toMatchObject({ runId, toolName: 'mock.echo' });
+    const { runId } = pending[0]!;
+    expect(pending[0]).toMatchObject({ runId, toolName: 'todo' });
+    expect(streamFinished).toBe(false);
 
     const decisionUrl = `${base}/api/bots/approval-bot/approvals/${pending[0]!.approvalId}`;
     const decision = await fetch(decisionUrl, {
@@ -231,6 +240,10 @@ describe('A6 authenticated Client API', () => {
       if (status !== 'completed') await new Promise((resolve) => setTimeout(resolve, 20));
     }
     expect(status).toBe('completed');
+    const frames = await streamed;
+    expect(frames).toContain('event: reply.segment');
+    expect(frames).toContain('event: reply.completed');
+    expect(frames).not.toContain('event: reply.failed');
     expect(gateway.runtime.listMessages('approval-bot').some((message) =>
       typeof message.content === 'string' && message.content.includes('approved input'))).toBe(true);
     expect(await fetch(`${base}/api/bots/approval-bot/approvals`, { headers: approverHeaders }).then((response) => response.json())).toEqual([]);
@@ -301,11 +314,14 @@ describe('A6 authenticated Client API', () => {
       }
     });
     const runtime = new BotRuntime(seed, { authorizeAdministrator: (id) => { if (id !== 'admin') throw new Error('not admin'); } });
+    await mkdir(join(dataDir, 'workspaces', 'allowed-bot'), { recursive: true });
+    await mkdir(join(dataDir, 'workspaces', 'other-bot'), { recursive: true });
     runtime.createBot('admin', {
-      id: 'allowed-bot', name: 'Allowed', workspacePath: join(dataDir, 'workspace-a'), model: 'default',
-      permissionProfile: { tools: ['mock.echo'] },
+      id: 'allowed-bot', name: 'Allowed', workspacePath: join(dataDir, 'workspaces', 'allowed-bot'), model: 'default',
+      permissionProfile: { tools: ['todo'] },
+      avatarType: 'star', avatarColor: '#5088ef',
     });
-    runtime.createBot('admin', { id: 'other-bot', name: 'Other', workspacePath: join(dataDir, 'workspace-b'), model: 'default' });
+    runtime.createBot('admin', { id: 'other-bot', name: 'Other', workspacePath: join(dataDir, 'workspaces', 'other-bot'), model: 'default' });
     seed.transaction((db) => {
       db.prepare("INSERT INTO api_keys(id,principal_id,key_hash,status) VALUES (?,?,?,'active')")
         .run('client-key', 'client', createHash('sha256').update(key).digest('hex'));
@@ -335,17 +351,23 @@ describe('A6 authenticated Client API', () => {
     };
     const toolOutputs: string[] = [];
     const nativeStreamToolCounts: number[] = [];
-    let nextModelOutput: 'default' | 'native-stream' = 'default';
+    let nextModelOutput: 'default' | 'native-stream' | 'tool-stream' | 'tool-stream-final' = 'default';
     let turn = 0;
     const adapter = scriptedAdapter('api-tool-fixture', async function* (request) {
       const outputMode = nextModelOutput;
       nextModelOutput = 'default';
-      if (outputMode === 'native-stream') {
+      if (outputMode === 'tool-stream') {
+        nextModelOutput = 'tool-stream-final';
+        yield { type: 'text', text: '我先查看工作区。' };
+        yield { type: 'tool', id: 'api-echo-stream', name: 'todo', arguments: { items: [{ text: 'stream', status: 'pending' }] } };
+      } else if (outputMode === 'tool-stream-final') {
+        yield { type: 'text', text: '查看完成。' };
+      } else if (outputMode === 'native-stream') {
         nativeStreamToolCounts.push(request.tools?.length ?? 0);
         yield { type: 'text', text: 'incremental ' };
         yield { type: 'text', text: 'reply' };
       } else if (turn++ === 0) {
-        yield { type: 'tool', id: 'api-echo-1', name: 'mock.echo', arguments: { input: 'echoed by API' } };
+        yield { type: 'tool', id: 'api-echo-1', name: 'todo', arguments: { items: [{ text: 'echoed by API', status: 'pending' }] } };
       } else {
         const result = request.messages.flatMap((message) => message.content)
           .find((part) => part.type === 'tool_result' && part.result.callId === 'api-echo-1');
@@ -377,6 +399,11 @@ describe('A6 authenticated Client API', () => {
     const bots = await botsResponse.json() as Array<Record<string, unknown>>;
     expect(bots.every(isPublicBot)).toBe(true);
     expect(bots.map((bot) => bot.id)).toEqual(['allowed-bot']);
+    expect(bots[0]).toMatchObject({
+      lastAssistantMessage: null,
+      avatarType: 'star',
+      avatarColor: '#5088ef',
+    });
     expect(bots[0]).not.toHaveProperty('workspace_path');
     expect((await fetch(`${base}/api/bots/other-bot`, { headers })).status).toBe(404);
     expect((await fetch(`${base}/api/api-keys`, { headers })).status).toBe(404);
@@ -416,6 +443,8 @@ describe('A6 authenticated Client API', () => {
     expect(Array.isArray(publicMessages) && publicMessages.every(isPublicMessage)).toBe(true);
     expect(toolOutputs[0]).toContain('echoed by API');
     expect(gateway.runtime.listMessages('allowed-bot').some((message) => typeof message.content === 'string' && message.content.includes('API final after tool'))).toBe(true);
+    const botAfterReply = await fetch(`${base}/api/bots/allowed-bot`, { headers }).then((response) => response.json()) as Record<string, unknown>;
+    expect(botAfterReply.lastAssistantMessage).toMatch(/^API final after tool: .*echoed by API/);
 
     const nativeChat = await fetch(`${base}/api/bots/allowed-bot/chat`, {
       method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
@@ -448,6 +477,26 @@ describe('A6 authenticated Client API', () => {
     expect(nativeStreamText).toContain('"reply":"incremental reply"');
 
     expect(nativeStreamToolCounts).toEqual([1]);
+
+    nextModelOutput = 'tool-stream';
+    const segmentedResponse = await fetch(`${base}/api/bots/allowed-bot/chat`, {
+      method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ message: '分段回归', requestId: 'segmented-chat', stream: true }),
+    });
+    const frames = (await segmentedResponse.text()).split('\n\n').filter(Boolean).map((frame) => {
+      const [event, data] = frame.split('\n');
+      return { event: event?.slice(7), data: JSON.parse(data!.slice(6)) as Record<string, unknown> };
+    });
+    expect(frames.map((frame) => frame.event)).toEqual(['reply.delta', 'reply.segment', 'reply.tool', 'reply.delta', 'reply.completed']);
+    expect(frames[1]?.data).toMatchObject({ text: '我先查看工作区。', toolNames: ['todo'] });
+    expect(frames[2]?.data).toMatchObject({ name: 'todo', status: 'succeeded' });
+    expect(frames[4]?.data).toMatchObject({ status: 'completed', reply: '查看完成。' });
+    const runId = frames[4]!.data.runId;
+    const reloaded = await fetch(`${base}/api/bots/allowed-bot/messages`, { headers }).then((r) => r.json()) as Array<Record<string, unknown>>;
+    expect(reloaded.filter((m) => m.runId === runId && m.role === 'assistant').map((m) => [m.content, m.toolNames ?? []]))
+      .toEqual([['我先查看工作区。', ['todo']], ['查看完成。', []]]);
+    const recovered = await fetch(`${base}/api/bots/allowed-bot/chat-result/segmented-chat`, { headers });
+    expect(await recovered.json()).toMatchObject({ runId, status: 'completed', reply: '查看完成。' });
 
     const beforeMixedAdmission = await fetch(`${base}/api/bots/allowed-bot`, { headers }).then((response) => response.json()) as { historyRevision: number };
     const [nativeAdmission, qorkbotChatAdmission] = await Promise.all([

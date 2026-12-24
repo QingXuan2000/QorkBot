@@ -1,3 +1,6 @@
+import { RunEvents, type RunStreamEvent } from './run-events.js';
+import { RuntimeTelemetry } from './runtime-telemetry.js';
+import type { Logger } from 'pino';
 import { z } from 'zod';
 import { ContextLimitError } from '../model/context-builder.js';
 import { StorageWriterProcessError } from '../store/storage-writer-process-client.js';
@@ -12,7 +15,15 @@ import type { MockTools } from '../execution/mock-tools.js';
 import type { NativeReadExecutor } from '../execution/native-read-executor.js';
 import type { NativeMutationExecutor } from '../execution/native-mutation-executor.js';
 import type { GatewayConfig } from '../../config.js';
-import { validBashArguments, isToolCapabilityAvailable } from '../execution/capabilities.js';
+import { isToolCapabilityAvailable, nativeToolDescriptor } from '../execution/capabilities.js';
+import { toolArgumentFeedback } from '../plugins/tool-argument-feedback.js';
+import type { PluginToolRegistry } from '../plugins/tool-registry.js';
+import { decideToolPermission } from '../execution/tool-permission-engine.js';
+import { filePathPolicy } from '../execution/path-policy.js';
+import { resolveBotWorkDirectory } from '../workspace/bot-workspace.js';
+import { canonicalToolName } from '../model/permitted-tools.js';
+import { delegationTools } from '../model/delegation-permissions.js';
+import { validReadArguments, validGrepArguments } from '../execution/file-tool-arguments.js';
 
 type Row = Record<string, unknown>;
 type Status = 'completed' | 'failed' | 'aborted' | 'awaiting_approval' | 'manual_review' | 'recovering' | 'capacity_blocked';
@@ -23,15 +34,19 @@ export class AgentLoop {
   get capacityBlockedRunCount(): number { return this.#capacityBlockedRunIds.size; }
   readonly #capacityBlockedRunIds = new Set<string>();
   readonly #queueDrains = new Map<string, Promise<void>>();
+  // Runs whose loop is starting or active. Populated synchronously so a sweep can
+  // never race the asynchronous storage reservation at the head of #start.
+  readonly #startingRuns = new Set<string>();
   readonly #queueDrainRequested = new Set<string>();
   readonly #runFinishes = new Map<string, Promise<void>>();
   readonly #cancellationWrites = new Map<string, Promise<void>>();
   readonly #approvalTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  readonly #textDeltaListeners = new Map<string, Set<(text: string) => void>>();
+  readonly #events = new RunEvents();
+  readonly telemetry: RuntimeTelemetry;
   #stopping = false;
   constructor(
     private readonly store: GatewayStore,
-    private readonly runtime: BotRuntime,
+    _runtime: BotRuntime,
     private readonly model: ModelInvocationService,
     private readonly tools: MockTools,
     private readonly storageWrites: StorageWriteCommandQueue,
@@ -44,7 +59,10 @@ export class AgentLoop {
     private readonly nativeReadExecutor?: NativeReadExecutor,
     private readonly toolMode: GatewayConfig['tools']['mode'] = 'mock',
     private readonly nativeMutationExecutor?: NativeMutationExecutor,
+    private readonly pluginTools?: PluginToolRegistry,
+    private readonly logger?: Logger,
   ) {
+    this.telemetry = new RuntimeTelemetry(logger);
     if (!Number.isSafeInteger(approvalTimeoutMs) || approvalTimeoutMs < 1) throw new RangeError('Approval deadline must be a positive integer.');
   }
 
@@ -59,14 +77,12 @@ export class AgentLoop {
     }
   }
 
-  subscribeTextDeltas(runId: string, listener: (text: string) => void): () => void {
-    const listeners = this.#textDeltaListeners.get(runId) ?? new Set<(text: string) => void>();
-    listeners.add(listener);
-    this.#textDeltaListeners.set(runId, listeners);
-    return () => {
-      listeners.delete(listener);
-      if (listeners.size === 0) this.#textDeltaListeners.delete(runId);
-    };
+  subscribeRunEvents(runId: string, listener: (event: RunStreamEvent) => void) {
+    return this.#events.subscribe(runId, listener);
+  }
+  runTextSnapshot(runId: string) { return this.#events.snapshot(runId); }
+  subscribeTextDeltas(runId: string, listener: (text: string) => void) {
+    return this.subscribeRunEvents(runId, event => { if (event.type === 'text') listener(event.text); });
   }
 
   async run(runId: string, signal?: AbortSignal): Promise<AgentLoopResult> {
@@ -75,9 +91,22 @@ export class AgentLoop {
 
   async #run(runId: string, signal: AbortSignal | undefined, storageReservationChecked: boolean): Promise<AgentLoopResult> {
     if (this.#stopping) return { runId, status: 'failed' };
+    if (this.#startingRuns.has(runId)) throw new Error('Run already has an active Agent Loop.');
+    this.#startingRuns.add(runId);
+    try {
+      return await this.#start(runId, signal, storageReservationChecked);
+    } finally {
+      this.#startingRuns.delete(runId);
+    }
+  }
+
+  async #start(runId: string, signal: AbortSignal | undefined, storageReservationChecked: boolean): Promise<AgentLoopResult> {
     const initialState = this.#state(runId);
     if (!initialState) return { runId, status: 'failed' };
-    if (!storageReservationChecked && !await this.#reserveStorageForRun(runId)) {
+    const reserved = storageReservationChecked || await this.#reserveStorageForRun(runId);
+    // Shutdown may begin while the reservation is being committed.
+    if (this.#stopping) return { runId, status: 'failed' };
+    if (!reserved) {
       this.#capacityBlockedRunIds.add(runId);
       return { runId, status: 'capacity_blocked' };
     }
@@ -97,6 +126,8 @@ export class AgentLoop {
     const deadline = Number(initialState.deadline_at);
     const wallBase = Date.now();
     const monotonicBase = performance.now();
+    const finishTelemetry = this.telemetry.start('run', { runId });
+    this.#events.publish(runId, { type: 'status', status: String(initialState.status) });
     const monitor = setInterval(() => {
       const expectedWall = wallBase + (performance.now() - monotonicBase);
       if (!Number.isFinite(deadline) || Math.abs(Date.now() - expectedWall) > 2_000) void this.cancel(runId, 'system_clock_untrusted').catch(() => {});
@@ -118,13 +149,15 @@ export class AgentLoop {
         return { runId, status: this.#state(runId)?.status === 'manual_review' ? 'manual_review' : 'aborted' };
       }
       if (run?.status === 'running') {
-        const unresolvedExecution = this.store.read((db) => Number(db.prepare("SELECT COUNT(*) AS count FROM tool_calls WHERE run_id=? AND (current_execution_id IS NOT NULL OR (tool_name IN ('read','stat','list','glob','grep','bash') AND status='executing'))").get(runId)?.count ?? 0)) > 0;
+          const unresolvedExecution = this.store.read((db) => Number(db.prepare("SELECT COUNT(*) AS count FROM tool_calls WHERE run_id=? AND (current_execution_id IS NOT NULL OR (status='executing' AND (tool_name IN ('read','stat','list','glob','grep','bash','shell') OR tool_name GLOB 'terminal.*' OR tool_name GLOB 'bash.*' OR tool_name GLOB 'mcp.*')))").get(runId)?.count ?? 0)) > 0;
         if (unresolvedExecution) {
           await this.recoveryGate.beginRecovery(runId);
           const decision = await this.recoveryGate.reconcile(runId);
           if (decision.kind === 'manual_review') return { runId, status: 'manual_review' };
         }
-        await this.#settleRun({ runId, target: 'failed', ...(isContextLimitExceeded(error) ? { failureCode: 'context_limit_exceeded' as const } : {}) });
+        const failureCode = isContextLimitExceeded(error) ? 'context_limit_exceeded'
+          : error instanceof StorageWriterProcessError && error.remoteErrorCode === 'model_budget_exceeded' ? 'model_budget_exceeded' : undefined;
+        await this.#settleRun({ runId, target: 'failed', ...(failureCode ? { failureCode } : {}) });
       }
       return { runId, status: 'failed' };
     } finally {
@@ -133,31 +166,55 @@ export class AgentLoop {
       this.#controllers.delete(runId);
       this.#runFinishes.delete(runId);
       finish();
+      // Telemetry must never prevent ownership cleanup if storage is unavailable.
+      let status: unknown;
+      try { status = this.#state(runId)?.status; } catch { /* State unavailable. */ }
+      if (typeof status === 'string') this.#events.publish(runId, { type: 'status', status });
+      this.#events.clear(runId);
+      finishTelemetry(['failed', 'manual_review', 'aborted'].includes(String(status)));
     }
   }
 
   async recoverOwnedRuns(): Promise<AgentLoopResult[]> {
-    const runs = this.store.read((db) => db.prepare("SELECT id,status FROM runs WHERE status IN ('running','awaiting_approval','cancelling','recovering','manual_review') ORDER BY created_at,id").all()) as Row[];
+    const runs = this.store.read((db) => db.prepare("SELECT id,status FROM runs WHERE status IN ('running','awaiting_approval','cancelling','recovering') ORDER BY created_at,id").all()) as Row[];
+    const out: AgentLoopResult[] = [];
+    for (const row of runs) out.push(await this.#recoverOwnedRun(String(row.id), String(row.status)));
+    return out;
+  }
+
+  /** Re-enters an owned Run whose in-process loop disappeared while nobody was driving it,
+   * for example after a settlement write failed. Without this sweep such a Run keeps Bot
+   * Ownership forever and every queued Run for that Bot stalls until a restart. */
+  async sweepOwnedRuns(): Promise<AgentLoopResult[]> {
+    if (this.#stopping) return [];
+    const runs = this.store.read((db) => db.prepare(`SELECT r.id AS runId,r.bot_id AS botId,r.status FROM runs r
+      JOIN bots b ON b.id=r.bot_id AND b.active_run_id=r.id
+      WHERE r.status IN ('running','recovering','cancelling') ORDER BY r.created_at,r.id`).all()) as Row[];
     const out: AgentLoopResult[] = [];
     for (const row of runs) {
-      const id = String(row.id);
-      if (row.status === 'running') await this.recoveryGate.beginRecovery(id);
-      const decision = await this.recoveryGate.reconcile(id);
-      if (decision.kind === 'safe_failure') {
-        await this.#settleRun({ runId: id, target: 'failed' });
-        out.push({ runId: id, status: 'failed' });
-        continue;
+      const id = String(row.runId);
+      if (this.#startingRuns.has(id) || this.#controllers.has(id) || this.#queueDrains.has(String(row.botId))) continue;
+      try {
+        out.push(await this.#recoverOwnedRun(id, String(row.status)));
+      } catch (error) {
+        this.logger?.error({ event: 'gateway.run.sweep_failed', runId: id, err: error }, 'Owned Run sweep failed');
       }
-      if (decision.kind === 'manual_review') {
-        out.push({ runId: id, status: 'manual_review' });
-        continue;
-      }
-      if (decision.kind === 'safe_abort' && this.#state(id)?.status !== 'cancelling') {
-        await this.#requestCancellation(id, 'recovery_gate_cancellation');
-      }
-      out.push(await this.run(id));
     }
     return out;
+  }
+
+  async #recoverOwnedRun(id: string, status: string): Promise<AgentLoopResult> {
+    if (status === 'running') await this.recoveryGate.beginRecovery(id);
+    const decision = await this.recoveryGate.reconcile(id);
+    if (decision.kind === 'safe_failure') {
+      await this.#settleRun({ runId: id, target: 'failed' });
+      return { runId: id, status: 'failed' };
+    }
+    if (decision.kind === 'manual_review') return { runId: id, status: 'manual_review' };
+    if (decision.kind === 'safe_abort' && this.#state(id)?.status !== 'cancelling') {
+      await this.#requestCancellation(id, 'recovery_gate_cancellation');
+    }
+    return this.run(id);
   }
 
   /** Re-enters a reviewed Run only when the Recovery Gate proves the durable facts safe. */
@@ -236,8 +293,17 @@ export class AgentLoop {
   }
 
   async dispatchQueuedRuns(): Promise<void> {
-    const botIds = this.store.read((db) => db.prepare("SELECT DISTINCT bot_id AS botId FROM runs WHERE status='queued' ORDER BY (SELECT MIN(created_at) FROM runs r2 WHERE r2.bot_id=runs.bot_id)").all()) as Row[];
-    await Promise.all(botIds.map((row) => this.enqueueBot(String(row.botId))));
+    if (this.#stopping) return;
+    const botIds = this.store.read((db) => db.prepare("SELECT bot_id AS botId FROM runs WHERE status='queued' GROUP BY bot_id ORDER BY MIN(created_at),bot_id").all()) as Row[];
+    for (const row of botIds) {
+      const botId = String(row.botId);
+      if (this.#queueDrains.has(botId)) continue;
+      // Dispatch is complete once drains are scheduled; their lifetimes may
+      // include model calls and approval waits. Shutdown still joins drains.
+      void this.enqueueBot(botId).catch((error: unknown) => {
+        this.logger?.error({ event: 'gateway.run.queue_drain_failed', botId, err: error }, 'Bot queue drain failed');
+      });
+    }
   }
 
   async shutdown(reason = 'gateway_shutdown'): Promise<void> {
@@ -308,7 +374,13 @@ export class AgentLoop {
           await this.#settleRun({ runId, target: 'failed' });
           return { runId, status: 'failed' };
         }
-        const result = await this.#processTool(runId, call, signal);
+        const finishTool = this.telemetry.start('tool', { runId, toolCallId: String(call.id), invocationId: String(call.invocation_id ?? '') });
+        let result: 'continue' | 'awaiting_approval' | 'failed';
+        try {
+          result = await this.#processTool(runId, call, signal);
+          finishTool(result === 'failed');
+        } catch (error) { finishTool(true); throw error; }
+        this.#events.publish(runId, { type: 'tool', toolCallId: String(call.id) });
         if (result === 'awaiting_approval') return { runId, status: result };
         if (result === 'failed') {
           await this.#markUnstarted(runId, 'tool_limit_or_protocol_failure');
@@ -321,12 +393,17 @@ export class AgentLoop {
         await this.#settleRun({ runId, target: 'failed' });
         return { runId, status: 'failed' };
       }
+      const finishInvocation = this.telemetry.start('invocation', { runId });
       const response = await this.model.invoke(runId, signal, (text) => {
-        for (const listener of this.#textDeltaListeners.get(runId) ?? []) {
-          try { listener(text); } catch { /* A disconnected stream must not fail the durable Run. */ }
-        }
-      });
-      if (response.toolCallIds.length) continue;
+        this.#events.publish(runId, { type: 'text', text });
+      }).then(result => {
+        finishInvocation(false, { invocationId: result.invocationId });
+        return result;
+      }, error => { finishInvocation(true); throw error; });
+      if (response.toolCallIds.length) {
+        this.#events.publish(runId, { type: 'segment', invocationId: response.invocationId });
+        continue;
+      }
       if (response.text.trim()) {
         if (response.settled !== true) await this.#settleRun({ runId, target: 'completed', finalContent: response.text });
         return { runId, status: 'completed', finalContent: response.text };
@@ -337,30 +414,86 @@ export class AgentLoop {
   }
 
   async #processTool(runId: string, call: Row, signal: AbortSignal): Promise<'continue' | 'awaiting_approval' | 'failed'> {
+    const controller = new AbortController();
+    const abort = () => controller.abort(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) abort();
+    const current = () => this.store.read(db => db.prepare(`SELECT b.current_permission_profile_id AS id,p.profile,
+      b.workspace_path AS workspace,b.lifecycle_status AS status FROM runs r JOIN bots b ON b.id=r.bot_id
+      JOIN permission_profiles p ON p.id=b.current_permission_profile_id AND p.bot_id=b.id WHERE r.id=?`).get(runId)) as Row | undefined;
+    const initial = current()?.id;
+    const check = () => {
+      try {
+        const row = current();
+        if (!row || row.status !== 'enabled') { controller.abort(new Error('permission_revoked')); return; }
+        if (row.id === initial) return;
+        const name = String(call.tool_name), args = JSON.parse(String(call.arguments)) as Row;
+        const verdict = decideToolPermission({ name, args, profile: JSON.parse(String(row.profile)) as Row,
+          ...filePathPolicy(name, args, resolveBotWorkDirectory(String(row.workspace))),
+          plugin: this.pluginTools?.get(name), interactive: true });
+        if (verdict.decision !== 'allow') controller.abort(new Error('permission_revoked'));
+      } catch { controller.abort(new Error('permission_check_failed')); }
+    };
+    const timer = setInterval(check, 250);
+    timer.unref();
+    try { return await this.#processToolWithPermission(runId, call, controller.signal); }
+    finally { clearInterval(timer); signal.removeEventListener('abort', abort); }
+  }
+
+  async #processToolWithPermission(runId: string, call: Row, signal: AbortSignal): Promise<'continue' | 'awaiting_approval' | 'failed'> {
     signal.throwIfAborted();
     const id = String(call.id);
     const name = String(call.tool_name);
     const args = JSON.parse(String(call.arguments)) as Row;
     const snapshot = parseRunInputSnapshot(String(call.input_snapshot)) as unknown as Row;
     const profile = (snapshot.permissionProfile ?? {}) as Row;
-    const permits = (policy: unknown, key = name): boolean => Array.isArray(policy) ? policy.includes(key)
-      : Boolean(policy && typeof policy === 'object' && !Array.isArray(policy)
-        && (policy as Row)[key] === true);
-    const canRun = name !== 'bash' || args.mode === undefined || permits(profile.tools, 'bash_process');
-    const allow = canRun && permits(profile.tools);
-    const ask = canRun && permits(profile.askTools);
+    const botRoot = this.store.read(db => db.prepare('SELECT b.workspace_path FROM bots b JOIN runs r ON r.bot_id=b.id WHERE r.id=?').get(runId)?.workspace_path);
+    const workspacePath = typeof botRoot === 'string' && botRoot ? resolveBotWorkDirectory(botRoot) : '';
+    const pathPolicy = filePathPolicy(name, args, workspacePath);
+    const originalDecision = decideToolPermission({
+      name, args, profile, ...pathPolicy, plugin: this.pluginTools?.get(name),
+      interactive: this.#state(runId)?.trigger_type === 'interactive',
+    });
+    const currentProfile = this.store.read(db => db.prepare(`SELECT p.profile FROM runs r
+      JOIN bots b ON b.id=r.bot_id AND b.active_run_id=r.id AND b.lifecycle_status='enabled'
+      JOIN permission_profiles p ON p.id=b.current_permission_profile_id AND p.bot_id=b.id
+      WHERE r.id=? AND r.status='running'`).get(runId)?.profile);
+    const currentDecision = typeof currentProfile === 'string' ? decideToolPermission({
+      name, args, profile: JSON.parse(currentProfile) as Row, ...pathPolicy, plugin: this.pluginTools?.get(name),
+      interactive: this.#state(runId)?.trigger_type === 'interactive',
+    }) : { decision: 'deny' as const, rule: 'run_ownership_revoked', onceOnly: true };
+    const delegation = this.store.read(db => db.prepare(`SELECT i.delegation_call_id AS parentId,p.arguments FROM tool_calls t
+      JOIN model_invocations i ON i.id=t.invocation_id LEFT JOIN tool_calls p ON p.id=i.delegation_call_id
+      WHERE t.id=? AND t.run_id=?`).get(id, runId)) as Row | undefined;
+    const childAllowed = !delegation?.parentId || (typeof delegation.arguments === 'string'
+      && delegationTools(JSON.parse(delegation.arguments)).has(canonicalToolName(name)));
+    const policyDecision = !childAllowed ? { decision: 'deny' as const, rule: 'delegation_tool_limit', onceOnly: true }
+      : originalDecision.decision === 'deny' ? originalDecision
+      : currentDecision.decision === 'deny' || currentDecision.decision === 'ask' ? currentDecision : originalDecision;
+    // A question is permitted by policy; the run must still wait for the user's answer.
+    const decision = name === 'ask_user' && policyDecision.decision === 'allow'
+      ? { decision: this.#state(runId)?.trigger_type === 'interactive' ? 'ask' as const : 'deny' as const,
+        rule: 'user_question', onceOnly: true } : policyDecision;
 
     let state = String(call.status);
+    if (state === 'proposed') {
+      await this.#submitRuntimeFlag('runtime.tool.evaluate', { runId, toolCallId: id, now: this.now(), verdict: decision }, 'evaluated');
+      state = 'evaluating';
+    }
     let authorizationDeferred = false;
     if (state === 'proposed' || state === 'evaluating') {
-      const available = isToolCapabilityAvailable(name, this.toolMode)
-        && (!['read','stat','list','glob','grep','bash'].includes(name) || this.nativeReadExecutor !== undefined)
-        && (!['write','edit'].includes(name) || this.nativeMutationExecutor !== undefined);
-      const validArguments = name === 'bash'
-        ? validBashArguments(args)
-        : name === 'glob' || name === 'grep'
+      const pluginTool = this.pluginTools?.get(name);
+      const available = pluginTool !== undefined || (isToolCapabilityAvailable(name, this.toolMode)
+        && (!['read','stat','list','glob','grep'].includes(name) || this.nativeReadExecutor !== undefined)
+        && (!['write','edit'].includes(name) || this.nativeMutationExecutor !== undefined));
+      const validArguments = pluginTool ? pluginTool.validate(args) : name === 'read' ? validReadArguments(args)
+        : name === 'grep' ? validGrepArguments(args) : name === 'glob'
         ? typeof args.pattern === 'string' && Object.keys(args).every((key) => key === 'pattern')
-        : ['write','edit'].includes(name)
+        : name === 'edit'
+          ? typeof args.path === 'string' && typeof args.old === 'string' && args.old.length > 0
+            && typeof args.new === 'string' && Buffer.byteLength(args.new) <= 65_536
+            && Object.keys(args).every(key => ['path','old','new'].includes(key))
+        : name === 'write'
           ? typeof args.path === 'string' && typeof args.content === 'string'
             && Buffer.byteLength(args.content, 'utf8') <= 65_536
             && Object.keys(args).every((key) => key === 'path' || key === 'content')
@@ -369,16 +502,34 @@ export class AgentLoop {
             : name === 'mock.echo' && typeof args.input === 'string' && Object.keys(args).every((key) => key === 'input');
       if (!available || !validArguments) {
         await this.#submitRuntimeFlag('runtime.tool.evaluate', { runId, toolCallId: id, now: this.now() }, 'evaluated');
-        await this.#result(runId, id, 'failed', { ok: false, error: 'Invalid or unavailable tool protocol.' }, 'tool.protocol_failed');
-        return 'failed';
+        const descriptor = pluginTool?.descriptor ?? nativeToolDescriptor(name);
+        const schema = descriptor?.parameters;
+        await this.#result(runId, id, 'failed', {
+          ok: false, tool: name, error: !available ? 'tool_unavailable' : 'invalid_arguments',
+          ...(available && schema ? {
+            issues: toolArgumentFeedback(args, schema),
+            ...(JSON.stringify(schema).length <= 8192 ? { parameterSchema: schema } : {}),
+            guidance: 'Correct the arguments using the tool schema before trying again.',
+          } : { guidance: 'Choose a tool available in the current tool list.' }),
+        }, 'tool.protocol_failed');
+        return 'continue';
       }
-      if (!allow && !ask) {
+      if (decision.decision === 'deny') {
         await this.#submitRuntimeFlag('runtime.tool.evaluate', { runId, toolCallId: id, now: this.now() }, 'evaluated');
         const denied = Number(this.store.read((db) => db.prepare("SELECT COUNT(*) AS n FROM tool_calls WHERE run_id=? AND status='denied'").get(runId)?.n));
-        await this.#result(runId, id, 'denied', { ok: false, error: 'Tool denied by Run Permission Profile.' }, 'tool.denied');
+        await this.#result(runId, id, 'denied', { ok: false, error: 'Tool denied by Run Permission Profile.', rule: decision.rule }, 'tool.denied');
         return denied + 1 >= this.maxDenied ? 'failed' : 'continue';
       }
-      if (ask && !allow) {
+      if (decision.decision === 'ask') {
+        if (!decision.onceOnly) {
+          const reused = await this.storageWrites.submitCommand('runtime.approval.reuse', {
+            runId, toolCallId: id, now: this.now(),
+          }, { priority: 'critical' });
+          if ((reused.result as Row)?.reused === true) { state = 'intent_committed'; }
+        }
+        if (state === 'intent_committed') {
+          // Continue through the same executor as a single-use approval.
+        } else {
         await this.#submitRuntimeFlag('runtime.tool.evaluate', { runId, toolCallId: id, now: this.now() }, 'evaluated');
         const now = this.now();
         const approvalResult = await this.storageWrites.submitCommand('runtime.approval.create', {
@@ -388,8 +539,10 @@ export class AgentLoop {
         const deadlineAt = z.strictObject({ approvalDeadlineAt: z.number().int().nonnegative() }).parse(approvalResult.result).approvalDeadlineAt;
         if (Number.isFinite(deadlineAt)) this.#scheduleApprovalTimeout(runId, deadlineAt);
         return 'awaiting_approval';
+        }
       }
-      const mergedAuthorization = (['read', 'stat', 'list', 'glob', 'grep', 'bash'].includes(name)
+      if (state !== 'intent_committed') {
+      const mergedAuthorization = (['read', 'stat', 'list', 'glob', 'grep'].includes(name)
         ? this.nativeReadExecutor?.supportsAuthorizationMerge
         : ['write', 'edit'].includes(name) ? this.nativeMutationExecutor?.supportsAuthorizationMerge : false) === true;
       if (mergedAuthorization) {
@@ -406,8 +559,20 @@ export class AgentLoop {
         }
         state = 'intent_committed';
       }
+      }
     } else {
       state = String(this.store.read((db) => db.prepare('SELECT status FROM tool_calls WHERE id=?').get(id)?.status));
+    }
+    if (state === 'intent_committed' && decision.decision !== 'allow') {
+      const approved = this.store.read(db => Boolean(db.prepare(`SELECT 1 FROM approvals WHERE tool_call_id=?
+        AND run_id=? AND request_digest=? AND status='consumed' AND decision='approved'`).get(id,runId,String(call.requestDigest))));
+      if (decision.decision === 'deny' || !approved) {
+        await this.#result(runId,id,'denied',{ ok: false, error: 'permission_revoked', rule: decision.rule },'tool.denied');
+        return 'continue';
+      }
+    }
+    if (!isToolCapabilityAvailable(name, this.toolMode) && !this.pluginTools?.get(name)) {
+      throw new Error('tool_no_longer_available');
     }
     if (state === 'authorized') { await this.#transition(runId, id, 'authorized', 'intent_committed'); state = 'intent_committed'; }
     if (name === 'write' || name === 'edit') {
@@ -419,14 +584,64 @@ export class AgentLoop {
       }
       if (state === 'executing') throw new Error('native_mutation_execution_state_unresolved');
     }
-    if (name === 'read' || name === 'stat' || name === 'list' || name === 'glob' || name === 'grep' || name === 'bash') {
+    if (name === 'read' || name === 'stat' || name === 'list' || name === 'glob' || name === 'grep') {
       if (state === 'intent_committed' || authorizationDeferred) {
         signal.throwIfAborted();
         if (!this.nativeReadExecutor) throw new Error('native_file_tool_executor_unavailable');
-        await this.nativeReadExecutor.execute({ toolCallId: id, signal, ...(authorizationDeferred ? { authorizeTool: true } : {}) });
+        try {
+          await this.nativeReadExecutor.execute({ toolCallId: id, signal, ...(authorizationDeferred ? { authorizeTool: true } : {}) });
+        } catch (error) {
+          // Only continue after the writer has adopted a closed, effect-free receipt.
+          const closedFailure = this.store.read((db) => Boolean(db.prepare(
+            "SELECT 1 FROM tool_calls t JOIN execution_receipts r ON r.execution_id=t.selected_execution_id WHERE t.id=? AND t.status='failed' AND t.current_execution_id IS NULL AND r.adopted_at IS NOT NULL"
+          ).get(id)));
+          if (!closedFailure || signal.aborted) throw error;
+        }
         return 'continue';
       }
       if (state === 'executing') throw new Error('native_read_execution_state_unresolved');
+    }
+    if (name === 'task') {
+      if (state === 'executing' && decision.decision !== 'allow') {
+        const approved = this.store.read(db => Boolean(db.prepare(`SELECT 1 FROM approvals WHERE tool_call_id=? AND run_id=?
+          AND request_digest=? AND status='consumed' AND decision='approved'`).get(id,runId,String(call.requestDigest))));
+        if (decision.decision === 'deny' || !approved) throw new Error('delegation_permission_revoked');
+      }
+      if (state === 'intent_committed') await this.#transition(runId, id, 'intent_committed', 'executing');
+      else if (state !== 'executing') throw new Error('task_state_invalid');
+      return await this.#processTask(runId, id, signal);
+    }
+    const pluginTool = this.pluginTools?.get(name);
+    if (pluginTool) {
+      if (state === 'executing' && (name === 'shell' || /^(terminal|bash|mcp)\./.test(name))) {
+        throw new Error('plugin_execution_outcome_unresolved');
+      }
+      if (state === 'intent_committed') { await this.#transition(runId, id, 'intent_committed', 'executing'); state = 'executing'; }
+      if (state === 'executing') {
+        signal.throwIfAborted();
+        const workspace = this.store.read((db) => db.prepare(
+          'SELECT b.id AS botId, b.workspace_path AS workspacePath FROM runs r JOIN bots b ON b.id=r.bot_id WHERE r.id=?',
+        ).get(runId) as Row | undefined);
+        let result: unknown;
+        try {
+          result = await pluginTool.execute(args, {
+            botId: String(workspace?.botId ?? ''),
+            runId,
+            workspacePath: typeof workspace?.workspacePath === 'string' && workspace.workspacePath
+              ? resolveBotWorkDirectory(workspace.workspacePath) : '',
+            signal,
+          });
+        } catch (error) {
+          // Host processes and external MCP tools may already have produced effects.
+          // Keep the executing fact for recovery instead of treating a lost reply as failure.
+        if (name === 'shell' || /^(terminal|bash|mcp)\./.test(name)) throw error;
+          if (signal.aborted) throw error;
+          await this.#result(runId, id, 'failed', { ok: false, error: error instanceof Error ? error.message : 'plugin_tool_failed' }, 'tool.protocol_failed');
+          return 'continue';
+        }
+        await this.#result(runId, id, 'succeeded', result, 'tool.succeeded');
+        return 'continue';
+      }
     }
     if (state === 'intent_committed') { await this.#transition(runId, id, 'intent_committed', 'executing'); state = 'executing'; }
     if (state === 'executing') {
@@ -435,6 +650,37 @@ export class AgentLoop {
       return 'continue';
     }
     return ['denied','succeeded','failed','cancelled','not_started','abandoned'].includes(state) ? 'continue' : 'failed';
+  }
+
+  /** Child invocations share the Run's budgets and approval machinery. Their messages and
+   * tool calls are scoped to the parent task and are never offered to the parent model. */
+  async #processTask(runId: string, taskId: string, signal: AbortSignal): Promise<'continue' | 'awaiting_approval' | 'failed'> {
+    for (;;) {
+      signal.throwIfAborted();
+      const pending = this.store.read(db => db.prepare(`SELECT t.id,t.tool_name,t.arguments,t.request_digest AS requestDigest,t.status,r.input_snapshot
+        FROM tool_calls t JOIN model_invocations i ON i.id=t.invocation_id JOIN runs r ON r.id=t.run_id
+        WHERE t.run_id=? AND i.delegation_call_id=? AND t.status IN ('proposed','evaluating','authorized','intent_committed','executing')
+        ORDER BY i.ordinal,t.ordinal LIMIT 1`).get(runId,taskId)) as Row | undefined;
+      if (pending) {
+        if (this.#processedToolCallCount(runId) >= this.maxToolCalls) throw new Error('delegation_tool_limit');
+        const result = await this.#processTool(runId,pending,signal);
+        if (result !== 'continue') return result;
+        continue;
+      }
+      const latest = this.store.read(db => db.prepare(`SELECT id,status,response FROM model_invocations
+        WHERE run_id=? AND delegation_call_id=? ORDER BY ordinal DESC LIMIT 1`).get(runId,taskId)) as Row | undefined;
+      if (latest?.status === 'completed' && typeof latest.response === 'string') {
+        const response = JSON.parse(latest.response) as { text: string; toolCalls: unknown[] };
+        if (response.toolCalls.length === 0) {
+          await this.#result(runId,taskId,response.text.trim() ? 'succeeded' : 'failed',
+            { ok: Boolean(response.text.trim()), content: response.text }, response.text.trim() ? 'tool.succeeded' : 'tool.protocol_failed');
+          return 'continue';
+        }
+      } else if (latest) throw new Error('delegation_invocation_unresolved');
+      const run = this.#state(runId);
+      if (!run || Number(run.model_call_count) >= this.maxModelCalls) throw new Error('delegation_model_limit');
+      await this.model.invoke(runId,signal,undefined,taskId);
+    }
   }
 
   async #expireApproval(runId: string): Promise<void> {
@@ -462,7 +708,7 @@ export class AgentLoop {
 
   #nextTool(runId: string): Row | undefined {
     return this.store.read((db) => db.prepare(
-      "SELECT t.id,t.tool_name,t.arguments,t.request_digest AS requestDigest,t.status,r.input_snapshot FROM tool_calls t JOIN runs r ON r.id=t.run_id WHERE t.run_id=? AND t.status IN ('proposed','evaluating','authorized','intent_committed','executing') ORDER BY (SELECT ordinal FROM model_invocations WHERE id=t.invocation_id),t.ordinal LIMIT 1",
+      "SELECT t.id,t.invocation_id,t.tool_name,t.arguments,t.request_digest AS requestDigest,t.status,r.input_snapshot FROM tool_calls t JOIN runs r ON r.id=t.run_id WHERE t.run_id=? AND t.status IN ('proposed','evaluating','authorized','intent_committed','executing') ORDER BY (SELECT ordinal FROM model_invocations WHERE id=t.invocation_id),t.ordinal LIMIT 1",
     ).get(runId) as Row | undefined);
   }
 
@@ -556,7 +802,7 @@ export class AgentLoop {
     runId: string;
     target: 'completed' | 'failed' | 'aborted' | 'abandoned';
     finalContent?: string;
-    failureCode?: 'context_limit_exceeded';
+    failureCode?: 'context_limit_exceeded' | 'model_budget_exceeded';
     administratorPrincipalId?: string;
   }): Promise<void> {
     const response = await this.storageWrites.submitCommand('runtime.run.settle', input, { priority: 'critical' });

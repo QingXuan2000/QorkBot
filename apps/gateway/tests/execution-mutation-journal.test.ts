@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { generateKeyPairSync, randomUUID, sign as signBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -83,13 +84,15 @@ async function submit(payload: unknown) {
 beforeEach(async () => {
   now = 1_800_000_000_000;
   dataDir = await mkdtemp(join(tmpdir(), 'qorkbot-mutation-journal-'));
+  const workspace = join(dataDir, 'workspace');
+  mkdirSync(workspace);
   store = await GatewayStore.open(dataDir);
   const processor = new StorageWriteCommandProcessor(store);
   registerExecutionStorageCommands(processor);
   writes = new StorageWriteCommandQueue(processor);
   store.transaction((db) => {
     db.prepare(`INSERT INTO bots(id,name,lifecycle_status,workspace_path,model,active_run_id,current_permission_profile_id,created_at,updated_at)
-      VALUES (?,?,'enabled',?,'mock/default',?,?,?,?)`).run(botId, botId, `/workspace/${botId}`, runId, profileId, now, now);
+      VALUES (?,?,'enabled',?,'mock/default',?,?,?,?)`).run(botId, botId, workspace, runId, profileId, now, now);
     db.prepare('INSERT INTO permission_profiles(id,bot_id,version,profile,created_at) VALUES (?,?,1,?,?)')
       .run(profileId, botId, JSON.stringify({ tools: { write: true } }), now);
     db.prepare(`INSERT INTO runs(id,bot_id,permission_profile_id,admission_sequence,context_version,status,trigger_type,trigger_snapshot,
@@ -152,7 +155,7 @@ describe('durable Mutation Plan boundary', () => {
     const decision = store.transaction((db) => gate.reconcileInTransaction(db, runId));
     expect(decision).toEqual({ kind: 'manual_review', runId, reason: 'execution_outcome_unresolved' });
     expect(store.read((db) => db.prepare('SELECT status,active_run_id FROM runs JOIN bots ON bots.id=runs.bot_id WHERE runs.id=?')
-      .get(runId))).toEqual({ status: 'manual_review', active_run_id: runId });
+      .get(runId))).toEqual({ status: 'manual_review', active_run_id: null });
     expect(store.read((db) => db.prepare('SELECT status,current_execution_id FROM tool_calls WHERE id=?').get(toolCallId)))
       .toEqual({ status: 'executing', current_execution_id: executionId });
     expect(store.read((db) => Number(db.prepare('SELECT COUNT(*) AS count FROM execution_mutation_plans WHERE execution_id=?')

@@ -47,7 +47,6 @@ export class GatewayInstanceLock {
 
   private constructor(
     canonicalDataDir: string,
-    private readonly lockPath: string,
     private readonly child: ChildProcessWithoutNullStreams,
     onLost: (error: Error) => void,
   ) {
@@ -103,7 +102,7 @@ export class GatewayInstanceLock {
           output += chunk.toString();
           if (output.includes(lockReadyMarker)) {
             acquired = true;
-            lock = new GatewayInstanceLock(canonicalDataDir, lockPath, child, onLost);
+            lock = new GatewayInstanceLock(canonicalDataDir, child, onLost);
             finish();
           } else if (output.length > 128) {
             finish(new Error('Gateway OS Instance Lock returned an invalid handshake.'));

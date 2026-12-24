@@ -31,7 +31,7 @@ export function registerOfflineRestoreStorageCommands(processor: StorageWriteCom
 
     const queued = db.prepare("SELECT id,bot_id AS botId FROM runs WHERE status='queued' ORDER BY created_at,id")
       .all() as Array<{ id: string; botId: string }>;
-    const owned = db.prepare("SELECT id,bot_id AS botId,status FROM runs WHERE status IN ('running','awaiting_approval','cancelling','recovering','manual_review') ORDER BY created_at,id")
+    const owned = db.prepare("SELECT id,bot_id AS botId,status FROM runs WHERE status IN ('running','awaiting_approval','cancelling','recovering') ORDER BY created_at,id")
       .all() as Array<{ id: string; botId: string; status: string }>;
     for (const run of queued) {
       db.prepare("UPDATE runs SET status='aborted',updated_at=? WHERE id=? AND status='queued'").run(now, run.id);
@@ -39,6 +39,9 @@ export function registerOfflineRestoreStorageCommands(processor: StorageWriteCom
         .run(run.botId, run.id, JSON.stringify({ runId: run.id, reason: 'restore_quarantine' }), now);
     }
     db.prepare("UPDATE runs SET status='manual_review',updated_at=? WHERE status IN ('running','awaiting_approval','cancelling','recovering')").run(now);
+    db.prepare("UPDATE bots SET active_run_id=NULL,updated_at=? WHERE active_run_id IN (SELECT id FROM runs WHERE status='manual_review')").run(now);
+    db.prepare("DELETE FROM run_storage_reservations WHERE run_id IN (SELECT id FROM runs WHERE status='manual_review')").run();
+    db.prepare("DELETE FROM workspace_storage_reservations WHERE run_id IN (SELECT id FROM runs WHERE status='manual_review')").run();
     for (const run of owned) {
       db.prepare("INSERT INTO events(bot_id,run_id,type,payload,created_at) VALUES (?,?, 'run.restore_quarantined',?,?)")
         .run(run.botId, run.id, JSON.stringify({ runId: run.id, previousStatus: run.status, currentStatus: 'manual_review' }), now);

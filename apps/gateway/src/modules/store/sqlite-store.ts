@@ -10,7 +10,7 @@ type Database = sqlite.DatabaseSync;
 const SqliteDatabase = (sqlite as typeof sqlite & { Database: typeof sqlite.DatabaseSync }).Database;
 
 const busyTimeoutMs = 3_000;
-const ownedStates = ['running', 'awaiting_approval', 'cancelling', 'recovering', 'manual_review'] as const;
+const ownedStates = ['running', 'awaiting_approval', 'cancelling', 'recovering'] as const;
 
 export interface OwnershipViolation {
   violation_id: string;
@@ -361,7 +361,7 @@ export class GatewayStore {
       options.signal?.throwIfAborted();
       return this.#backupHandler(resolve(destination));
     }
-    const database = this.#requireDatabase();
+    this.#requireDatabase();
     if (!this.isHealthy) throw new Error('SQLite Store is unhealthy and cannot be backed up.', { cause: this.#fatalError });
     const rate = options.rate ?? 100;
     if (!Number.isInteger(rate) || rate < 1) throw new RangeError('Backup rate must be a positive integer.');

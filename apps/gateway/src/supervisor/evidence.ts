@@ -20,6 +20,12 @@ export interface SignedSupervisorProbeReport {
 }
 
 export function canonicalJson(value: unknown): string {
+  if (typeof value === 'number') {
+    // JSON.stringify turns NaN/Infinity into null, which would let distinct payloads
+    // share one signed digest.
+    if (!Number.isFinite(value)) throw new TypeError('Signed payload numbers must be finite.');
+    return JSON.stringify(value);
+  }
   if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   const record = value as Record<string, unknown>;

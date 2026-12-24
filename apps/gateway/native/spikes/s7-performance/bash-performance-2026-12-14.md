@@ -4,7 +4,7 @@
 
 A single-worker warm Bash benchmark completed on WSL2 Ubuntu 26.04.1 LTS, ext4, Node.js v26.13.0 (12 reported CPUs, 7.72 GiB). Each sample used the normal NativeReadExecutor path through Worker dispatch, Supervisor, Bubblewrap, Engine, signed Receipt adoption, cleanup, and settlement.
 
-The command exercised variable assignments, an OMP-derived parser AST for if and [[ ... =~ ... ]], regex evaluation, and the Bash printf builtin:
+The command exercised variable assignments, the project Bash parser AST for if and [[ ... =~ ... ]], regex evaluation, and the Bash printf builtin:
 
     value='qorkbot-2026'
     pattern='^qorkbot-[0-9]+$'

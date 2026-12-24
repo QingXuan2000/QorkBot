@@ -149,13 +149,6 @@ export class WorkerProcessClient {
     });
   }
 
-  interruptBash(executionId: string): void {
-    if (this.#child.connected && [...this.#pending.values()].some(p => p.requestType === 'execution.launch'
-      && p.source.executionId === executionId && p.source.payload.tool === 'bash')) {
-      this.#child.send({ type: 'worker.interrupt_bash', executionId }, () => {});
-    }
-  }
-
   async request(message: NativeMessage): Promise<NativeMessage> {
     if (!this.#ready || this.#closed || !this.#child.connected) throw new WorkerProcessError('worker_not_ready');
     // Keep the Worker channel exclusive while the startup probe drives temporary

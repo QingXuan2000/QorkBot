@@ -7,6 +7,7 @@ export const runtimePlugin: Plugin.Function<GatewayContext> = (ctx) => {
   const runtime = new BotRuntime(ctx.store, {
     authorizeAdministrator: ctx.administratorAuthorizer,
     isSystemAvailable: ctx.systemAvailability,
+    createAvailabilitySnapshot: ctx.createAvailabilitySnapshot,
     tryReserveStorage: (db, runId) => ctx.runStorageCapacity.tryReserve(db, runId),
     assertSettlementSafe: assertRunExecutionSettlementSafe,
     assertNoUnresolvedRecovery: assertBotHasNoUnresolvedExecutions,
@@ -18,5 +19,5 @@ export const runtimePlugin: Plugin.Function<GatewayContext> = (ctx) => {
   ctx.set('botRuntime', runtime);
   ctx.gatewayLogger.info({ event: 'gateway.plugin.loaded', plugin: 'runtime' }, 'Gateway runtime is ready');
 };
-runtimePlugin.inject = ['store', 'administratorAuthorizer', 'systemAvailability', 'runStorageCapacity', 'storageWriteProcessor', 'gatewayLogger'];
+runtimePlugin.inject = ['store', 'administratorAuthorizer', 'systemAvailability', 'createAvailabilitySnapshot', 'runStorageCapacity', 'storageWriteProcessor', 'gatewayLogger'];
 

@@ -1,10 +1,12 @@
 [Unit]
 Description=QorkBot Gateway
+ConditionSecurity=apparmor
 Wants=network-online.target
-After=network-online.target
+After=network-online.target apparmor.service
 
 [Service]
 Type=simple
+AppArmorProfile=qorkbot-gateway
 User=qorkbot
 Group=qorkbot
 WorkingDirectory=/opt/qorkbot/current
@@ -12,7 +14,10 @@ EnvironmentFile=/etc/qorkbot/gateway.env
 EnvironmentFile=-/etc/qorkbot/runtime.env
 Environment=QORKBOT_CONFIG=/etc/qorkbot/config.yaml
 Environment=QORKBOT_DATA_DIR=/var/lib/qorkbot
+Environment=QORKBOT_REQUIRE_PRODUCTION_BUDGET=1
+Environment=QORKBOT_SUPERVISED_RESTART=1
 Environment=TMPDIR=/var/lib/qorkbot
+ExecStartPre=+/usr/bin/grep -Fxq 'qorkbot-gateway (enforce)' /sys/kernel/security/apparmor/profiles
 ExecStart=/usr/bin/node /opt/qorkbot/current/dist/main.js
 Restart=on-failure
 RestartSec=3s

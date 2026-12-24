@@ -308,7 +308,7 @@ describe('Gateway A3 Bot, Admission, Claim, and Settlement', () => {
 
     runtime.beginDeleteBot('admin', 'bot-a');
     expect(runtime.getBot('bot-a').lifecycleStatus).toBe('deleting');
-    expect(() => runtime.completeDeleteBot('admin', 'bot-a', false)).toThrow(/cleanup is confirmed/i);
+    expect(() => runtime.completeDeleteBot('admin', 'bot-a', false)).toThrow(/workspace disposition must be confirmed/i);
     runtime.completeDeleteBot('admin', 'bot-a', true);
     expect(runtime.getBot('bot-a').lifecycleStatus).toBe('deleted');
     expect(() => admit('bot-a', 'deleted', 3, 'no')).toThrow(/not accepting/i);

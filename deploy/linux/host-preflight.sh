@@ -35,6 +35,11 @@ fi
 apparmor_enabled=$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null || printf 'N')
 if [[ $apparmor_enabled == Y ]]; then
   pass "AppArmor kernel support is enabled"
+  if [[ -r /sys/kernel/security/apparmor/profiles ]] && grep -Fxq 'qorkbot-gateway (enforce)' /sys/kernel/security/apparmor/profiles; then
+    pass "qorkbot-gateway AppArmor profile is enforced"
+  else
+    fail "qorkbot-gateway AppArmor profile is not loaded in enforce mode."
+  fi
 else
   fail "AppArmor is not enabled (kernel parameter: $apparmor_enabled); production isolation requires an enforced host."
 fi
@@ -64,6 +69,21 @@ if id -u "$service_user" >/dev/null 2>&1; then
     pass "service user $service_user has a running user manager bus"
   else
     fail "service user $service_user has no /run/user/$service_uid/bus; start user@$service_uid.service."
+  fi
+  user_service="user@${service_uid}.service"
+  delegated=$(systemctl show "$user_service" --property=Delegate --value 2>/dev/null || true)
+  user_cgroup=$(systemctl show "$user_service" --property=ControlGroup --value 2>/dev/null || true)
+  if [[ $delegated == yes && $user_cgroup == /* && -r /sys/fs/cgroup${user_cgroup}/cgroup.controllers ]]; then
+    user_controllers=$(cat "/sys/fs/cgroup${user_cgroup}/cgroup.controllers")
+    for controller in cpu memory pids; do
+      if [[ " $user_controllers " == *" $controller "* ]]; then
+        pass "$controller available to $user_service"
+      else
+        fail "$controller is not available to $user_service."
+      fi
+    done
+  else
+    fail "$user_service lacks a delegated, readable cgroup."
   fi
   if [[ -e /var/lib/systemd/linger/$service_user ]]; then
     pass "linger is enabled for $service_user"

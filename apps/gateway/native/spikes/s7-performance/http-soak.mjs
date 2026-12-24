@@ -73,10 +73,15 @@ export async function runSoak({ seconds, outputPath, concurrency, contextResetEv
     }
   };
   let waves = 0, checked = 0, contextResets = 0, last = 0;
-  const tools = ['read', 'glob', 'grep'];
+  const supportedTools = ['read', 'glob', 'grep', 'write', 'edit', 'bash'];
+  const tools = scenario.tools === undefined ? ['read', 'glob', 'grep'] : scenario.tools;
+  if (!Array.isArray(tools) || tools.length === 0 || new Set(tools).size !== tools.length
+    || tools.some((tool) => typeof tool !== 'string' || !supportedTools.includes(tool))) {
+    throw new Error('Invalid soak tool selection');
+  }
   const rows = [];
   try {
-    await record({ type: 'start', elapsedMs: 0, seconds, concurrency, contextResetEvery, scenario, minimumAvailableBytes,
+    await record({ type: 'start', elapsedMs: 0, seconds, concurrency, contextResetEvery, scenario, tools, minimumAvailableBytes,
       initialStorage, mockProvider: true, node: process.version });
     delay.enable();
     do {

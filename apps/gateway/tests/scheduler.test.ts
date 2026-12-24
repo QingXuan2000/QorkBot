@@ -1,3 +1,4 @@
+import { renderHeartbeatInstruction } from '../src/modules/runtime/heartbeat-instructions.js';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -58,8 +59,18 @@ function scheduler(currentRuntime = runtime, loadHeartbeatInstructions?: (worksp
 }
 
 describe('C1 interval Scheduler', () => {
-  it('keeps Heartbeat disabled by default, snapshots workspace instructions, and keeps its prompt out of history', async () => {
-    expect(runtime.getHeartbeat('admin', 'scheduled-bot')).toMatchObject({ enabled: false, revision: 0, intervalMs: 1_800_000, defaultToolset: [], persistNoopToHistory: false });
+  it('pauses a heartbeat without changing the interval and reschedules it on resume', () => {
+    const bot = 'scheduled-bot';
+    runtime.updateHeartbeat('admin', bot, 0, { enabled: true, intervalMs: 3000 });
+    now += 1000;
+    expect(runtime.updateHeartbeat('admin', bot, 1, { enabled: false })).toMatchObject({ enabled: false, revision: 2 });
+    now += 5000;
+    expect(runtime.updateHeartbeat('admin', bot, 2, { enabled: true }))
+      .toMatchObject({ enabled: true, revision: 3, nextRunAt: now + 3000 });
+  });
+
+  it('keeps Heartbeat disabled by default, snapshots the system instruction, and keeps its prompt out of history', async () => {
+    expect(runtime.getHeartbeat('admin', 'scheduled-bot')).toMatchObject({ enabled: false, revision: 0, intervalMs: 1_800_000, defaultToolset: ['read', 'glob', 'grep', 'memory_read'], persistNoopToHistory: false });
     const workspace = join(dataDir, 'workspace');
     await mkdir(workspace, { recursive: true });
     await writeFile(join(workspace, 'HEARTBEAT.md'), 'Check the local status.');
@@ -74,9 +85,11 @@ describe('C1 interval Scheduler', () => {
     const runId = String(row?.id);
     const claimed = runtime.claimNext('scheduled-bot');
     expect(claimed?.runId).toBe(runId);
-    expect(claimed?.inputSnapshot.permissionProfile).toMatchObject({ tools: [], askTools: [] });
+    expect(claimed?.inputSnapshot.permissionProfile).toMatchObject({ mode: 'read_only', tools: ['read','glob','grep','memory_read'], askTools: [] });
     expect((claimed?.inputSnapshot as { messages: Array<Record<string, unknown>> }).messages.at(-1))
-      .toMatchObject({ source: 'heartbeat', content: 'Check the local status.', contentTrust: 'untrusted' });
+      .toMatchObject({
+        source: 'heartbeat', content: renderHeartbeatInstruction('Check the local status.'), contentTrust: 'untrusted',
+      });
 
     runtime.settleRun({ runId, target: 'completed', finalContent: 'Need operator attention.' });
     expect(runtime.getHeartbeat('admin', 'scheduled-bot').lastRun).toMatchObject({ outcome: 'action_required', reason: 'sentinel_not_matched' });
@@ -118,6 +131,37 @@ describe('C1 interval Scheduler', () => {
     await currentScheduler.stop();
   });
 
+  it.each([
+    { tools: [] as string[], askTools: [] as string[], expected: [] as string[] },
+    { tools: ['read', 'todo'], askTools: [], expected: ['read'] },
+    { tools: ['grep'], askTools: ['read'], expected: ['grep'] },
+  ])('preserves heartbeat permissions across restart for $tools and $askTools', async ({ tools, askTools, expected }) => {
+    store.transaction(db => db.prepare("UPDATE permission_profiles SET profile=? WHERE bot_id='scheduled-bot'")
+      .run(JSON.stringify({ tools, askTools })));
+    runtime.updateHeartbeat('admin', 'scheduled-bot', 0, { enabled: true, intervalMs: 1_000 });
+    now += 1_000;
+    await scheduler().tick();
+    const profile = { mode: 'read_only', tools: expected, askTools: [], rules: [] };
+    const row = store.read(db => db.prepare("SELECT trigger_snapshot FROM runs WHERE trigger_type='heartbeat'").get());
+    expect(JSON.parse(String(row?.trigger_snapshot)).botConfiguration.permissionProfile).toEqual(profile);
+    await Promise.all(commandQueues.splice(0).map(queue => queue.close({ rejectQueuedStreaming: false })));
+    store.close();
+    store = await GatewayStore.open(dataDir);
+    const restarted = new BotRuntime(store, { authorizeAdministrator: id => { if (id !== 'admin') throw new Error('not admin'); }, now: () => now });
+    expect(restarted.claimNext('scheduled-bot')?.inputSnapshot.permissionProfile).toEqual(profile);
+  });
+
+  it('defers a heartbeat while a different job has the Bot and leaves its occurrence due', async () => {
+    addJob({ nextRunAt: now });
+    await scheduler().tick();
+    runtime.updateHeartbeat('admin', 'scheduled-bot', 0, { enabled: true, intervalMs: 1_000 });
+    now += 1_000;
+    await scheduler().tick();
+    expect(store.read(db => db.prepare("SELECT next_run_at,coalesced_occurrence FROM jobs WHERE job_type='heartbeat'").get()))
+      .toMatchObject({ next_run_at: now, coalesced_occurrence: null });
+    expect(store.read(db => db.prepare("SELECT count(*) AS count FROM runs WHERE trigger_type='heartbeat'").get()?.count)).toBe(0);
+  });
+
   it('coalesces overlapping Heartbeat intervals into one later Run', async () => {
     await mkdir(join(dataDir, 'workspace'), { recursive: true });
     await writeFile(join(dataDir, 'workspace', 'HEARTBEAT.md'), 'Check status.');
@@ -129,12 +173,19 @@ describe('C1 interval Scheduler', () => {
     now += 1_000;
     await scheduler().tick();
     expect(store.read((db) => db.prepare("SELECT coalesced_occurrence FROM jobs WHERE job_type='heartbeat' AND bot_id='scheduled-bot'").get()?.coalesced_occurrence)).toBe(now);
+    now += 2_000;
+    await scheduler().tick();
+    expect(store.read(db => db.prepare("SELECT coalesced_occurrence FROM jobs WHERE job_type='heartbeat'").get()?.coalesced_occurrence)).toBe(now);
+    await Promise.all(commandQueues.splice(0).map(queue => queue.close({ rejectQueuedStreaming: false })));
+    store.close();
+    store = await GatewayStore.open(dataDir);
+    runtime = new BotRuntime(store, { authorizeAdministrator: id => { if (id !== 'admin') throw new Error('not admin'); }, now: () => now });
     runtime.requestCancellation(firstRunId, 'heartbeat-overlap-fixture');
 
     now += 1_000;
     await scheduler().tick();
     expect(store.read((db) => db.prepare("SELECT scheduled_occurrence FROM job_runs WHERE job_id=(SELECT id FROM jobs WHERE job_type='heartbeat' AND bot_id='scheduled-bot') ORDER BY scheduled_occurrence").all()))
-      .toEqual([{ scheduled_occurrence: now - 2_000 }, { scheduled_occurrence: now }]);
+      .toEqual([{ scheduled_occurrence: now - 4_000 }, { scheduled_occurrence: now }]);
     expect(store.read((db) => db.prepare("SELECT COUNT(*) AS count FROM runs WHERE trigger_type='heartbeat'").get()?.count)).toBe(2);
     expect(store.read((db) => db.prepare("SELECT coalesced_occurrence FROM jobs WHERE job_type='heartbeat' AND bot_id='scheduled-bot'").get()?.coalesced_occurrence)).toBeNull();
   });
@@ -143,7 +194,7 @@ describe('C1 interval Scheduler', () => {
     await mkdir(join(dataDir, 'workspace'), { recursive: true });
     runtime.updateHeartbeat('admin', 'scheduled-bot', 0, { enabled: true, intervalMs: 1_000 });
     now += 1_000;
-    await scheduler().tick();
+    await scheduler(runtime, async () => { throw new Error('instruction unavailable'); }).tick();
     expect(store.read((db) => db.prepare("SELECT next_run_at FROM jobs WHERE job_type='heartbeat' AND bot_id='scheduled-bot'").get()?.next_run_at)).toBe(now);
     expect(store.read((db) => db.prepare("SELECT COUNT(*) AS count FROM job_runs WHERE job_id=(SELECT id FROM jobs WHERE job_type='heartbeat' AND bot_id='scheduled-bot')").get()?.count)).toBe(0);
 
@@ -159,7 +210,7 @@ describe('C1 interval Scheduler', () => {
     expect(store.read((db) => db.prepare("SELECT payload FROM events WHERE type='job.occurrence_skipped' ORDER BY id DESC LIMIT 1").get()?.payload)).toContain('queue_full');
   });
 
-  it('classifies aborted and failed Heartbeats distinctly and promotes a blocked sentinel to action-required', async () => {
+  it('classifies aborted and failed Heartbeats distinctly and keeps independent alerts open on no-op', async () => {
     await mkdir(join(dataDir, 'workspace'), { recursive: true });
     await writeFile(join(dataDir, 'workspace', 'HEARTBEAT.md'), 'Check status.');
     runtime.updateHeartbeat('admin', 'scheduled-bot', 0, { enabled: true, intervalMs: 1_000 });
@@ -190,8 +241,9 @@ describe('C1 interval Scheduler', () => {
         .run(blockedNoop, JSON.stringify({ botId: 'scheduled-bot', runId: blockedNoop }), now, now, now);
     });
     runtime.settleRun({ runId: blockedNoop, target: 'completed', finalContent: 'HEARTBEAT_OK' });
-    expect(runtime.getHeartbeat('admin', 'scheduled-bot').lastRun).toMatchObject({ outcome: 'action_required', reason: 'alert_requires_attention' });
-    expect(store.read((db) => db.prepare("SELECT visibility FROM messages WHERE run_id=? AND role='assistant'").get(blockedNoop)?.visibility)).toBe('public');
+    expect(runtime.getHeartbeat('admin', 'scheduled-bot').lastRun).toMatchObject({ outcome: 'noop', reason: null });
+    expect(store.read((db) => db.prepare("SELECT visibility FROM messages WHERE run_id=? AND role='assistant'").get(blockedNoop)?.visibility)).toBe('internal');
+    expect(store.read(db => db.prepare("SELECT status FROM alerts WHERE id='heartbeat-alert'").get()?.status)).toBe('open');
   });
 
   it('atomically admits a due occurrence through the normal Run queue and does not duplicate it after a scan restart', async () => {

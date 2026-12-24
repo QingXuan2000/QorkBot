@@ -1,9 +1,12 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { chmod, lstat, mkdir, stat, statfs, unlink } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rm, stat, statfs, unlink } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { createServer, createConnection, type Server, type Socket } from 'node:net';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { Logger } from 'pino';
 import { z } from 'zod';
+import { isBotAvatarColor, isBotAvatarShape } from '@qorkbot/gateway-contracts';
 import type { GatewayConfig } from '../../config.js';
 import { RuntimeConflictError, RuntimeNotFoundError, type BotRuntime, type RunReference } from '../runtime/bot-runtime.js';
 import type { GatewayStore } from '../store/sqlite-store.js';
@@ -14,21 +17,30 @@ import { isStorageWriteError, type StorageWriteCommandQueue } from '../store/sto
 import type { AgentLoop } from '../runtime/agent-loop.js';
 import type { ReadinessService } from '../core/readiness.js';
 import type { IntervalScheduler } from '../runtime/scheduler.js';
+import { parseCron } from '../runtime/cron-schedule.js';
 import { AlertConflictError, AlertNotFoundError, type PersistentAlertService } from '../ops/alerts.js';
 import { BudgetReconciliationService, UsageReconciliationConflictError, UsageReconciliationNotFoundError } from '../ops/budget-reconciliation.js';
 import type { QuiescentBackupService } from '../ops/backup.js';
 import { cleanupRestorePreviousPaths, clearRestoreState, readCompletedRestoreState, readRestoreState } from '../ops/restore-state.js';
 import { planBackupRetention, pruneBackupArchive } from '../ops/backup-retention.js';
 import { resolveToolCapabilities } from '../execution/capabilities.js';
+import { decideToolPermission, type PermissionMode, type PermissionDecision } from '../execution/tool-permission-engine.js';
+import { readToolModeSettings, saveToolModeSettings, toolModes } from './tool-mode-settings.js';
 import type { WorkspaceUsageService } from '../ops/workspace-usage.js';
 import type { WalMaintenanceService } from '../ops/wal-maintenance.js';
 import type { EventRetentionService } from '../ops/event-retention.js';
 import type { RunStorageCapacityService } from '../ops/run-storage-capacity.js';
+import { observeNativeResources } from '../ops/native-resource-inventory.js';
 import { classifyDataFilesystemFreeBytes, criticalFreeBytes, warningFreeBytes } from '../ops/storage-policy.js';
+import type { PluginToolRegistry } from '../plugins/tool-registry.js';
 import { AdminStorageCommandError } from './admin-disposition-storage-commands.js';
 import { ExecutionReceiptSpool, ReceiptSpoolError } from '../execution/receipt-spool.js';
 import { importExecutionRecoveryHandoff } from '../execution/recovery-handoff.js';
+import { retainedWorkspaceHasUnresolvedExecutions } from '../execution/settlement-safety.js';
+import { isSafeWorkspaceRoot } from '../execution/path-policy.js';
 import { RecoveryReviewCommandError } from '../recovery/recovery-gate.js';
+import type { PluginApiRegistry } from './plugin-api-registry.js';
+import { initializeBotWorkspace, resolveBotWorkDirectory } from '../workspace/bot-workspace.js';
 
 type Row = Record<string, unknown>;
 export const localAdministratorPrincipalId = 'local-admin';
@@ -57,15 +69,27 @@ function adminStorageFailure(error: unknown): { status: number; code: string } |
 }
 
 interface AdminRequest { method?: unknown; path?: unknown; body?: unknown }
+interface PermissionToolDescriptor {
+  name: string;
+  description: string;
+  kind: 'builtin' | 'plugin' | 'capability';
+  defaults?: Record<PermissionMode, Record<string, PermissionDecision>>;
+}
 class AdminRequestError extends Error {
   constructor(readonly status: number, readonly code: string) { super(code); }
 }
 
 export class AdminSocket {
+  #restartHandler: (() => void) | undefined;
+  #restartRequested = false;
+  setRestartHandler(handler: (() => void) | undefined): void { this.#restartHandler = handler; }
+  #mutationTail: Promise<unknown> = Promise.resolve();
   readonly socketPath: string;
   #server: Server | undefined;
   #inode: { dev: number; ino: number } | undefined;
   #backupRetentionActive = false;
+  #restoreResumeActive = false;
+  #drainActive = false;
 
   constructor(
     private readonly config: GatewayConfig,
@@ -73,7 +97,7 @@ export class AdminSocket {
     private readonly store: GatewayStore,
     private readonly runtime: BotRuntime,
     private readonly authorizeAdministrator: (principalId: string) => void,
-    private readonly modelRouting: ModelRoutingCatalog,
+    _modelRouting: ModelRoutingCatalog,
     private readonly modelPricing: ModelPricingCatalog,
     private readonly modelWrites: StorageWriteCommandQueue,
     private readonly agentLoop: AgentLoop,
@@ -87,6 +111,9 @@ export class AdminSocket {
     private readonly runStorageCapacity: RunStorageCapacityService,
     private readonly eventRetention: EventRetentionService,
     private readonly quiescentBackup: QuiescentBackupService,
+    private readonly verifyRestoreCapabilities: () => Promise<string[]>,
+    private readonly pluginTools: PluginToolRegistry,
+    private readonly pluginApis: PluginApiRegistry,
   ) {
     this.socketPath = join(config.dataDir, 'admin', 'control.sock');
     if (Buffer.byteLength(this.socketPath) > 100) throw new Error('Admin Unix Socket path exceeds the Linux socket path limit.');
@@ -161,7 +188,8 @@ export class AdminSocket {
           const fallbackStatus = isStorageWriteError(error, RuntimeConflictError.name) || isStorageWriteError(error, AlertConflictError.name) || isStorageWriteError(error, UsageReconciliationConflictError.name) ? 409
             : isStorageWriteError(error, RuntimeNotFoundError.name) || isStorageWriteError(error, AlertNotFoundError.name) || isStorageWriteError(error, UsageReconciliationNotFoundError.name) ? 404 : 500;
           const status = (error instanceof AdminRequestError ? error.status : storageFailure?.status) ?? fallbackStatus;
-          const fallbackCode = isStorageWriteError(error, RuntimeConflictError.name) || isStorageWriteError(error, AlertConflictError.name) || isStorageWriteError(error, UsageReconciliationConflictError.name) ? 'conflict'
+          const fallbackCode = isStorageWriteError(error, 'UnsettledExecutionError') ? 'unresolved_execution'
+            : isStorageWriteError(error, RuntimeConflictError.name) || isStorageWriteError(error, AlertConflictError.name) || isStorageWriteError(error, UsageReconciliationConflictError.name) ? 'conflict'
             : isStorageWriteError(error, RuntimeNotFoundError.name) || isStorageWriteError(error, AlertNotFoundError.name) || isStorageWriteError(error, UsageReconciliationNotFoundError.name) ? 'not_found' : 'internal_error';
           const code = (error instanceof AdminRequestError ? error.code : storageFailure?.code) ?? fallbackCode;
           if (status >= 500) this.logger.error({ event: 'gateway.admin_socket.request_failed', err: error }, 'Admin Socket request failed');
@@ -176,7 +204,8 @@ export class AdminSocket {
         (result) => this.#replySuccess(socket, result),
         (error: unknown) => {
           const storageFailure = adminStorageFailure(error);
-          const fallbackCode = isStorageWriteError(error, RuntimeConflictError.name) || isStorageWriteError(error, AlertConflictError.name) || isStorageWriteError(error, UsageReconciliationConflictError.name) ? 'conflict'
+          const fallbackCode = isStorageWriteError(error, 'UnsettledExecutionError') ? 'unresolved_execution'
+            : isStorageWriteError(error, RuntimeConflictError.name) || isStorageWriteError(error, AlertConflictError.name) || isStorageWriteError(error, UsageReconciliationConflictError.name) ? 'conflict'
             : isStorageWriteError(error, RuntimeNotFoundError.name) || isStorageWriteError(error, AlertNotFoundError.name) || isStorageWriteError(error, UsageReconciliationNotFoundError.name) ? 'not_found' : 'internal_error';
           const code = (error instanceof AdminRequestError ? error.code : storageFailure?.code) ?? fallbackCode;
           socket.end(json({ ok: false, error: code }) + '\n');
@@ -197,6 +226,16 @@ export class AdminSocket {
   }
 
   async #dispatchFrame(frame: string): Promise<unknown> {
+    // Serialize administrative mutations, including filesystem maintenance.
+    let method: unknown;
+    try { method = (JSON.parse(frame) as AdminRequest).method; } catch { return this.#handleFrame(frame); }
+    if (method === 'GET') return this.#handleFrame(frame);
+    const result = this.#mutationTail.then(() => this.#handleFrame(frame));
+    this.#mutationTail = result.catch(() => undefined);
+    return result;
+  }
+
+  async #handleFrame(frame: string): Promise<unknown> {
     let request: AdminRequest;
     try { request = JSON.parse(frame) as AdminRequest; }
     catch { throw new AdminRequestError(400, 'invalid_json'); }
@@ -220,8 +259,40 @@ export class AdminSocket {
       || method === 'POST' && path === '/api/ops/backup/recover' && !this.quiescentBackup.isActive;
     if (activeBackupIntent && !allowedDuringBackup) throw new AdminRequestError(409, 'backup_maintenance_active');
 
+    const pluginApi = await this.pluginApis.dispatch({ method, path, body });
+    if (pluginApi.matched) {
+      if (!pluginApi.ok) throw new AdminRequestError(pluginApi.status, pluginApi.code);
+      return pluginApi.result;
+    }
+
+    if (method === 'POST' && path === '/api/ops/restart') {
+      if (!this.#restartHandler) throw new AdminRequestError(503, 'gateway_restart_unavailable');
+      if (this.#restartRequested) throw new AdminRequestError(409, 'gateway_restart_pending');
+      await this.#audit('gateway.restart', 'requested', {});
+      this.#restartRequested = true;
+      const restart = this.#restartHandler;
+      setTimeout(restart, 250);
+      return { restarting: true };
+    }
+
     if (method === 'GET' && path === '/api/ops/status') {
       return this.#operationsStatus();
+    }
+    if (path === '/api/settings/tool-mode' && (method === 'GET' || method === 'PATCH')) {
+      try {
+        if (method === 'GET') return await readToolModeSettings(this.config);
+        const parsed = z.strictObject({
+          mode: z.enum(toolModes), expectedRevision: z.string().regex(/^[a-f0-9]{64}$/),
+        }).safeParse(body);
+        if (!parsed.success) throw new AdminRequestError(400, 'invalid_tool_mode');
+        return await saveToolModeSettings(this.config, parsed.data.mode, parsed.data.expectedRevision);
+      } catch (error) {
+        if (error instanceof AdminRequestError) throw error;
+        if (error instanceof Error && error.message === 'tool_mode_config_conflict') {
+          throw new AdminRequestError(409, 'tool_mode_config_conflict');
+        }
+        throw new AdminRequestError(503, 'tool_mode_config_unavailable');
+      }
     }
     if (method === 'GET' && path === '/api/ops/receipt-spool/unresolved-temporaries') {
       return this.receiptSpool.listUnresolvedTemporaryReceipts();
@@ -483,6 +554,14 @@ export class AdminSocket {
       }
       const unresolved = Number(this.store.read((database) => database.prepare("SELECT COUNT(*) AS count FROM runs WHERE status NOT IN ('completed','failed','aborted','abandoned')").get()?.count ?? 0));
       if (unresolved > 0) throw new AdminRequestError(409, 'restore_runs_require_disposition');
+      if (this.#restoreResumeActive) throw new AdminRequestError(409, 'restore_resume_in_progress');
+      this.#restoreResumeActive = true;
+      try {
+      const failures = await this.verifyRestoreCapabilities();
+      if (failures.length) {
+        this.logger.warn({ event: 'gateway.restore.capabilities_unverified', failures }, 'Restore remains quarantined');
+        throw new AdminRequestError(409, 'restore_capabilities_unverified');
+      }
       await this.modelWrites.submitCommand('system.mode.transition', {
         mode: 'ready',
         audit: {
@@ -493,6 +572,7 @@ export class AdminSocket {
             backupId: restoreState.backupId,
             dataEpoch: restoreState.dataEpochAfter,
             componentCount: restoreState.completedComponents.length,
+            nativeCapabilitiesRechecked: this.config.tools.mode === 'sandboxed_read' || this.config.tools.mode === 'sandboxed_mutation',
           },
         },
       });
@@ -506,6 +586,7 @@ export class AdminSocket {
         { event: 'gateway.restore.resume_dispatch_failed', err: error }, 'Queue dispatch failed after Restore Quarantine exit',
       ));
       return { backupId: restoreState.backupId, mode: 'ready', dataEpoch: restoreState.dataEpochAfter };
+      } finally { this.#restoreResumeActive = false; }
     }
     if (method === 'POST' && path === '/api/ops/restore/cleanup-previous') {
       const value = this.#object(body);
@@ -543,6 +624,7 @@ export class AdminSocket {
       }
     }
     if (method === 'POST' && path === '/api/ops/backup') {
+      if (this.#drainActive) throw new AdminRequestError(409, 'drain_in_progress');
       const value = this.#object(body);
       const allowed = new Set(['destination', 'quiesceTimeoutMs']);
       if (Object.keys(value).some((key) => !allowed.has(key)) || typeof value.destination !== 'string'
@@ -569,6 +651,9 @@ export class AdminSocket {
         || !['keep', 'discard'].includes(String(value.action))) throw new AdminRequestError(400, 'invalid_backup_recovery_request');
       const intent = await this.quiescentBackup.getIntent();
       if (!intent || intent.backupId !== value.backupId) throw new AdminRequestError(409, 'backup_intent_conflict');
+      if (intent.previousSystemMode === 'ready' && this.readiness.snapshot().capabilityStatus !== 'available') {
+        throw new AdminRequestError(409, 'native_capability_unavailable');
+      }
       await this.#audit('backup.recover', 'allow', {
         backupId: value.backupId,
         action: value.action,
@@ -597,11 +682,42 @@ export class AdminSocket {
       }
       throw new AdminRequestError(404, 'not_found');
     }
+    if (method === 'POST' && path === '/api/ops/drain') {
+      const value = body === undefined ? {} : this.#object(body);
+      if (Object.keys(value).some((key) => key !== 'timeoutMs') || (value.timeoutMs !== undefined
+        && (!Number.isSafeInteger(value.timeoutMs) || Number(value.timeoutMs) < 100 || Number(value.timeoutMs) > 120_000))) {
+        throw new AdminRequestError(400, 'invalid_drain_request');
+      }
+      if (this.#drainActive || this.quiescentBackup.isActive) throw new AdminRequestError(409, 'maintenance_in_progress');
+      this.#drainActive = true;
+      const timeoutMs = Number(value.timeoutMs ?? 30_000);
+      try {
+        await this.modelWrites.submitCommand('system.mode.transition', { mode: 'paused' });
+        this.scheduler.pause();
+        await this.#audit('system.drain.request', 'allow', { timeoutMs });
+        const deadline = Date.now() + timeoutMs;
+        let remaining: number;
+        while (true) {
+          if (this.store.getSystemMode() !== 'paused') throw new AdminRequestError(409, 'drain_system_not_paused');
+          remaining = Number(this.store.read((db) => db.prepare(`SELECT COUNT(*) AS n FROM runs
+            WHERE status IN ('running','awaiting_approval','cancelling','recovering','manual_review')`).get()?.n ?? 0));
+          if (remaining === 0 || Date.now() >= deadline) break;
+          await new Promise((resolvePromise) => setTimeout(resolvePromise, Math.min(100, Math.max(1, deadline - Date.now()))));
+        }
+        await this.#audit('system.drain.result', remaining === 0 ? 'allow' : 'timeout', { remaining });
+        return { mode: 'paused', quiescent: remaining === 0, remaining };
+      } finally { this.#drainActive = false; }
+    }
     if ((method === 'POST' && (path === '/api/ops/pause' || path === '/api/ops/resume'))) {
       const value = body === undefined ? {} : this.#object(body);
       if (Object.keys(value).length) throw new AdminRequestError(400, 'invalid_system_mode_request');
       const mode = path.endsWith('/pause') ? 'paused' : 'ready';
+      if (mode === 'ready' && this.readiness.snapshot().capabilityStatus !== 'available') {
+        throw new AdminRequestError(409, 'native_capability_unavailable');
+      }
+      if (mode === 'ready' && this.#drainActive) throw new AdminRequestError(409, 'drain_in_progress');
       if (mode === 'ready' && await this.quiescentBackup.getIntent()) throw new AdminRequestError(409, 'backup_intent_requires_recovery');
+      if (mode === 'ready' && this.#drainActive) throw new AdminRequestError(409, 'drain_in_progress');
       const transition = (await this.modelWrites.submitCommand('system.mode.transition', {
         mode,
         audit: {
@@ -621,8 +737,26 @@ export class AdminSocket {
       return { mode: transition.current, changed: transition.changed };
     }
 
+    const removeModel = /^\/api\/model-gateway\/(logical-models|channels|channel-models)\/([^/]+)$/.exec(path);
+    const removeCredential = /^\/api\/(api-keys|secrets)\/([^/]+)\/remove$/.exec(path);
+    const remove = removeModel ?? removeCredential;
+    if (method === 'DELETE' && remove) {
+      const kind = remove[1]!;
+      const id = this.#decode(remove[2]!);
+      const value = this.#object(body ?? {});
+      if (Object.keys(value).some(k => k !== 'expectedRevision' || kind !== 'channels')
+        || (kind === 'channels' && (!Number.isSafeInteger(value.expectedRevision) || Number(value.expectedRevision)<1)))
+        throw new AdminRequestError(400,'invalid_request');
+      const { result } = await this.modelWrites.submitCommand('admin.resource.remove', {
+        kind,id,now:Date.now(),...(kind==='channels'?{expectedRevision:value.expectedRevision}:{})
+      });
+      for (const code of ['not_found','credential_in_use','model_in_use','route_in_use','conflict']) {
+        if (isCommandError(result,code)) throw new AdminRequestError(code==='not_found'?404:409,code);
+      }
+      return result;
+    }
     if (path === '/api/model-gateway/logical-models' && method === 'GET') {
-      return this.store.read((db) => (db.prepare('SELECT id,display_name AS displayName,enabled,required_capabilities AS requiredCapabilities,created_at AS createdAt,updated_at AS updatedAt FROM logical_models ORDER BY id').all() as Row[])
+      return this.store.read((db) => (db.prepare('SELECT id,display_name AS displayName,enabled,required_capabilities AS requiredCapabilities,created_at AS createdAt,updated_at AS updatedAt FROM logical_models WHERE deleted_at IS NULL ORDER BY id').all() as Row[])
         .map((row) => ({ ...row, enabled: Number(row.enabled) === 1, requiredCapabilities: JSON.parse(String(row.requiredCapabilities)) })));
     }
     if (path === '/api/model-gateway/logical-models' && method === 'POST') {
@@ -641,12 +775,12 @@ export class AdminSocket {
     if (path === '/api/model-gateway/channels' && method === 'GET') {
       return this.store.read((db) => (db.prepare(`SELECT c.id,c.name,c.protocol,c.enabled,c.priority,c.weight,c.timeout_ms AS timeoutMs,c.max_concurrent_requests AS maxConcurrentRequests,c.current_revision AS currentRevision,
         r.credential_ref AS credentialRef,r.adapter_config AS adapterConfig,c.retry_policy AS retryPolicy,h.state AS healthState,h.consecutive_failures AS consecutiveFailures,h.cooldown_until AS cooldownUntil
-        FROM channels c JOIN channel_revisions r ON r.channel_id=c.id AND r.revision=c.current_revision LEFT JOIN channel_health h ON h.channel_id=c.id ORDER BY c.priority,c.id`).all() as Row[])
+        FROM channels c JOIN channel_revisions r ON r.channel_id=c.id AND r.revision=c.current_revision LEFT JOIN channel_health h ON h.channel_id=c.id WHERE c.deleted_at IS NULL ORDER BY c.priority,c.id`).all() as Row[])
         .map((row) => ({ ...row,enabled:Number(row.enabled)===1,adapterConfig:JSON.parse(String(row.adapterConfig)),retryPolicy:JSON.parse(String(row.retryPolicy)) })));
     }
     if (path === '/api/model-gateway/channel-models' && method === 'GET') {
       return this.store.read((db) => (db.prepare(`SELECT cm.id,cm.channel_id AS channelId,cm.channel_revision AS channelRevision,cm.logical_model_id AS logicalModelId,
-        cm.upstream_model_id AS upstreamModelId,cm.enabled,cm.priority,cm.weight,cm.capabilities FROM channel_models cm ORDER BY cm.logical_model_id,cm.priority,cm.id`).all() as Row[])
+        cm.upstream_model_id AS upstreamModelId,cm.enabled,cm.priority,cm.weight,cm.capabilities FROM channel_models cm JOIN logical_models lm ON lm.id=cm.logical_model_id JOIN channels c ON c.id=cm.channel_id WHERE cm.deleted_at IS NULL AND lm.deleted_at IS NULL AND c.deleted_at IS NULL ORDER BY cm.logical_model_id,cm.priority,cm.id`).all() as Row[])
         .map((row) => ({ ...row,enabled:Number(row.enabled)===1,capabilities:JSON.parse(String(row.capabilities)) })));
     }
     if (path === '/api/model-gateway/channels' && method === 'POST') {
@@ -810,15 +944,31 @@ export class AdminSocket {
       add('i.created_at<=?', to);
       const where = filters.length ? ' WHERE ' + filters.join(' AND ') : '';
       return this.store.read((db) => {
+        const total = Number(db.prepare(`SELECT COUNT(*) AS count FROM usage u
+          JOIN model_invocations i ON i.id=u.invocation_id JOIN runs r ON r.id=i.run_id${where}`)
+          .get(...values)?.count ?? 0);
         const summary = db.prepare(`SELECT u.usage_status AS usageStatus,u.cost_status AS costStatus,u.currency,
           COUNT(*) AS invocationCount,SUM(u.input_tokens) AS inputTokens,SUM(u.output_tokens) AS outputTokens,
+          SUM(u.total_tokens) AS totalTokens,SUM(u.cached_input_tokens) AS cachedInputTokens,
+          SUM(u.cache_write_tokens) AS cacheWriteTokens,SUM(u.reasoning_tokens) AS reasoningTokens,
           SUM(u.cost_micros) AS costMicros FROM usage u JOIN model_invocations i ON i.id=u.invocation_id
           JOIN runs r ON r.id=i.run_id LEFT JOIN model_attempts a ON a.invocation_id=i.id AND a.attempt_number=1
           LEFT JOIN channel_models cm ON cm.id=a.channel_model_id${where}
           GROUP BY u.usage_status,u.cost_status,u.currency ORDER BY u.usage_status,u.cost_status,u.currency`).all(...values) as Row[];
-        const items = db.prepare(`SELECT u.invocation_id AS invocationId,i.run_id AS runId,r.bot_id AS botId,i.ordinal,
-          i.provider AS protocol,i.model AS upstreamModelId,i.status AS invocationStatus,i.created_at AS createdAt,
+        const series = db.prepare(`SELECT strftime('%Y-%m-%d',i.created_at / 1000,'unixepoch') AS day,
+          u.cost_status AS costStatus,u.currency,COUNT(*) AS invocationCount,
+          SUM(u.input_tokens) AS inputTokens,SUM(u.output_tokens) AS outputTokens,SUM(u.total_tokens) AS totalTokens,
+          SUM(u.cached_input_tokens) AS cachedInputTokens,SUM(u.cache_write_tokens) AS cacheWriteTokens,
+          SUM(u.reasoning_tokens) AS reasoningTokens,SUM(u.cost_micros) AS costMicros
+          FROM usage u JOIN model_invocations i ON i.id=u.invocation_id JOIN runs r ON r.id=i.run_id
+          LEFT JOIN model_attempts a ON a.invocation_id=i.id AND a.attempt_number=1
+          LEFT JOIN channel_models cm ON cm.id=a.channel_model_id${where}
+          GROUP BY day,u.cost_status,u.currency ORDER BY day`).all(...values) as Row[];
+        const items = db.prepare(`SELECT u.invocation_id AS invocationId,i.run_id AS runId,r.bot_id AS botId,b.name AS botName,i.ordinal,
+          i.provider AS protocol,i.model AS upstreamModelId,i.status AS invocationStatus,i.transport_status AS transportStatus,
+          i.request_digest AS requestDigest,i.created_at AS createdAt,i.dispatched_at AS dispatchedAt,i.settled_at AS settledAt,
           a.channel_id AS channelId,a.channel_revision AS channelRevision,cm.logical_model_id AS logicalModelId,
+          lm.display_name AS logicalModelName,c.name AS channelName,c.protocol AS channelProtocol,
           a.channel_model_id AS channelModelId,a.pricing_revision AS attemptPricingRevision,
           u.input_tokens AS inputTokens,u.output_tokens AS outputTokens,u.total_tokens AS totalTokens,
           u.cached_input_tokens AS cachedInputTokens,u.cache_write_tokens AS cacheWriteTokens,u.reasoning_tokens AS reasoningTokens,
@@ -827,8 +977,11 @@ export class AdminSocket {
           ur.revision AS reconciliationRevision,ur.principal_id AS reconciledBy,ur.created_at AS reconciledAt,
           ur.evidence_ref AS reconciliationEvidenceRef,ur.reason AS reconciliationReason
           FROM usage u JOIN model_invocations i ON i.id=u.invocation_id JOIN runs r ON r.id=i.run_id
+          LEFT JOIN bots b ON b.id=r.bot_id
           LEFT JOIN model_attempts a ON a.invocation_id=i.id AND a.attempt_number=1
           LEFT JOIN channel_models cm ON cm.id=a.channel_model_id
+          LEFT JOIN logical_models lm ON lm.id=cm.logical_model_id
+          LEFT JOIN channels c ON c.id=a.channel_id
           LEFT JOIN usage_reconciliations ur ON ur.invocation_id=i.id AND ur.revision=(SELECT MAX(ur2.revision) FROM usage_reconciliations ur2 WHERE ur2.invocation_id=i.id)
           ${where}
           ORDER BY i.created_at DESC,i.id DESC LIMIT ? OFFSET ?`).all(...values, limit, offset) as Row[];
@@ -837,16 +990,28 @@ export class AdminSocket {
           const invocationId=String(item.invocationId);
           const rows=db.prepare(`SELECT a.id AS attemptId,a.attempt_number AS attemptNumber,a.channel_id AS channelId,a.channel_revision AS channelRevision,
               a.channel_model_id AS channelModelId,a.upstream_model_id AS upstreamModelId,a.status,a.transport_status AS transportStatus,
-              a.upstream_request_id AS upstreamRequestId,a.started_at AS startedAt,a.settled_at AS settledAt,a.reserved_micros AS reservedMicros,
+              a.upstream_request_id AS upstreamRequestId,a.request_digest AS requestDigest,a.created_at AS createdAt,
+              a.started_at AS startedAt,a.settled_at AS settledAt,a.reserved_micros AS reservedMicros,
+              cm.logical_model_id AS logicalModelId,lm.display_name AS logicalModelName,c.name AS channelName,c.protocol AS channelProtocol,
               u.input_tokens AS inputTokens,u.output_tokens AS outputTokens,u.total_tokens AS totalTokens,u.cached_input_tokens AS cachedInputTokens,
               u.cache_write_tokens AS cacheWriteTokens,u.reasoning_tokens AS reasoningTokens,u.usage_status AS usageStatus,
               u.cost_micros AS costMicros,u.currency,u.cost_status AS costStatus,u.pricing_revision AS pricingRevision,
               u.usage_source AS usageSource,u.usage_completeness AS usageCompleteness
             FROM model_attempts a LEFT JOIN model_attempt_usage u ON u.attempt_id=a.id
+            LEFT JOIN channel_models cm ON cm.id=a.channel_model_id
+            LEFT JOIN logical_models lm ON lm.id=cm.logical_model_id
+            LEFT JOIN channels c ON c.id=a.channel_id
             WHERE a.invocation_id=? ORDER BY a.attempt_number`).all(invocationId) as Row[];
           attempts.set(invocationId,rows);
         }
-        return { items:items.map((item)=>({...item,attempts:attempts.get(String(item.invocationId))??[]})), summary, limit, offset };
+        return {
+          items: items.map((item) => ({ ...item, attempts: attempts.get(String(item.invocationId)) ?? [] })),
+          summary,
+          series,
+          total,
+          limit,
+          offset,
+        };
       });
     }
 
@@ -956,20 +1121,25 @@ export class AdminSocket {
       if (method === 'GET') return this.runtime.listJobs(localAdministratorPrincipalId, botId);
       if (method === 'POST') {
         const value = this.#object(body);
-        const allowed = new Set(['id','name','intervalMs','missedTriggerPolicy','overlapPolicy','maxPendingRuns','content']);
+        const allowed = new Set(['id','name','intervalMs','cron','timezone','missedTriggerPolicy','overlapPolicy','maxPendingRuns','content']);
         if (Object.keys(value).some((key) => !allowed.has(key))
           || typeof value.name !== 'string' || !value.name.trim() || value.name.trim().length > 256
           || typeof value.content !== 'string' || !value.content.trim() || value.content.trim().length > 20_000
           || value.id !== undefined && typeof value.id !== 'string'
-          || !Number.isSafeInteger(value.intervalMs) || Number(value.intervalMs) < 1_000
+          || (value.cron === undefined ? !Number.isSafeInteger(value.intervalMs) || Number(value.intervalMs) < 1_000
+            : typeof value.cron !== 'string' || !value.cron.trim() || value.cron.length > 120 || value.intervalMs !== undefined)
+          || value.timezone !== undefined && (typeof value.timezone !== 'string' || value.timezone.length > 100 || value.cron === undefined)
           || value.maxPendingRuns !== undefined && !Number.isSafeInteger(value.maxPendingRuns)
           || value.missedTriggerPolicy !== undefined && !['skip','coalesce'].includes(String(value.missedTriggerPolicy))
           || value.overlapPolicy !== undefined && !['skip','coalesce'].includes(String(value.overlapPolicy))) throw new AdminRequestError(400, 'invalid_job');
+        try {
+          if (typeof value.cron === 'string') parseCron(value.cron, typeof value.timezone === 'string' ? value.timezone : 'UTC');
+        } catch { throw new AdminRequestError(400, 'invalid_cron'); }
         const admission = await this.modelWrites.submitCommand('runtime.job.create', {
           principalId: localAdministratorPrincipalId, botId, input: {
           ...(typeof value.id === 'string' ? { id: value.id } : {}),
           name: value.name,
-          intervalMs: Number(value.intervalMs),
+          ...(typeof value.cron === 'string' ? { cron: value.cron, timezone: typeof value.timezone === 'string' ? value.timezone : 'UTC' } : { intervalMs: Number(value.intervalMs) }),
           content: value.content,
           ...(typeof value.missedTriggerPolicy === 'string' ? { missedTriggerPolicy: value.missedTriggerPolicy as 'skip' | 'coalesce' } : {}),
           ...(typeof value.overlapPolicy === 'string' ? { overlapPolicy: value.overlapPolicy as 'skip' | 'coalesce' } : {}),
@@ -1013,18 +1183,25 @@ export class AdminSocket {
         const allowed = new Set(['expectedRevision','update']);
         if (Object.keys(value).some((key) => !allowed.has(key)) || !Number.isSafeInteger(value.expectedRevision)) throw new AdminRequestError(400, 'invalid_job_revision');
         const update = this.#object(value.update);
-        const fields = new Set(['name','intervalMs','missedTriggerPolicy','overlapPolicy','maxPendingRuns','content']);
+        const fields = new Set(['name','intervalMs','cron','timezone','missedTriggerPolicy','overlapPolicy','maxPendingRuns','content']);
         if (Object.keys(update).some((key) => !fields.has(key))
           || update.name !== undefined && (typeof update.name !== 'string' || !update.name.trim() || update.name.trim().length > 256)
           || update.intervalMs !== undefined && (!Number.isSafeInteger(update.intervalMs) || Number(update.intervalMs) < 1_000)
+          || update.cron !== undefined && (typeof update.cron !== 'string' || !update.cron.trim() || update.cron.length > 120 || update.intervalMs !== undefined)
+          || update.timezone !== undefined && (typeof update.timezone !== 'string' || !update.timezone || update.timezone.length > 100)
           || update.maxPendingRuns !== undefined && !Number.isSafeInteger(update.maxPendingRuns)
           || update.content !== undefined && (typeof update.content !== 'string' || !update.content.trim() || update.content.trim().length > 20_000)
           || update.missedTriggerPolicy !== undefined && !['skip','coalesce'].includes(String(update.missedTriggerPolicy))
           || update.overlapPolicy !== undefined && !['skip','coalesce'].includes(String(update.overlapPolicy))) throw new AdminRequestError(400, 'invalid_job_update');
+        try {
+          if (typeof update.cron === 'string' || typeof update.timezone === 'string') {
+            parseCron(typeof update.cron === 'string' ? update.cron : '* * * * *', typeof update.timezone === 'string' ? update.timezone : 'UTC');
+          }
+        } catch { throw new AdminRequestError(400, 'invalid_cron'); }
         const result = await this.modelWrites.submitCommand('runtime.job.update', {
           principalId: localAdministratorPrincipalId, jobId, expectedRevision: Number(value.expectedRevision),
           update: update as {
-          name?: string; intervalMs?: number; missedTriggerPolicy?: 'skip' | 'coalesce'; overlapPolicy?: 'skip' | 'coalesce'; maxPendingRuns?: number; content?: string;
+          name?: string; intervalMs?: number; cron?: string; timezone?: string; missedTriggerPolicy?: 'skip' | 'coalesce'; overlapPolicy?: 'skip' | 'coalesce'; maxPendingRuns?: number; content?: string;
           },
         }, { priority: 'critical' });
         z.strictObject({ updated: z.literal(true) }).parse(result.result);
@@ -1042,53 +1219,178 @@ export class AdminSocket {
       throw new AdminRequestError(405, 'method_not_allowed');
     }
 
+    if (method === 'GET' && path === '/api/permission-tools') {
+      const capabilities = resolveToolCapabilities(this.config);
+      const builtins: PermissionToolDescriptor[] = capabilities.tools.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        kind: 'builtin',
+      }));
+      const plugins: PermissionToolDescriptor[] = this.pluginTools.descriptors().map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        kind: 'plugin',
+      }));
+      const tools = [...builtins, ...plugins];
+      if (plugins.length) {
+        tools.push({
+          name: 'plugins',
+          description: '允许插件工具；shell 和 memory 工具仍需单独授权，MCP 调用需要审批。',
+          kind: 'capability',
+        });
+      }
+      const modes: PermissionMode[] = ['read_only', 'standard', 'trusted'];
+      for (const tool of tools) {
+        const scopes = tool.name === 'memory_write' ? ['bot', 'global']
+          : tool.name === 'shell' ? ['network']
+          : ['read', 'write', 'edit', 'grep'].includes(tool.name) ? ['outside'] : [];
+        tool.defaults = Object.fromEntries(modes.map(mode => [mode, Object.fromEntries(
+          ['', ...scopes].map(scope => {
+            const args: Record<string, unknown> = tool.name === 'shell' ? { command: 'pwd', ...(scope === 'network' ? { network: true } : {}) }
+              : tool.name === 'memory_write' ? { scope: scope === 'global' ? 'global' : 'bot', action: 'add' } : {};
+            const decision = tool.kind === 'capability' ? mode === 'read_only' ? 'deny' : 'allow'
+              : decideToolPermission({ name: tool.name, args, profile: { mode }, interactive: true,
+                outsideWorkspace: scope === 'outside', plugin: this.pluginTools.get(tool.name) }).decision;
+            return [scope || 'default', decision];
+          }),
+        )])) as NonNullable<PermissionToolDescriptor['defaults']>;
+      }
+      return { executionProfile: capabilities.executionProfile, tools };
+    }
+    if (method === 'GET' && path === '/api/permission-defaults') {
+      return this.runtime.getPermissionProfileDefaults();
+    }
+    if (method === 'PATCH' && path === '/api/permission-defaults') {
+      const value = this.#object(body);
+      if (Object.keys(value).some((key) => key !== 'expectedRevision' && key !== 'profile')
+        || !Number.isSafeInteger(value.expectedRevision) || Number(value.expectedRevision) < 0
+        || !this.#isObject(value.profile)) {
+        throw new AdminRequestError(400, 'invalid_request');
+      }
+      const result = await this.modelWrites.submitCommand('runtime.permission_defaults.set', {
+        principalId: localAdministratorPrincipalId,
+        expectedRevision: Number(value.expectedRevision),
+        profile: value.profile,
+      }, { priority: 'critical' });
+      z.strictObject({ revision: z.number().int().positive() }).parse(result.result);
+      return this.runtime.getPermissionProfileDefaults();
+    }
+
     if (method === 'GET' && path === '/api/bots') {
-      return this.store.read((db) => db.prepare("SELECT id,name,lifecycle_status AS lifecycleStatus,workspace_path AS workspacePath,model,config_revision AS configRevision,context_version AS contextVersion,history_revision AS historyRevision FROM bots WHERE lifecycle_status <> 'deleted' ORDER BY name,id").all());
+      return this.store.read((db) => db.prepare("SELECT id,name,lifecycle_status AS lifecycleStatus,workspace_path AS workspacePath,model,config_revision AS configRevision,context_version AS contextVersion,history_revision AS historyRevision,avatar_type AS avatarType,avatar_color AS avatarColor FROM bots WHERE lifecycle_status <> 'deleted' ORDER BY name,id").all());
     }
     if (method === 'POST' && path === '/api/bots') {
       const value = this.#object(body);
-      const allowed = new Set(['id', 'name', 'workspacePath', 'model', 'soul', 'permissionProfile']);
+      const allowed = new Set(['id', 'name', 'workspacePath', 'model', 'soul', 'permissionProfile', 'avatarType', 'avatarColor']);
       if (Object.keys(value).some((key) => !allowed.has(key))
         || typeof value.name !== 'string' || typeof value.workspacePath !== 'string' || typeof value.model !== 'string'
         || (value.id !== undefined && typeof value.id !== 'string')
         || (value.soul !== undefined && typeof value.soul !== 'string')
-        || (value.permissionProfile !== undefined && !this.#isObject(value.permissionProfile))) {
+        || (value.permissionProfile !== undefined && !this.#isObject(value.permissionProfile))
+        || (value.avatarType !== undefined && !isBotAvatarShape(value.avatarType))
+        || (value.avatarColor !== undefined && !isBotAvatarColor(value.avatarColor))) {
         throw new AdminRequestError(400, 'invalid_request');
       }
+      const workspace = await this.#prepareBotWorkspace(value.workspacePath, undefined, value.name);
       const admission = await this.modelWrites.submitCommand('runtime.bot.create', {
         principalId: localAdministratorPrincipalId, input: {
         ...(typeof value.id === 'string' ? { id: value.id } : {}),
         name: value.name,
-        workspacePath: value.workspacePath,
+        workspacePath: workspace,
         model: value.model,
         ...(typeof value.soul === 'string' ? { soul: value.soul } : {}),
         ...(this.#isObject(value.permissionProfile) ? { permissionProfile: value.permissionProfile } : {}),
+        ...(typeof value.avatarType === 'string' ? { avatarType: value.avatarType } : {}),
+        ...(typeof value.avatarColor === 'string' ? { avatarColor: value.avatarColor } : {}),
         },
       }, { priority: 'critical' });
       const botId = z.strictObject({ botId: z.string().min(1) }).parse(admission.result).botId;
       return this.runtime.getBot(botId);
     }
-    const botMatch = /^\/api\/bots\/([^/]+)(?:\/(permissions|reset|pause|resume))?$/.exec(path);
+    const botMatch = /^\/api\/bots\/([^/]+)(?:\/(permissions|reset|pause|resume|workspace\/clear))?$/.exec(path);
     if (botMatch) {
       const botId = this.#decode(botMatch[1]!);
       const subresource = botMatch[2];
+      if (subresource === 'workspace/clear' && method === 'POST') {
+        const value = this.#object(body);
+        const bot = this.runtime.getBot(botId);
+        if (Object.keys(value).some((key) => !['confirmPath','expectedConfigRevision'].includes(key))
+          || value.confirmPath !== bot.workspacePath || value.expectedConfigRevision !== bot.configRevision)
+          throw new AdminRequestError(409, 'workspace_confirmation_conflict');
+        if (!['paused','deleting'].includes(String(bot.lifecycleStatus))) throw new AdminRequestError(409, 'workspace_requires_paused_bot');
+        const busy = this.store.read((db) => db.prepare("SELECT 1 FROM runs WHERE bot_id=? AND status IN ('queued','running','awaiting_approval','cancelling','recovering','manual_review') LIMIT 1").get(botId));
+        if (busy) throw new AdminRequestError(409, 'workspace_has_runs');
+        const workspace = resolve(String(bot.workspacePath));
+        const home = await realpath(homedir());
+        const inside = (parent: string, child: string) => {
+          const part = relative(parent, child);
+          return part === '' || (!part.startsWith(`..${sep}`) && part !== '..' && !isAbsolute(part));
+        };
+        const protectedPaths = [resolve(this.config.dataDir), resolve(process.cwd())];
+        if (process.platform !== 'linux' || workspace === home || !inside(home, workspace)
+          || protectedPaths.some((p) => inside(p, workspace) || inside(workspace, p)))
+          throw new AdminRequestError(409, 'unsafe_workspace_path');
+        const others = this.store.read((db) => db.prepare("SELECT workspace_path AS path FROM bots WHERE id<>? AND lifecycle_status<>'deleted'").all(botId)) as Array<{path:string}>;
+        const otherPaths = await Promise.all(others.map(async ({path: other}) => {
+          try { return await realpath(other); } catch { return resolve(other); }
+        }));
+        if (otherPaths.some((other) => inside(workspace, other) || inside(other, workspace)))
+          throw new AdminRequestError(409, 'workspace_shared');
+        let clearDirectory: string;
+        try { clearDirectory = resolveBotWorkDirectory(workspace); }
+        catch { throw new AdminRequestError(409, 'unsafe_workspace_path'); }
+        const info = await lstat(clearDirectory);
+        if (!info.isDirectory() || await realpath(clearDirectory) !== clearDirectory || info.uid !== process.getuid?.())
+          throw new AdminRequestError(409, 'unsafe_workspace_path');
+        const mounts = await readFile('/proc/self/mountinfo', 'utf8');
+        const mountPaths = mounts.split('\n').map((line) => line.split(' ')[4]?.replace(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(parseInt(octal, 8))));
+        if (mountPaths.some((p) => p && inside(workspace, p))) throw new AdminRequestError(409, 'workspace_contains_mount');
+        const directory = await open(clearDirectory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+        try {
+          const opened = await directory.stat();
+          if (opened.dev !== info.dev || opened.ino !== info.ino) throw new AdminRequestError(409, 'unsafe_workspace_path');
+          await this.#audit('bot.workspace_clear', 'started', { workspace: clearDirectory, botRoot: workspace }, botId);
+          const anchored = `/proc/self/fd/${directory.fd}`;
+          const entries = await readdir(anchored);
+          for (const entry of entries) await rm(join(anchored, entry), { recursive: true, force: true });
+          await this.#audit('bot.workspace_clear', 'allow', { workspace: clearDirectory, botRoot: workspace, entries: entries.length }, botId);
+          return { botId, cleared: true, entries: entries.length };
+        } finally { await directory.close(); }
+      }
       if (!subresource && method === 'GET') return this.runtime.getBot(botId);
+      if (!subresource && method === 'DELETE') {
+        const actor = {principalId:localAdministratorPrincipalId,botId};
+        const before = this.runtime.getBot(botId);
+        if (before.lifecycleStatus==='deleted') return {botId,deleted:true};
+        if (before.lifecycleStatus!=='deleting')
+          await this.modelWrites.submitCommand('runtime.bot.delete.begin',actor,{priority:'critical'});
+        // Retain user workspace files and recovery evidence when removing the Bot.
+        await this.modelWrites.submitCommand('runtime.bot.delete.complete',{...actor,workspaceCleanupComplete:false,workspaceRetained:true},{priority:'critical'});
+        return {botId,deleted:true};
+      }
       if (!subresource && method === 'PATCH') {
         const value = this.#object(body);
         const allowed = new Set(['expectedConfigRevision', 'update']);
         if (Object.keys(value).some((key) => !allowed.has(key)) || !Number.isSafeInteger(value.expectedConfigRevision)) throw new AdminRequestError(400, 'invalid_request');
         const update = this.#object(value.update);
-        const fields = new Set(['name', 'workspacePath', 'model', 'soul', 'permissionProfile']);
+        const fields = new Set(['name', 'workspacePath', 'model', 'soul', 'permissionProfile', 'avatarType', 'avatarColor']);
         if (Object.keys(update).some((key) => !fields.has(key))
           || (update.name !== undefined && typeof update.name !== 'string')
           || (update.workspacePath !== undefined && typeof update.workspacePath !== 'string')
           || (update.model !== undefined && typeof update.model !== 'string')
           || (update.soul !== undefined && typeof update.soul !== 'string')
-          || (update.permissionProfile !== undefined && !this.#isObject(update.permissionProfile))) throw new AdminRequestError(400, 'invalid_update');
+          || (update.permissionProfile !== undefined && !this.#isObject(update.permissionProfile))
+          || (update.avatarType !== undefined && !isBotAvatarShape(update.avatarType))
+          || (update.avatarColor !== undefined && update.avatarColor !== null && !isBotAvatarColor(update.avatarColor))) throw new AdminRequestError(400, 'invalid_update');
+        if (typeof update.workspacePath === 'string') {
+          const botName = typeof update.name === 'string' ? update.name : String(this.runtime.getBot(botId).name);
+          update.workspacePath = await this.#prepareBotWorkspace(update.workspacePath, botId, botName);
+        }
         const result = await this.modelWrites.submitCommand('runtime.bot.configure', {
           principalId: localAdministratorPrincipalId, botId, expectedConfigRevision: Number(value.expectedConfigRevision),
           update: update as {
           name?: string; workspacePath?: string; model?: string; soul?: string; permissionProfile?: Record<string, unknown>;
+          avatarType?: string; avatarColor?: string | null;
           },
         }, { priority: 'critical' });
         z.strictObject({ updated: z.literal(true) }).parse(result.result);
@@ -1134,13 +1436,13 @@ export class AdminSocket {
     }
     if (method === 'POST' && path === '/api/api-keys') return this.#issueApiKey(body);
     if (method === 'GET' && path === '/api/api-keys') {
-      return this.store.read((db) => db.prepare('SELECT k.id AS apiKeyId,k.principal_id AS principalId,p.name AS name,p.scope AS scope,k.status AS status,k.expires_at AS expiresAt,p.created_at AS createdAt,k.revoked_at AS revokedAt FROM api_keys k JOIN principals p ON p.id=k.principal_id ORDER BY p.created_at DESC,k.id').all());
+      return this.store.read((db) => db.prepare('SELECT k.id AS apiKeyId,k.principal_id AS principalId,p.name AS name,p.scope AS scope,k.status AS status,k.expires_at AS expiresAt,p.created_at AS createdAt,k.revoked_at AS revokedAt FROM api_keys k JOIN principals p ON p.id=k.principal_id WHERE k.deleted_at IS NULL ORDER BY p.created_at DESC,k.id').all());
     }
     if (method === 'GET' && path === '/api/audit') {
       return this.store.read((db) => db.prepare('SELECT id,principal_id AS principalId,bot_id AS botId,run_id AS runId,action,decision,payload,created_at AS createdAt FROM audit_log ORDER BY id DESC LIMIT 100').all());
     }
     if (method === 'GET' && path === '/api/secrets') {
-      return this.store.read((db) => db.prepare('SELECT id,name,provider,external_ref AS externalRef,status,created_at AS createdAt,updated_at AS updatedAt FROM secret_refs ORDER BY name').all());
+      return this.store.read((db) => db.prepare('SELECT id,name,provider,external_ref AS externalRef,status,created_at AS createdAt,updated_at AS updatedAt FROM secret_refs WHERE deleted_at IS NULL ORDER BY name').all());
     }
     const secretMatch = /^\/api\/secrets\/([^/]+)$/.exec(path);
     if (secretMatch) {
@@ -1204,11 +1506,13 @@ export class AdminSocket {
 
   async #issueApiKey(body: unknown): Promise<unknown> {
     const value = this.#object(body);
-    const allowed = new Set(['name', 'roles', 'botIds', 'expiresAt']);
+    const allowed = new Set(['name', 'roles', 'botIds', 'allBots', 'expiresAt']);
     if (Object.keys(value).some((key) => !allowed.has(key))) throw new AdminRequestError(400, 'invalid_request');
     if (typeof value.name !== 'string' || !value.name.trim() || value.name.trim().length > 160
       || !Array.isArray(value.roles) || !value.roles.length || value.roles.some((role) => role !== 'client' && role !== 'approver')
       || !Array.isArray(value.botIds) || value.botIds.length > 500
+      || (value.allBots !== undefined && typeof value.allBots !== 'boolean')
+      || (value.allBots === true && value.botIds.length > 0)
       || value.botIds.some((id) => typeof id !== 'string' || !id.trim())
       || new Set(value.roles).size !== value.roles.length || new Set(value.botIds).size !== value.botIds.length) {
       throw new AdminRequestError(400, 'invalid_scope');
@@ -1226,7 +1530,7 @@ export class AdminSocket {
     const apiKey = randomBytes(32).toString('base64url');
     const now = Date.now();
     const result = await this.modelWrites.submitCommand('admin.api_key.issue', {
-      principalId, apiKeyId, name, roles, botIds, keyHash: createHash('sha256').update(apiKey).digest('hex'), expiresAt, now,
+      principalId, apiKeyId, name, roles, botIds, ...(value.allBots === true ? { allBots: true } : {}), keyHash: createHash('sha256').update(apiKey).digest('hex'), expiresAt, now,
     });
     if (isCommandError(result.result, 'bot_scope_not_found')) throw new AdminRequestError(404, 'bot_scope_not_found');
     return { apiKeyId, principalId, apiKey, expiresAt };
@@ -1325,13 +1629,13 @@ export class AdminSocket {
     const databaseBytes = await fileSize(this.store.databasePath);
     const walBytes = await fileSize(`${this.store.databasePath}-wal`);
     const toolCapabilities = resolveToolCapabilities(this.config);
+    const resourceSafety = await observeNativeResources(this.store);
     return {
       observedAt: Date.now(),
       liveness: 'alive',
       readiness,
       capability: { ...toolCapabilities, tools: toolCapabilities.tools.map((tool) => tool.name), modelAdapter: readiness.modelAdapter },
-      resourceSafety: { status: 'not_implemented',
-        explanation: 'Native Executions, when enabled, are scoped to Supervisor-managed units; host-wide inventory of external resources and closure probes is not implemented.' },
+      resourceSafety,
       recovery: { runCountsByStatus: statuses, unresolvedRunCount, unknownModelInvocations: unknownInvocations, unknownUsageRecords: unknownUsage },
       storage: {
         status: storageObservation.status,
@@ -1368,6 +1672,46 @@ export class AdminSocket {
         } : null,
       },
     };
+  }
+
+  async #prepareBotWorkspace(input: string, excludeBotId?: string, botName = 'QorkBot'): Promise<string> {
+    if (!input.trim() || !isAbsolute(input)) throw new AdminRequestError(400, 'invalid_workspace_path');
+    const workspace = resolve(input);
+    if (workspace === dirname(workspace)) throw new AdminRequestError(400, 'invalid_workspace_path');
+    const data = resolve(this.config.dataDir);
+    const inside = (parent: string, child: string) => {
+      const rel = relative(parent, child);
+      return !rel || rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+    };
+    if (inside(workspace, data) || inside(data, workspace) && !inside(resolve(data, 'workspaces'), workspace)
+      || workspace === resolve(data, 'workspaces')) throw new AdminRequestError(400, 'unsafe_workspace_path');
+    const existing = this.store.read((db) => db.prepare("SELECT id FROM bots WHERE workspace_path=? AND lifecycle_status<>'deleted' AND (? IS NULL OR id<>?)")
+      .get(workspace, excludeBotId ?? null, excludeBotId ?? null));
+    if (existing) throw new AdminRequestError(409, 'workspace_in_use');
+    if (this.store.read((db) => retainedWorkspaceHasUnresolvedExecutions(db, workspace))) {
+      throw new AdminRequestError(409, 'workspace_recovery_pending');
+    }
+    let ancestor = workspace;
+    try {
+      while (true) {
+        try {
+          const info = await lstat(ancestor);
+          if (!info.isDirectory() || await realpath(ancestor) !== ancestor) throw new AdminRequestError(400, 'invalid_workspace_path');
+          break;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || ancestor === dirname(ancestor)) throw error;
+          ancestor = dirname(ancestor);
+        }
+      }
+      await mkdir(workspace, { recursive: true, mode: 0o700 });
+      if (await realpath(workspace) !== workspace || !(await lstat(workspace)).isDirectory()) throw new AdminRequestError(400, 'invalid_workspace_path');
+      if (!isSafeWorkspaceRoot(workspace, data)) throw new AdminRequestError(400, 'unsafe_workspace_path');
+      await initializeBotWorkspace(workspace, botName);
+    } catch (error) {
+      if (error instanceof AdminRequestError) throw error;
+      throw new AdminRequestError(400, 'workspace_create_failed');
+    }
+    return workspace;
   }
 
   #object(value: unknown): Record<string, unknown> {

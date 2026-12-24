@@ -62,7 +62,13 @@ const sandboxedRead: ToolCapabilityDescriptor = {
   description: 'Read a UTF-8 text file inside the Bot workspace.',
   parameters: {
     type: 'object',
-    properties: { path: { type: 'string' } },
+    properties: {
+      path: { type: 'string' },
+      range: { type: 'object', properties: {
+        start: { type: 'integer', minimum: 1, maximum: 1_000_000 },
+        end: { type: 'integer', minimum: 1, maximum: 1_000_000 },
+      }, required: ['start','end'], additionalProperties: false },
+    },
     required: ['path'],
     additionalProperties: false,
   },
@@ -95,25 +101,8 @@ const sandboxedGrep: ToolCapabilityDescriptor = {
   description: 'Search workspace text files with a regular expression.',
   parameters: {
     type: 'object',
-    properties: { pattern: { type: 'string' } },
+    properties: { pattern: { type: 'string' }, path: { type: 'string' } },
     required: ['pattern'],
-    additionalProperties: false,
-  },
-};
-
-export function validBashArguments(args: Record<string, unknown>): boolean {
-  return typeof args.command === 'string' && args.command.trim().length > 0 && !args.command.includes('\0')
-    && Buffer.byteLength(args.command) <= 8192 && Object.keys(args).every(key => key === 'command' || key === 'mode')
-    && (args.mode === undefined || args.mode === 'process' || args.mode === 'gnu');
-}
-
-const sandboxedBash: ToolCapabilityDescriptor = {
-  name: 'bash',
-  description: 'Run a bounded Bash-compatible command. The default interpreter supports selected shell syntax and builtins, including variables, integer arithmetic, indexed arrays, common parameter expansions, case and conditional expressions, loops, and workspace file tests (-e/-f/-d/-s); external commands require bash_process permission and mode process or gnu. GNU mode invokes system Bash. Each call uses a fresh shell; workspace writes are discarded, networking is disabled, and unsupported syntax returns an explicit error.',
-  parameters: {
-    type: 'object',
-    properties: { command: { type: 'string', maxLength: 8192 }, mode: { type: 'string', enum: ['process', 'gnu'] } },
-    required: ['command'],
     additionalProperties: false,
   },
 };
@@ -142,11 +131,11 @@ const sandboxedWrite: ToolCapabilityDescriptor = {
 
 const sandboxedEdit: ToolCapabilityDescriptor = {
   name: 'edit',
-  description: 'Replace the UTF-8 content of one file inside the Bot workspace after permission and capacity checks.',
+  description: 'Replace one unique occurrence of old with new in a UTF-8 workspace file.',
   parameters: {
     type: 'object',
-    properties: { path: { type: 'string' }, content: { type: 'string', maxLength: 65_536 } },
-    required: ['path', 'content'],
+    properties: { path: { type: 'string' }, old: { type: 'string', minLength: 1 }, new: { type: 'string', maxLength: 65_536 } },
+    required: ['path', 'old', 'new'],
     additionalProperties: false,
   },
 };
@@ -154,9 +143,9 @@ const sandboxedEdit: ToolCapabilityDescriptor = {
 /** Publishes only the configured tool mode; native file access is explicit opt-in. */
 export function resolveToolCapabilities(config: Pick<GatewayConfig, 'tools'>): ToolCapabilitySnapshot {
   const mode = config.tools.mode;
-  const tools = mode === 'mock' ? [{ ...mockEcho, parameters: structuredClone(mockEcho.parameters) }]
+  const tools = mode === 'mock' ? []
     : mode === 'sandboxed_read' || mode === 'sandboxed_mutation'
-      ? [sandboxedRead, sandboxedStat, sandboxedList, sandboxedGlob, sandboxedGrep, sandboxedBash,
+      ? [sandboxedRead, sandboxedGlob, sandboxedGrep,
         ...(mode === 'sandboxed_mutation' ? [sandboxedWrite, sandboxedEdit] : [])]
         .map((tool) => ({ ...tool, parameters: structuredClone(tool.parameters) }))
       : [];
@@ -168,11 +157,23 @@ export function resolveToolCapabilities(config: Pick<GatewayConfig, 'tools'>): T
 }
 
 export function isConfiguredToolCapability(config: Pick<GatewayConfig, 'tools'>, name: string): boolean {
+  if (config.tools.mode === 'disabled') return false;
+  const plugins = config.tools.plugins;
+  if (['memory_read','memory_write','todo','ask_user','shell','task'].includes(name) || name.startsWith('mcp.')) return true;
+  if (name==='web.search') return plugins?.search?.enabled !== false;
+  if (name==='web.fetch') return plugins?.fetch?.enabled !== false;
+  if (name==='skill.read') return !!plugins?.skills?.directories?.length;
   return isToolCapabilityAvailable(name, config.tools.mode);
 }
 
 export function isToolCapabilityAvailable(name: string, mode: 'mock' | 'sandboxed_read' | 'sandboxed_mutation' | 'disabled'): boolean {
-  return mode === 'mock' ? name === mockEcho.name : mode === 'sandboxed_read'
-    ? [sandboxedRead.name, sandboxedStat.name, sandboxedList.name, sandboxedGlob.name, sandboxedGrep.name, sandboxedBash.name].includes(name)
-    : mode === 'sandboxed_mutation' && [sandboxedRead.name, sandboxedStat.name, sandboxedList.name, sandboxedGlob.name, sandboxedGrep.name, sandboxedBash.name, sandboxedWrite.name, sandboxedEdit.name].includes(name);
+  return mode === 'sandboxed_read'
+    ? [sandboxedRead.name, sandboxedGlob.name, sandboxedGrep.name].includes(name)
+    : mode === 'sandboxed_mutation' && [sandboxedRead.name, sandboxedGlob.name, sandboxedGrep.name, sandboxedWrite.name, sandboxedEdit.name].includes(name);
+}
+
+/** The same definitions are used for model exposure and argument feedback. */
+export function nativeToolDescriptor(name: string): ToolCapabilityDescriptor | undefined {
+  return [mockEcho, sandboxedRead, sandboxedStat, sandboxedList, sandboxedGlob, sandboxedGrep,
+    sandboxedWrite, sandboxedEdit].find((tool) => tool.name === name);
 }

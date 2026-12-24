@@ -160,10 +160,9 @@ describe('offline Restore installer', () => {
     await symlink(workspaceRoot, workspaceAlias);
     await expect(installBackupOffline(backupDir, await config(), { workspaceRoot: workspaceAlias }))
       .rejects.toThrow('existing real directory without symlink traversal');
-    const overlappingRoot = join(dataDir, 'workspaces');
-    await mkdir(overlappingRoot);
+    const overlappingRoot = join(dataDir, 'evidence');
     await expect(installBackupOffline(backupDir, await config(), { workspaceRoot: overlappingRoot }))
-      .rejects.toThrow('workspace root must be outside the Data Directory and backup');
+      .rejects.toThrow('Restore workspace root must be under the Data Directory workspaces directory or outside the Data Directory');
     await expect(readRestoreState(dataDir)).resolves.toBeUndefined();
   });
 
@@ -295,7 +294,7 @@ describe('offline Restore installer', () => {
       expect(restoredStore.read((db) => db.prepare('SELECT id,status FROM runs ORDER BY id').all()))
         .toEqual([{ id: 'queued-run', status: 'aborted' }, { id: 'running-run', status: 'manual_review' }]);
       expect(restoredStore.read((db) => db.prepare('SELECT active_run_id FROM bots WHERE id=?').get('demo-bot')))
-        .toEqual({ active_run_id: 'running-run' });
+        .toEqual({ active_run_id: null });
       expect(restoredStore.read((db) => db.prepare('SELECT type FROM events WHERE run_id=? ORDER BY type').all('queued-run')))
         .toEqual([{ type: 'run.aborted' }]);
       expect(restoredStore.read((db) => db.prepare('SELECT type,payload FROM events WHERE run_id=?').all('running-run')))

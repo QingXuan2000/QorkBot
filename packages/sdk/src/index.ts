@@ -11,6 +11,7 @@ import {
   isBotChatResponse,
   parseEventCursor,
   type PublicBot,
+  type ContextUsage,
   type EventCursor,
   type PublicMessage,
   type PublicEvent,
@@ -18,7 +19,11 @@ import {
   type RunReference,
   type StopRunResponse,
   type BotChatResponse,
+  type PendingToolApproval,
+  type ToolApprovalDecision,
+  type ToolApprovalResponse,
 } from '@qorkbot/gateway-contracts';
+import { GatewayWebSocketTransport } from './websocket-transport.js';
 
 function safeParseEventCursor(value: string): EventCursor | undefined {
   try { return parseEventCursor(value); } catch { return undefined; }
@@ -55,9 +60,60 @@ export interface GatewayClientOptions {
   apiKey: string;
   fetch?: typeof fetch;
   retry?: { maxRetries?: number; baseDelayMs?: number; maxDelayMs?: number };
+  /** How long `chat()` keeps observing a Run that is waiting for human approval. Defaults to 30 minutes. */
+  approvalWaitMs?: number;
 }
 
 export type MessageRecord = PublicMessage;
+
+export interface BotChatDelta {
+  botId: string;
+  runId: string;
+  text: string;
+}
+
+export interface BotChatSegment extends BotChatDelta {
+  segmentId: string;
+  toolNames: string[];
+  toolCalls?: Array<{ id: string; name: string; status: string }>;
+}
+export interface BotChatToolStatus { botId: string; runId: string; toolCallId: string; name: string; status: string }
+
+export interface GatewayChatInput {
+  botId: string;
+  message?: string;
+  parts?: unknown[];
+  requestId?: string;
+  stream?: boolean;
+  onDelta?: (delta: BotChatDelta) => void;
+  onSegment?: (segment: BotChatSegment) => void;
+  onToolStatus?: (tool: BotChatToolStatus) => void;
+  signal?: AbortSignal;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isBotChatDelta(value: unknown): value is BotChatDelta {
+  if (!isRecord(value)) return false;
+  return typeof value.botId === 'string' && value.botId.length > 0
+    && typeof value.runId === 'string' && value.runId.length > 0
+    && typeof value.text === 'string';
+}
+
+function isBotChatFailure(value: unknown): value is {
+  botId: string;
+  runId: string;
+  error: { code: string; message?: string };
+} {
+  if (!isRecord(value) || typeof value.botId !== 'string' || !value.botId
+    || typeof value.runId !== 'string' || !value.runId
+    || !isRecord(value.error) || typeof value.error.code !== 'string' || !value.error.code) {
+    return false;
+  }
+  return value.error.message === undefined || typeof value.error.message === 'string';
+}
 
 export class GatewayRequestError extends Error {
   readonly status: number;
@@ -98,6 +154,7 @@ export class GatewayClient {
   readonly #maxRetries: number;
   readonly #baseDelayMs: number;
   readonly #maxDelayMs: number;
+  readonly #approvalWaitMs: number;
 
   constructor(options: GatewayClientOptions) {
     const baseUrl = options.baseUrl.trim();
@@ -107,14 +164,18 @@ export class GatewayClient {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new TypeError('Gateway baseUrl must use HTTP or HTTPS.');
     this.#baseUrl = parsed.toString().replace(/\/$/, '');
     this.#apiKey = apiKey;
-    this.#fetch = options.fetch ?? fetch;
+    this.#fetch = options.fetch ?? new GatewayWebSocketTransport(this.#baseUrl, apiKey).fetch;
     this.#maxRetries = options.retry?.maxRetries ?? 2;
     this.#baseDelayMs = options.retry?.baseDelayMs ?? 250;
     this.#maxDelayMs = options.retry?.maxDelayMs ?? 4_000;
+    this.#approvalWaitMs = options.approvalWaitMs ?? 30 * 60_000;
     if (!Number.isSafeInteger(this.#maxRetries) || this.#maxRetries < 0 || this.#maxRetries > 8
       || !Number.isSafeInteger(this.#baseDelayMs) || this.#baseDelayMs < 0
       || !Number.isSafeInteger(this.#maxDelayMs) || this.#maxDelayMs < this.#baseDelayMs) {
       throw new RangeError('Gateway retry settings are out of range.');
+    }
+    if (!Number.isSafeInteger(this.#approvalWaitMs) || this.#approvalWaitMs < 1_000 || this.#approvalWaitMs > 86_400_000) {
+      throw new RangeError('Gateway approval wait must be between one second and one day.');
     }
   }
 
@@ -126,13 +187,182 @@ export class GatewayClient {
     return this.#json('GET', `/api/bots/${encodeURIComponent(botId)}`, undefined, signal, safeIsPublicBot);
   }
 
-  async chat(input: { botId: string; message: string; requestId?: string; signal?: AbortSignal }): Promise<BotChatResponse> {
-    if (!input.botId || !input.message.trim()) throw new TypeError('A Bot and non-empty message are required.');
+  async listToolApprovals(botId: string, signal?: AbortSignal): Promise<PendingToolApproval[]> {
+    return this.#json('GET', `/api/bots/${encodeURIComponent(botId)}/approvals`, undefined, signal,
+      (value): value is PendingToolApproval[] => Array.isArray(value) && value.every(item => isRecord(item)
+        && ['approvalId','runId','toolCallId','toolName','status','requestDigest'].every(key => typeof item[key] === 'string')
+        && isRecord(item.arguments) && typeof item.onceOnly === 'boolean'
+        && (item.resolvedTargetPath === null || typeof item.resolvedTargetPath === 'string')
+        && (item.permissionRule === null || typeof item.permissionRule === 'string')
+        && Number.isSafeInteger(item.createdAt) && Number.isSafeInteger(item.deadlineAt)));
+  }
+
+  async decideToolApproval(botId: string, approvalId: string, decision: ToolApprovalDecision, signal?: AbortSignal): Promise<ToolApprovalResponse> {
+    return this.#json('POST', `/api/bots/${encodeURIComponent(botId)}/approvals/${encodeURIComponent(approvalId)}`, decision, signal,
+      (value): value is ToolApprovalResponse => isRecord(value) && typeof value.approvalId === 'string'
+        && typeof value.runId === 'string' && typeof value.status === 'string'
+        && typeof value.replayed === 'boolean' && typeof value.resume === 'boolean');
+  }
+
+  async getContextUsage(botId: string, signal?: AbortSignal): Promise<ContextUsage> {
+    return this.#json('GET', `/api/bots/${encodeURIComponent(botId)}/context-usage`, undefined, signal, (value): value is ContextUsage => {
+      if (!value || typeof value !== 'object') return false;
+      const data = value as Record<string, unknown>;
+      return ['inputTokens', 'contextWindow', 'measuredAt'].every((key) => data[key] === null || Number.isSafeInteger(data[key]) && Number(data[key]) >= 0);
+    });
+  }
+
+  async chat(input: GatewayChatInput): Promise<BotChatResponse> {
+    if (!input.botId || !input.message?.trim() && !input.parts?.length) throw new TypeError('A Bot and non-empty message are required.');
     const requestId = input.requestId?.trim() || globalThis.crypto.randomUUID();
     if (requestId.length > 200) throw new TypeError('Request ID must not exceed 200 characters.');
-    return this.#json('POST', `/api/bots/${encodeURIComponent(input.botId)}/chat`, {
-      message: input.message, requestId,
-    }, input.signal, safeIsBotChatResponse);
+    const path = `/api/bots/${encodeURIComponent(input.botId)}/chat`;
+    const body = {
+      ...(input.message ? { message: input.message } : {}),
+      ...(input.parts ? { parts: input.parts } : {}),
+      requestId,
+      stream: input.stream === true,
+    };
+    if (input.stream !== true) {
+      try {
+        return await this.#json('POST', path, body, input.signal, safeIsBotChatResponse);
+      } catch (error) {
+        if (input.signal?.aborted || !(error instanceof TypeError || error instanceof SyntaxError)) throw error;
+        return this.#recoverChat(input.botId, requestId, input.signal, error);
+      }
+    }
+    try {
+    const response = await this.#fetch(this.#url(path), {
+      method: 'POST',
+      headers: this.#headers({
+        'content-type': 'application/json',
+        accept: 'text/event-stream',
+      }),
+      body: JSON.stringify(body),
+      signal: input.signal,
+    });
+    return await this.#readChatStream(response, input);
+    } catch (error) {
+      if (input.signal?.aborted || !(error instanceof TypeError || error instanceof GatewayProtocolError || error instanceof SyntaxError)) throw error;
+      return this.#recoverChat(input.botId, requestId, input.signal, error);
+    }
+  }
+
+  /** Reattach to an admitted chat without submitting another message. */
+  async resumeChat(input: Pick<GatewayChatInput, 'botId' | 'signal' | 'onDelta' | 'onSegment' | 'onToolStatus'> & { requestId: string }): Promise<BotChatResponse> {
+    const path = `/api/bots/${encodeURIComponent(input.botId)}/chat-result/${encodeURIComponent(input.requestId)}?stream=1`;
+    try {
+      const response = await this.#fetch(this.#url(path), {
+        method: 'GET', headers: this.#headers({ accept: 'text/event-stream' }), signal: input.signal,
+      });
+      return await this.#readChatStream(response, input);
+    } catch (error) {
+      if (input.signal?.aborted || !this.#recoverableStreamError(error)) throw error;
+      return this.#recoverChat(input.botId, input.requestId, input.signal, error);
+    }
+  }
+
+  async #readChatStream(response: Response, input: Pick<GatewayChatInput, 'onDelta' | 'onSegment' | 'onToolStatus'>): Promise<BotChatResponse> {
+    if (!response.ok) throw await this.#responseError(response);
+    const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
+    if (!contentType.includes('text/event-stream') || !response.body) {
+      throw new GatewayProtocolError('chat stream did not return text/event-stream');
+    }
+    const reader = response.body.getReader();
+    const decode = sseDecoder();
+    let buffer = '';
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        buffer += decode(value, done);
+        let boundary: number;
+        while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          const message = this.#parseFrame(frame);
+          if (!message?.event) continue;
+          const data = this.#parseData(message.data);
+          if (message.event === 'reply.delta') {
+            if (!isBotChatDelta(data)) throw new GatewayProtocolError('invalid chat delta frame');
+            input.onDelta?.(data);
+            continue;
+          }
+          if (message.event === 'reply.segment') {
+            if (!isBotChatDelta(data) || !isRecord(data) || typeof data.segmentId !== 'string'
+              || !Array.isArray(data.toolNames) || !data.toolNames.every((name) => typeof name === 'string')
+              || data.toolCalls !== undefined && (!Array.isArray(data.toolCalls) || !data.toolCalls.every((tool) =>
+                isRecord(tool) && ['id', 'name', 'status'].every((key) => typeof tool[key] === 'string')))) {
+              throw new GatewayProtocolError('invalid chat segment frame');
+            }
+            input.onSegment?.(data as unknown as BotChatSegment);
+            continue;
+          }
+          if (message.event === 'reply.tool') {
+            if (!isRecord(data) || !['botId', 'runId', 'toolCallId', 'name', 'status'].every((key) => typeof data[key] === 'string')) {
+              throw new GatewayProtocolError('invalid chat tool frame');
+            }
+            input.onToolStatus?.(data as unknown as BotChatToolStatus);
+            continue;
+          }
+          if (message.event === 'reply.completed') {
+            if (!safeIsBotChatResponse(data)) throw new GatewayProtocolError('invalid chat completion frame');
+            return data;
+          }
+          if (message.event === 'reply.failed') {
+            if (!isBotChatFailure(data)) throw new GatewayProtocolError('invalid chat failure frame');
+            throw new GatewayRequestError(502, data.error.code, data);
+          }
+          throw new GatewayProtocolError(`unexpected chat stream event: ${message.event}`);
+        }
+        if (done) break;
+      }
+      throw new GatewayProtocolError('chat stream ended without reply.completed');
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
+  }
+
+  async getChatResult(botId: string, requestId: string, signal?: AbortSignal): Promise<{ botId: string; runId: string; status: string; reply: string }> {
+    return this.#json('GET', `/api/bots/${encodeURIComponent(botId)}/chat-result/${encodeURIComponent(requestId)}`, undefined, signal,
+      (value): value is { botId: string; runId: string; status: string; reply: string } =>
+        isRecord(value) && value.botId === botId && typeof value.runId === 'string' && !!value.runId
+        && typeof value.status === 'string' && typeof value.reply === 'string');
+  }
+
+  async #recoverChat(botId: string, requestId: string, signal: AbortSignal | undefined, originalError: unknown): Promise<BotChatResponse> {
+    const approvalDeadline = Date.now() + this.#approvalWaitMs;
+    let attempt = 0;
+    let pollFailures = 0;
+    for (;;) {
+      let result: { botId: string; runId: string; status: string; reply: string };
+      try {
+        result = await this.getChatResult(botId, requestId, signal);
+        pollFailures = 0;
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        if (!this.#recoverablePollError(error) || pollFailures >= this.#maxRetries) throw originalError;
+        await this.#delay(pollFailures++, signal);
+        continue;
+      }
+      if (safeIsBotChatResponse(result)) return result;
+      if (!['queued', 'running', 'cancelling', 'recovering', 'awaiting_approval'].includes(result.status)) {
+        throw new GatewayRequestError(502, 'completion_failed', result);
+      }
+      // Human approval has no fixed response time, but the caller still gets a bounded wait.
+      if (result.status === 'awaiting_approval') {
+        if (Date.now() >= approvalDeadline) throw new GatewayRequestError(409, 'approval_wait_timeout', result);
+      }
+      await this.#delay(attempt++, signal);
+    }
+  }
+
+  #recoverableStreamError(error: unknown): boolean {
+    return error instanceof TypeError || error instanceof GatewayProtocolError || error instanceof SyntaxError;
+  }
+
+  #recoverablePollError(error: unknown): boolean {
+    return this.#recoverableStreamError(error)
+      || error instanceof GatewayRequestError && this.#retryable(error.status);
   }
 
   async getMessages(botId: string, signal?: AbortSignal): Promise<MessageRecord[]> {
@@ -140,14 +370,17 @@ export class GatewayClient {
       (value): value is MessageRecord[] => safeArrayOf(value, safeIsPublicMessage));
   }
 
-  async sendMessage(input: { botId: string; message: string; expectedHistoryRevision?: number; requestId?: string; idempotencyKey?: string; signal?: AbortSignal }): Promise<RunReference> {
-    if (!input.botId || !input.message.trim()
+  async sendMessage(input: { botId: string; message?: string; parts?: unknown[]; expectedHistoryRevision?: number; requestId?: string; idempotencyKey?: string; signal?: AbortSignal }): Promise<RunReference> {
+    if (!input.botId || !input.message?.trim() && !input.parts?.length
       || input.expectedHistoryRevision !== undefined && (!Number.isSafeInteger(input.expectedHistoryRevision) || input.expectedHistoryRevision < 1)) {
       throw new TypeError('A Bot and non-empty message are required; an optional history revision must be positive.');
     }
     const requestId = input.requestId?.trim() || input.idempotencyKey?.trim() || globalThis.crypto.randomUUID();
     if (requestId.length > 200) throw new TypeError('Request ID must not exceed 200 characters.');
-    const body = JSON.stringify({ message: input.message, requestId,
+    const body = JSON.stringify({
+      ...(input.message ? { message: input.message } : {}),
+      ...(input.parts ? { parts: input.parts } : {}),
+      requestId,
       ...(input.expectedHistoryRevision === undefined ? {} : { expectedHistoryRevision: input.expectedHistoryRevision }) });
     for (let attempt = 0; ; attempt += 1) {
       try {
@@ -197,13 +430,12 @@ export class GatewayClient {
         const headers = this.#headers({ accept: 'text/event-stream', ...(cursor ? { 'last-event-id': cursor } : {}) });
         const response = await this.#fetch(this.#url(`/api/bots/${encodeURIComponent(botId)}/events`), { headers, signal: options.signal });
         if (!response.ok || !response.body) throw await this.#responseError(response);
-        attempt = 0;
         reader = response.body.getReader();
-        const decoder = new TextDecoder();
+        const decode = sseDecoder();
         let buffer = '';
         while (!options.signal?.aborted) {
           const { value, done } = await reader.read();
-          buffer += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+          buffer += decode(value, done);
           let boundary: number;
           while ((boundary = buffer.indexOf('\n\n')) >= 0) {
             const frame = buffer.slice(0, boundary);
@@ -229,6 +461,7 @@ export class GatewayClient {
                 || frameCursor.dataEpoch !== data.dataEpoch || frameCursor.eventId !== data.eventId) {
                 throw new GatewayProtocolError('invalid cursor frame');
               }
+              attempt = 0;
               cursor = message.id;
               lastEpoch = data.dataEpoch;
               continue;
@@ -249,14 +482,14 @@ export class GatewayClient {
             }
             if (event.id <= lastId) continue;
             lastId = event.id;
+            attempt = 0;
             yield event;
           }
           if (done) break;
         }
-        await reader.cancel();
       } catch (error) {
-        if (error instanceof GatewayCursorResetError || error instanceof GatewayRequestError
-          || error instanceof GatewayProtocolError || options.signal?.aborted) throw error;
+        if (options.signal?.aborted || error instanceof GatewayProtocolError || error instanceof GatewayCursorResetError) throw error;
+        if (error instanceof GatewayRequestError && (!this.#retryable(error.status) || attempt >= this.#maxRetries)) throw error;
       } finally {
         if (reader) await reader.cancel().catch(() => undefined);
       }
@@ -288,7 +521,9 @@ export class GatewayClient {
     try { data = await response.json(); } catch { data = undefined; }
     const value = data && typeof data === 'object' ? data as Record<string, unknown> : {};
     if (response.status === 409 && value.error === 'event_cursor_expired') return new GatewayCursorResetError(data);
-    return new GatewayRequestError(response.status, typeof value.error === 'string' ? value.error : 'request_failed', data);
+    const nested = value.error && typeof value.error === 'object' ? value.error as Record<string, unknown> : undefined;
+    const code = typeof value.error === 'string' ? value.error : typeof nested?.code === 'string' ? nested.code : 'request_failed';
+    return new GatewayRequestError(response.status, code, data);
   }
 
   async #delay(attempt: number, signal?: AbortSignal): Promise<void> {
@@ -320,4 +555,17 @@ export class GatewayClient {
   #parseData(data: string): unknown {
     try { return JSON.parse(data); } catch { return undefined; }
   }
+}
+
+// A CR is already a line break. Suppress a paired LF even across reads.
+function sseDecoder() {
+  const decoder = new TextDecoder();
+  let afterCR = false;
+  return (bytes: Uint8Array | undefined, done: boolean): string => {
+    let text = decoder.decode(bytes, { stream: !done });
+    if (!text) return '';
+    if (afterCR && text.startsWith('\n')) text = text.slice(1);
+    afterCR = text.endsWith('\r');
+    return text.replace(/\r\n?/g, '\n');
+  };
 }

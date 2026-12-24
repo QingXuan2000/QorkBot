@@ -2,7 +2,6 @@
 resolver = "2"
 members = [
   "crates/engine",
-  "crates/bash",
   "crates/sandbox",
   "bindings/node",
 ]
@@ -15,14 +14,15 @@ publish = false
 [workspace.dependencies]
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
-bstr = "1.14.0"
 sha2 = "0.10.9"
 libc = "0.2.191"
 globset = "0.4.22"
 ignore = "0.4.35"
 grep-regex = "0.1.15"
-grep-matcher = "0.1.10"
 grep-searcher = "0.1.18"
 napi = { version = "3.17.0", default-features = false, features = ["napi8"] }
 napi-derive = "3.7.2"
 napi-build = "2.2.4"
+
+[patch.crates-io]
+grep-searcher = { path = "crates/grep-searcher" }

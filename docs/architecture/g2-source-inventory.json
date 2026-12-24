@@ -1,0 +1,935 @@
+[
+  {
+    "file": "apps/web/src/components/settings/SettingsUsage.tsx",
+    "line": 442,
+    "declaration": "borderRadius: 'var(--radius-md)', fontSize: 11"
+  },
+  {
+    "file": "apps/web/src/components/settings/SettingsUsage.tsx",
+    "line": 465,
+    "declaration": "borderRadius: 'var(--radius-md)', fontSize: 11"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 22,
+    "selector": "::-webkit-scrollbar-thumb",
+    "declaration": "border-radius: var(--radius-full)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 132,
+    "selector": ".brand-mark",
+    "declaration": "border-radius: 24%"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 170,
+    "selector": ".app-workspace",
+    "declaration": "border-radius: var(--radius-2xl)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 249,
+    "selector": ".preview-badge",
+    "declaration": "border-radius: var(--radius-full)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 277,
+    "selector": ".icon-button",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 303,
+    "selector": ".icon-button-sm",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 319,
+    "selector": ".sidebar-create",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 342,
+    "selector": ".sidebar-create-icon",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 359,
+    "selector": ".topbar-search",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 410,
+    "selector": ".bot-list-item",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 466,
+    "selector": ".text-button",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 522,
+    "selector": ".sidebar-more-actions",
+    "declaration": "border-radius: var(--radius-lg)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 548,
+    "selector": ".sidebar-footer-button",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 571,
+    "selector": ".sidebar-restart-button",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 672,
+    "selector": ".bot-search-popup",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 686,
+    "selector": ".bot-search-result",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 741,
+    "selector": ".status-dot",
+    "declaration": "border-radius: var(--radius-circle)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 772,
+    "selector": ".app-notice",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 791,
+    "selector": ".app-notice button",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 832,
+    "selector": ".gate-halo",
+    "declaration": "border-radius: var(--radius-circle)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 845,
+    "selector": ".gate-brand",
+    "declaration": "border-radius: 24%"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 935,
+    "selector": "/* Buttons */\n\n.button",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 987,
+    "selector": ".button-lg",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 994,
+    "selector": ".button-sm",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1062,
+    "selector": ".scroll-to-bottom",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1129,
+    "selector": ".user-bubble",
+    "declaration": "border-radius: var(--radius-xl) var(--radius-xl) var(--radius-sm) var(--radius-xl)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1166,
+    "selector": ".message-action",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1198,
+    "selector": ".message-attachment",
+    "declaration": "border-radius: var(--radius-full)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1209,
+    "selector": ".message-attachment-image",
+    "declaration": "border-radius: var(--radius-lg)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1238,
+    "selector": ".message-tool-list span",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1278,
+    "selector": ".typing-dots i",
+    "declaration": "border-radius: var(--radius-circle)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1299,
+    "selector": ".system-message",
+    "declaration": "border-radius: var(--radius-full)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1321,
+    "selector": ".conversation-empty-icon",
+    "declaration": "border-radius: var(--radius-lg)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1355,
+    "selector": ".conversation-error",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1378,
+    "selector": ".skeleton",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1386,
+    "selector": ".skeleton-user",
+    "declaration": "border-radius: var(--radius-xl) var(--radius-xl) var(--radius-sm) var(--radius-xl)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1508,
+    "selector": ".markdown-body blockquote",
+    "declaration": "border-radius: 0 var(--radius-md) var(--radius-md) 0"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1534,
+    "selector": ".inline-code,\n.markdown-body :not(pre) > code",
+    "declaration": "border-radius: var(--radius-xs)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1542,
+    "selector": ".code-block",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1567,
+    "selector": ".code-copy",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1679,
+    "selector": ".table-scroll",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1710,
+    "selector": ".markdown-body img",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1734,
+    "selector": ".composer",
+    "declaration": "border-radius: var(--radius-xl)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1766,
+    "selector": ".attachment-chip",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1774,
+    "selector": ".attachment-thumb,\n.attachment-file-icon",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1823,
+    "selector": ".attachment-remove",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1889,
+    "selector": ".composer-icon-button",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1932,
+    "selector": ".composer-send",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 1970,
+    "selector": "/* Inspector */\n\n.inspector",
+    "declaration": "border-radius: var(--radius-xl)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 2022,
+    "selector": ".inspector-bot-card",
+    "declaration": "border-radius: 0"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 2127,
+    "selector": ".usage-bar",
+    "declaration": "border-radius: var(--radius-full)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 2134,
+    "selector": ".usage-bar span",
+    "declaration": "border-radius: inherit"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 2177,
+    "selector": ".modal-card",
+    "declaration": "border-radius: var(--radius-xl)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 2228,
+    "selector": ".modal-card.create-bot-modal",
+    "declaration": "border-radius: var(--radius-2xl)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 2297,
+    "selector": ".create-bot-name-field input",
+    "declaration": "border-radius: var(--radius-lg)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 2336,
+    "selector": ".create-bot-shape-option",
+    "declaration": "border-radius: var(--radius-full)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 2364,
+    "selector": ".create-bot-color-option",
+    "declaration": "border-radius: var(--radius-full)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 2378,
+    "selector": ".create-bot-color-option > span",
+    "declaration": "border-radius: var(--radius-full)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 2395,
+    "selector": ".create-bot-advanced",
+    "declaration": "border-radius: var(--radius-lg)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 2450,
+    "selector": ".create-bot-error",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 2462,
+    "selector": ".create-bot-submit",
+    "declaration": "border-radius: var(--radius-full)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 2495,
+    "selector": ".dialog-note",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 2515,
+    "selector": ".dialog-note code,\n.field-help code",
+    "declaration": "border-radius: var(--radius-xs)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 2557,
+    "selector": ".field input,\n.field textarea,\n.field select",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 2594,
+    "selector": ".form-error",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 2717,
+    "selector": ".user-bubble",
+    "declaration": "border-radius: var(--radius-lg) var(--radius-lg) var(--radius-xs) var(--radius-lg)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 2745,
+    "selector": ".composer",
+    "declaration": "border-radius: var(--radius-xl)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 2799,
+    "selector": ".modal-card,\n  .modal-card[data-size=\"sm\"]",
+    "declaration": "border-radius: var(--radius-xl)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 2958,
+    "selector": ".settings-nav-item",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3105,
+    "selector": ".settings-disclosure-summary:focus-visible",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3249,
+    "selector": ".settings-count,\n.settings-status-pill",
+    "declaration": "border-radius: var(--radius-full)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3409,
+    "selector": ".settings-switch-track",
+    "declaration": "border-radius: var(--radius-full)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3417,
+    "selector": ".settings-switch-thumb",
+    "declaration": "border-radius: var(--radius-circle)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3460,
+    "selector": ".settings-permission-list",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3545,
+    "selector": ".permission-mode-card",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3559,
+    "selector": ".permission-count",
+    "declaration": "border-radius: var(--radius-xl)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3585,
+    "selector": ".settings-permission-editor select",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3624,
+    "selector": ".permission-scope-list label",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3634,
+    "selector": ".permission-scope-list select,\n.settings-permission-table select",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3657,
+    "selector": ".tool-mode-option",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3666,
+    "selector": ".tool-mode-badge",
+    "declaration": "border-radius: var(--radius-xl)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3672,
+    "selector": ".tool-mode-form .tool-mode-notice",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3770,
+    "selector": ".settings-icon-action",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3795,
+    "selector": ".settings-state,\n.settings-empty",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3806,
+    "selector": ".settings-feedback",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3839,
+    "selector": ".settings-choice",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3862,
+    "selector": ".settings-choice-icon",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3899,
+    "selector": ".settings-bot-option",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3935,
+    "selector": ".settings-segmented",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3943,
+    "selector": ".settings-segmented button",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3973,
+    "selector": ".settings-json-view",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 3986,
+    "selector": ".settings-secret-reveal",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 4006,
+    "selector": ".settings-secret-value",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 4032,
+    "selector": ".settings-metric",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 4110,
+    "selector": ".settings-usage-breakdown",
+    "declaration": "border-radius: var(--radius-full)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 4117,
+    "selector": ".settings-usage-breakdown i",
+    "declaration": "border-radius: var(--radius-circle)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 4144,
+    "selector": ".settings-usage-table-wrap",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 4209,
+    "selector": ".settings-usage-expand",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 4301,
+    "selector": ".settings-usage-attempt",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 4392,
+    "selector": ".settings-preview-lock-icon",
+    "declaration": "border-radius: var(--radius-lg)"
+  },
+  {
+    "file": "apps/web/src/styles/app.css",
+    "line": 4540,
+    "selector": ".tool-approvals article",
+    "declaration": "border-radius: var(--radius-lg)"
+  },
+  {
+    "file": "apps/web/src/styles/bot-settings.css",
+    "line": 8,
+    "selector": ".bot-settings-selector",
+    "declaration": "border-radius: var(--radius-xl)"
+  },
+  {
+    "file": "apps/web/src/styles/bot-settings.css",
+    "line": 17,
+    "selector": ".bot-settings-selector-icon",
+    "declaration": "border-radius: var(--radius-lg)"
+  },
+  {
+    "file": "apps/web/src/styles/bot-settings.css",
+    "line": 26,
+    "selector": ".settings-content .bot-settings-selector .field select",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/bot-settings.css",
+    "line": 39,
+    "selector": ".bot-settings-tabs",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/bot-settings.css",
+    "line": 46,
+    "selector": ".bot-settings-tabs button",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/feedback.css",
+    "line": 17,
+    "selector": ".feedback-toast",
+    "declaration": "border-radius: var(--radius-lg)"
+  },
+  {
+    "file": "apps/web/src/styles/feedback.css",
+    "line": 35,
+    "selector": ".feedback-toast button",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/feedback.css",
+    "line": 57,
+    "selector": ".feedback-confirm",
+    "declaration": "border-radius: var(--radius-xl)"
+  },
+  {
+    "file": "apps/web/src/styles/g2-corners.css",
+    "line": 3,
+    "declaration": "corner-shape: squircle) {"
+  },
+  {
+    "file": "apps/web/src/styles/g2-corners.css",
+    "line": 5,
+    "selector": ":where(*), :where(*)::before, :where(*)::after",
+    "declaration": "corner-shape: squircle"
+  },
+  {
+    "file": "apps/web/src/styles/g2-corners.css",
+    "line": 15,
+    "selector": "ot-color-option,\r\n  .motion-spotlight, .brand-mark, .gate-brand,\r\n  .settings-switch-thumb::before, .ba, .ba *, .ba::before, .ba::after,\r\n  .ba *::before, .ba *::after, svg, canvas",
+    "declaration": "corner-shape: round"
+  },
+  {
+    "file": "apps/web/src/styles/g2-corners.css",
+    "line": 19,
+    "selector": "::-webkit-scrollbar-thumb",
+    "declaration": "corner-shape: squircle"
+  },
+  {
+    "file": "apps/web/src/styles/g2-corners.css",
+    "line": 25,
+    "selector": "::-webkit-scrollbar-thumb",
+    "declaration": "corner-shape: squircle) {"
+  },
+  {
+    "file": "apps/web/src/styles/g2-corners.css",
+    "line": 35,
+    "selector": "select::picker(select)",
+    "declaration": "corner-shape: squircle"
+  },
+  {
+    "file": "apps/web/src/styles/g2-corners.css",
+    "line": 37,
+    "selector": "select::picker(select)",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/g2-corners.css",
+    "line": 48,
+    "selector": ".settings-content .field select::picker-icon",
+    "declaration": "corner-shape: squircle) {"
+  },
+  {
+    "file": "apps/web/src/styles/g2-corners.css",
+    "line": 50,
+    "selector": "[data-g2-corner]",
+    "declaration": "border-radius: 0 !important"
+  },
+  {
+    "file": "apps/web/src/styles/g2-corners.css",
+    "line": 51,
+    "selector": "[data-g2-corner]",
+    "declaration": "clip-path: var(--g2-corner-path)"
+  },
+  {
+    "file": "apps/web/src/styles/g2-corners.css",
+    "line": 91,
+    "selector": "/* A separate frame lets the shadow extend beyond the clipped dialog surface. */\r\n.g2-modal-frame",
+    "declaration": "corner-shape: squircle) {"
+  },
+  {
+    "file": "apps/web/src/styles/g2-corners.css",
+    "line": 113,
+    "selector": ".g2-modal-frame, .g2-modal-frame[data-size=\"sm\"], .g2-modal-frame[data-variant]",
+    "declaration": "corner-shape: squircle) {"
+  },
+  {
+    "file": "apps/web/src/styles/g2-corners.css",
+    "line": 128,
+    "selector": ".g2-inspector-frame",
+    "declaration": "corner-shape: squircle) {"
+  },
+  {
+    "file": "apps/web/src/styles/g2-corners.css",
+    "line": 145,
+    "selector": ".g2-inspector-frame .inspector",
+    "declaration": "corner-shape: squircle) {"
+  },
+  {
+    "file": "apps/web/src/styles/g2-corners.css",
+    "line": 147,
+    "selector": "[data-g2-corner][data-g2-frame]",
+    "declaration": "clip-path: none !important"
+  },
+  {
+    "file": "apps/web/src/styles/g2-corners.css",
+    "line": 166,
+    "selector": "[data-g2-corner][data-g2-frame]::before,\r\n  [data-g2-corner][data-g2-frame]::after",
+    "declaration": "border-radius: 0"
+  },
+  {
+    "file": "apps/web/src/styles/g2-corners.css",
+    "line": 176,
+    "selector": "[data-g2-corner][data-g2-frame]::after",
+    "declaration": "clip-path: var(--g2-corner-path)"
+  },
+  {
+    "file": "apps/web/src/styles/g2-corners.css",
+    "line": 203,
+    "selector": ".g2-search-frame, .g2-feedback-frame",
+    "declaration": "corner-shape: squircle) {"
+  },
+  {
+    "file": "apps/web/src/styles/lightbox.css",
+    "line": 4,
+    "selector": ".lightbox-trigger",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/lightbox.css",
+    "line": 10,
+    "selector": ".lightbox-trigger-icon",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/lightbox.css",
+    "line": 26,
+    "selector": ".image-viewer button",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/mobile-modals.css",
+    "line": 42,
+    "selector": ".modal-layer .modal-card",
+    "declaration": "border-radius: var(--radius-2xl) var(--radius-2xl) 0 0"
+  },
+  {
+    "file": "apps/web/src/styles/mobile-modals.css",
+    "line": 50,
+    "selector": ".modal-layer .modal-card.settings-modal",
+    "declaration": "border-radius: 0"
+  },
+  {
+    "file": "apps/web/src/styles/mobile-modals.css",
+    "line": 54,
+    "selector": ".modal-layer .settings-modal .settings-content",
+    "declaration": "border-radius: 0"
+  },
+  {
+    "file": "apps/web/src/styles/motion.css",
+    "line": 19,
+    "selector": ".motion-spotlight",
+    "declaration": "border-radius: var(--radius-circle)"
+  },
+  {
+    "file": "apps/web/src/styles/motion.css",
+    "line": 27,
+    "selector": ".settings-nav-indicator, .bot-tab-indicator",
+    "declaration": "border-radius: inherit"
+  },
+  {
+    "file": "apps/web/src/styles/settings.css",
+    "line": 36,
+    "selector": ".settings-content .settings-section-content",
+    "declaration": "border-radius: var(--radius-lg)"
+  },
+  {
+    "file": "apps/web/src/styles/settings.css",
+    "line": 50,
+    "selector": ".settings-content .settings-bot-picker",
+    "declaration": "border-radius: var(--radius-lg)"
+  },
+  {
+    "file": "apps/web/src/styles/settings.css",
+    "line": 102,
+    "selector": ".settings-content .field input:not([type=\"checkbox\"]):not([type=\"radio\"]),\r\n.settings-content .field select,\r\n.settings-content .field textarea",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/settings.css",
+    "line": 228,
+    "selector": ".settings-content .settings-choice",
+    "declaration": "border-radius: 0"
+  },
+  {
+    "file": "apps/web/src/styles/settings.css",
+    "line": 279,
+    "selector": ".settings-content .permission-mode-card",
+    "declaration": "border-radius: 0"
+  },
+  {
+    "file": "apps/web/src/styles/settings.css",
+    "line": 285,
+    "selector": ".settings-content .settings-permission-list",
+    "declaration": "border-radius: 0"
+  },
+  {
+    "file": "apps/web/src/styles/settings.css",
+    "line": 347,
+    "selector": ".settings-content .permission-scope-list label",
+    "declaration": "border-radius: var(--radius-lg)"
+  },
+  {
+    "file": "apps/web/src/styles/settings.css",
+    "line": 359,
+    "selector": ".settings-content .tool-mode-option",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/settings.css",
+    "line": 365,
+    "selector": ".settings-content .settings-section-content",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/settings.css",
+    "line": 382,
+    "selector": ".settings-modal .settings-nav-item",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/settings.css",
+    "line": 393,
+    "selector": ".settings-page-tabs",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/settings.css",
+    "line": 398,
+    "selector": ".settings-page-tabs button",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/settings.css",
+    "line": 415,
+    "selector": ".settings-inline-select",
+    "declaration": "border-radius: var(--radius-sm)"
+  },
+  {
+    "file": "apps/web/src/styles/settings.css",
+    "line": 432,
+    "selector": ".settings-content .settings-disclosure-card",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/settings.css",
+    "line": 459,
+    "selector": ".settings-modal .settings-content",
+    "declaration": "border-radius: var(--radius-2xl)"
+  },
+  {
+    "file": "apps/web/src/styles/settings.css",
+    "line": 476,
+    "selector": ".settings-content .settings-disclosure-card",
+    "declaration": "border-radius: var(--radius-lg)"
+  },
+  {
+    "file": "apps/web/src/styles/settings.css",
+    "line": 496,
+    "selector": ".settings-content .settings-inline-disclosure",
+    "declaration": "border-radius: var(--radius-md)"
+  },
+  {
+    "file": "apps/web/src/styles/usage.css",
+    "line": 19,
+    "selector": ".usage-page .settings-usage-metrics .settings-metric",
+    "declaration": "border-radius: var(--radius-lg)"
+  },
+  {
+    "file": "apps/web/src/styles/usage.css",
+    "line": 38,
+    "selector": ".usage-request",
+    "declaration": "border-radius: var(--radius-lg)"
+  }
+]

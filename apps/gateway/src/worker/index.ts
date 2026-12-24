@@ -73,12 +73,6 @@ const send = (message: unknown): void => {
 };
 
 process.on('message', (raw: unknown) => {
-  if (raw && typeof raw === 'object' && 'type' in raw && raw.type === 'worker.interrupt_bash') {
-    if ('executionId' in raw && typeof raw.executionId === 'string' && recoveryContext?.executionId === raw.executionId) {
-      supervisor.interruptBash(raw.executionId);
-    }
-    return;
-  }
   if (raw && typeof raw === 'object' && !Array.isArray(raw)
     && (raw as Record<string, unknown>).type === 'worker.isolation_probe') {
     const requestId = (raw as Record<string, unknown>).requestId;

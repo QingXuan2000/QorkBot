@@ -5,6 +5,15 @@ import type { GatewayStore } from '../store/sqlite-store.js';
 type Row = Record<string, unknown>;
 const json = (value: unknown): string => JSON.stringify(value);
 
+export function configuredMonthlyModelLimit(): number | undefined {
+  const value = process.env.MODEL_MONTHLY_RESERVATION_LIMIT_MICROS;
+  if (value === undefined) return undefined;
+  if (!/^(0|[1-9][0-9]*)$/.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw new Error('MODEL_MONTHLY_RESERVATION_LIMIT_MICROS must be a non-negative safe integer.');
+  }
+  return Number(value);
+}
+
 export interface UsageReconciliationInput {
   invocationId: string;
   principalId: string;
@@ -26,7 +35,7 @@ export class UsageReconciliationConflictError extends Error {
 }
 
 export class BudgetReconciliationService {
-  constructor(private readonly store: GatewayStore) {}
+  constructor(private readonly store: GatewayStore, private readonly monthlyLimitMicros?: number) {}
 
   reconcileInTransaction(database: DatabaseSync, input: UsageReconciliationInput): Record<string, unknown> {
     const currency = input.currency.trim().toUpperCase();
@@ -179,8 +188,12 @@ export class BudgetReconciliationService {
         totalTokens, costMicros: input.costMicros, currency, usageStatus: 'known', costStatus: 'reconciled', reconciledAt: now };
   }
 
-  summary(): { reservations: Array<Record<string, unknown>>; usage: Array<Record<string, unknown>> } {
+  summary(): { reservations: Array<Record<string, unknown>>; usage: Array<Record<string, unknown>>;
+    monthly: { period: string; reservedMicros: number; limitMicros: number | null; currency: 'USD' } } {
+    const period = new Date().toISOString().slice(0, 7);
     return this.store.read((db) => ({
+      monthly: { period, reservedMicros: Number(db.prepare('SELECT reserved_micros FROM model_budget_periods WHERE period=?').get(period)?.reserved_micros ?? 0),
+        limitMicros: this.monthlyLimitMicros ?? null, currency: 'USD' },
       reservations: db.prepare(`SELECT currency,status,COUNT(*) AS invocationCount,SUM(reserved_micros) AS reservedMicros
         FROM budget_reservations GROUP BY currency,status ORDER BY currency,status`).all() as Row[],
       usage: db.prepare(`SELECT usage_status AS usageStatus,cost_status AS costStatus,currency,COUNT(*) AS invocationCount,

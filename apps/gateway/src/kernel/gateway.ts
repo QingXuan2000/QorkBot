@@ -1,11 +1,12 @@
 import { Context } from 'cordis';
+import { LocalMemoryPipeline } from '../modules/runtime/local-memory-pipeline.js';
 import pino, { type Logger } from 'pino';
 import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
 import { loadConfig, protocolForApiMode, type GatewayConfig } from '../config.js';
 import { accessPlugin } from '../plugins/access.js';
 import { adminSocketPlugin } from '../plugins/admin-socket.js';
 import { corePlugin } from '../plugins/core.js';
+import { webSearchPlugin } from '../plugins/web-search.js';
 import { modelAdapterPlugin } from '../plugins/model-adapter.js';
 import { modelPlugin } from '../plugins/model.js';
 import { agentLoopPlugin } from '../plugins/agent-loop.js';
@@ -25,11 +26,14 @@ import type { BotRuntime } from "../modules/runtime/bot-runtime.js";
 import { GatewayInstanceLock } from '../modules/core/instance-lock.js';
 import { readBackupMaintenanceIntent } from '../modules/ops/backup.js';
 import { readRestoreState } from '../modules/ops/restore-state.js';
+import { observeNativeResources } from '../modules/ops/native-resource-inventory.js';
 import { ReceiptSpoolError, type ExecutionReceiptSpool } from '../modules/execution/receipt-spool.js';
 import { importExecutionRecoveryHandoff } from '../modules/execution/recovery-handoff.js';
+import { recordStartupToolMode } from '../modules/api/tool-mode-settings.js';
 import './context.js';
 
 export interface StartGatewayOptions {
+  onRestart?: () => void;
   config?: GatewayConfig;
   logger?: Logger;
   authorizeAdministrator?: (principalId: string) => void;
@@ -80,6 +84,11 @@ export async function startGateway(options: StartGatewayOptions = {}): Promise<G
   }
 
   const logger = options.logger ?? pino({ level: config.logLevel });
+  const requestedToolsMode = config.tools.mode;
+  const supportedToolsMode = () => config.tools.mode === requestedToolsMode
+    || requestedToolsMode === 'sandboxed_mutation' && config.tools.mode === 'sandboxed_read';
+  recordStartupToolMode(config);
+  let nativeInventoryHealthy = true;
   const context = new Context();
   let lockLost = false;
   context.set('gatewayConfig', config);
@@ -90,12 +99,17 @@ export async function startGateway(options: StartGatewayOptions = {}): Promise<G
     if (principalId !== 'local-admin') throw new Error('Administrator authorization is not configured for this Principal.');
   }));
   const minFreeDiskBytes = config.workspace?.global.min_free_disk_bytes ?? 5_368_709_120;
-  context.set('systemAvailability', (workspacePath?: string) => !lockLost && (options.isSystemAvailable?.() ?? true)
-    && readiness?.state !== 'failed'
-    && (!store || store.getSystemMode() === 'ready')
-    && (!walMaintenance || ['available', 'busy'].includes(walMaintenance.snapshot().status))
-    && isStorageAdmissionAvailable(observeDataFilesystem(config.dataDir, minFreeDiskBytes))
-    && (!workspacePath || isStorageAdmissionAvailable(observeWorkspaceFilesystem(workspacePath, minFreeDiskBytes))));
+  const createAvailabilitySnapshot = () => {
+    const systemReady = !lockLost && (options.isSystemAvailable?.() ?? true) && nativeInventoryHealthy
+      && supportedToolsMode() && readiness?.state !== 'failed'
+      && (!store || store.getSystemMode() === 'ready')
+      && (!walMaintenance || ['available', 'busy'].includes(walMaintenance.snapshot().status))
+      && isStorageAdmissionAvailable(observeDataFilesystem(config.dataDir, minFreeDiskBytes));
+    return (workspacePath?: string) => systemReady
+      && (!workspacePath || isStorageAdmissionAvailable(observeWorkspaceFilesystem(workspacePath, minFreeDiskBytes)));
+  };
+  context.set('createAvailabilitySnapshot', createAvailabilitySnapshot);
+  context.set('systemAvailability', (workspacePath?: string) => createAvailabilitySnapshot()(workspacePath));
   logger.info(
     { event: 'gateway.starting', modelAdapter: protocolForApiMode(config.providers[config.default_provider]!.api_mode), tools: config.tools.mode },
     'Starting QorkBot Gateway',
@@ -114,6 +128,9 @@ export async function startGateway(options: StartGatewayOptions = {}): Promise<G
   let walMaintenance: import('../modules/ops/wal-maintenance.js').WalMaintenanceService | undefined;
   let eventRetention: import('../modules/ops/event-retention.js').EventRetentionService | undefined;
   let storageRetryTimer: NodeJS.Timeout | undefined;
+  let storageRetryPass: Promise<void> | undefined;
+  let nativeInventoryTimer: NodeJS.Timeout | undefined;
+  let nativeInventoryScan: Promise<void> | undefined;
 
   try {
     instanceLock = await GatewayInstanceLock.acquire(config.dataDir, (error) => {
@@ -129,6 +146,8 @@ export async function startGateway(options: StartGatewayOptions = {}): Promise<G
       void context.get('eventRetention')?.stop();
       if (storageRetryTimer) clearInterval(storageRetryTimer);
       storageRetryTimer = undefined;
+      if (nativeInventoryTimer) clearInterval(nativeInventoryTimer);
+      nativeInventoryTimer = undefined;
       void context.get('agentLoop')?.shutdown('instance_lock_lost');
     });
     logger.info({ event: 'gateway.instance_lock.acquired', instanceId: instanceLock.instanceId, dataDir: instanceLock.canonicalDataDir }, 'Gateway Data Directory is exclusively owned');
@@ -144,10 +163,11 @@ export async function startGateway(options: StartGatewayOptions = {}): Promise<G
       context.plugin(modelAdapterPlugin),
       context.plugin(workerPoolPlugin),
       context.plugin(nativeExecutionPlugin),
+      context.plugin(toolsPlugin),
+      context.plugin(webSearchPlugin),
       context.plugin(modelPlugin),
       context.plugin(agentLoopPlugin),
       context.plugin(schedulerPlugin),
-      context.plugin(toolsPlugin),
       context.plugin(adminSocketPlugin),
       context.plugin(accessPlugin),
     ];
@@ -162,6 +182,7 @@ export async function startGateway(options: StartGatewayOptions = {}): Promise<G
     runtime = context.get('botRuntime');
     access = context.get('access');
     adminSocket = context.get('adminSocket');
+    adminSocket?.setRestartHandler(options.onRestart);
     receiptSpool = context.get('executionReceiptSpool');
     readiness = context.get('readiness');
     persistentAlerts = context.get('persistentAlerts');
@@ -172,12 +193,20 @@ export async function startGateway(options: StartGatewayOptions = {}): Promise<G
       throw new Error(`Gateway plugins started without registering all required services (store=${Boolean(store)}, runtime=${Boolean(runtime)}, access=${Boolean(access)}, adminSocket=${Boolean(adminSocket)}, receiptSpool=${Boolean(receiptSpool)}, readiness=${Boolean(readiness)}, persistentAlerts=${Boolean(persistentAlerts)}, workspaceUsage=${Boolean(workspaceUsage)}, walMaintenance=${Boolean(walMaintenance)}, eventRetention=${Boolean(eventRetention)}).`);
     }
     readiness.setSystemModeProvider(() => store?.getSystemMode() ?? 'paused');
+    readiness.setToolsProvider(() => config.tools.mode);
+    readiness.setCapabilityProvider(() => supportedToolsMode() && nativeInventoryHealthy);
     readiness.setStorageProvider(() => observeDataFilesystem(config.dataDir, minFreeDiskBytes));
     readiness.setWalProvider(() => {
       const { status, checkedAt, walBytes, checkpointThresholdBytes, pressureThresholdBytes, recoveryThresholdBytes } = walMaintenance!.snapshot();
       return { status, checkedAt, walBytes, checkpointThresholdBytes, pressureThresholdBytes, recoveryThresholdBytes };
     });
     let systemMode = store.getSystemMode();
+    if (!supportedToolsMode() && systemMode !== 'paused') {
+      await modelWrites.submitCommand('system.mode.transition', { mode: 'paused' });
+      systemMode = 'paused';
+      logger.error({ event: 'gateway.capability.admission_paused', requestedToolsMode },
+        'Native capability verification failed; persistent Admission and Claim are paused');
+    }
     instanceLock.assertHeld();
 
     const agentLoop = context.get('agentLoop');
@@ -275,17 +304,48 @@ export async function startGateway(options: StartGatewayOptions = {}): Promise<G
     instanceLock.assertHeld();
     readiness.markReady();
     storageRetryTimer = setInterval(() => {
-      if (store?.getSystemMode() !== 'ready') return;
-      void agentLoop.retryCapacityBlockedRuns()
-        .then((results) => {
-          for (const result of results) logger.info({ event: 'gateway.run.storage_capacity_retried', runId: result.runId, status: result.status },
-            'Retried a Run after storage capacity became available');
-        })
-        .then(() => agentLoop.dispatchQueuedRuns())
+      if (storageRetryPass) return;
+      storageRetryPass = Promise.resolve().then(async () => {
+        if (store?.getSystemMode() !== 'ready') return;
+        const results = await agentLoop.retryCapacityBlockedRuns();
+        for (const result of results) logger.info({ event: 'gateway.run.storage_capacity_retried', runId: result.runId, status: result.status },
+          'Retried a Run after storage capacity became available');
+        // An owned Run whose Loop disappeared still blocks its Bot queue; recover it here
+        // instead of waiting for the next process start.
+        const swept = await agentLoop.sweepOwnedRuns();
+        for (const result of swept) logger.warn({ event: 'gateway.run.owned_swept', runId: result.runId, status: result.status },
+          'Recovered an owned Run whose Agent Loop was no longer running');
+        await agentLoop.dispatchQueuedRuns();
+      })
         .catch((error: unknown) => logger.error({ event: 'gateway.storage_capacity.retry_failed', err: error },
-          'Storage capacity retry pass failed'));
+          'Storage capacity retry pass failed'))
+        .finally(() => { storageRetryPass = undefined; });
     }, 30_000);
     storageRetryTimer.unref();
+    if (config.tools.mode === 'sandboxed_read' || config.tools.mode === 'sandboxed_mutation') {
+      nativeInventoryTimer = setInterval(() => {
+        if (nativeInventoryScan || !nativeInventoryHealthy) return;
+        nativeInventoryScan = (async () => {
+          const inventory = await observeNativeResources(store!);
+          if (inventory.status === 'observed' && inventory.findingsCount === 0) return;
+          nativeInventoryHealthy = false;
+          scheduler.pause();
+          logger.error({ event: 'gateway.native_resource_inventory.unsafe', inventory },
+            'Native resource inventory is unavailable or contains unregistered resources; pausing Gateway');
+          await modelWrites!.submitCommand('system.mode.transition', { mode: 'paused' }, { priority: 'critical' });
+        })().catch((error: unknown) => {
+          nativeInventoryHealthy = false;
+          readiness?.markFailed();
+          scheduler.pause();
+          logger.error({ event: 'gateway.native_resource_inventory.pause_failed', err: error }, 'Gateway resource safety gate failed');
+          void access?.close();
+        }).finally(() => { nativeInventoryScan = undefined; });
+      }, 30_000);
+      nativeInventoryTimer.unref();
+    }
+    const localMemory = new LocalMemoryPipeline(store, modelWrites, context.get('modelRouting')!, context.get('modelAdapters')!,
+      logger, Object.values(config.providers).some(provider => provider.api_mode !== 'mock') ? Number(process.env.MODEL_MAX_RESERVATION_MICROS) : 0);
+    if (systemMode === 'ready') localMemory.start();
     if (systemMode === 'ready') scheduler.start(signal);
     else scheduler.pause();
     logger.info(
@@ -312,6 +372,9 @@ export async function startGateway(options: StartGatewayOptions = {}): Promise<G
         stopPromise = (async () => {
           if (storageRetryTimer) clearInterval(storageRetryTimer);
           storageRetryTimer = undefined;
+          if (nativeInventoryTimer) clearInterval(nativeInventoryTimer);
+          nativeInventoryTimer = undefined;
+          await nativeInventoryScan;
           readiness?.markStopping();
           logger.info({ event: 'gateway.stopping' }, 'Stopping QorkBot Gateway');
           const errors: unknown[] = [];
@@ -321,6 +384,7 @@ export async function startGateway(options: StartGatewayOptions = {}): Promise<G
             errors.push(error);
           }
           try {
+            await localMemory.stop();
             await scheduler.stop();
           } catch (error) {
             errors.push(error);
@@ -347,6 +411,11 @@ export async function startGateway(options: StartGatewayOptions = {}): Promise<G
           }
           try {
             await agentLoop.shutdown();
+          } catch (error) {
+            errors.push(error);
+          }
+          try {
+            await storageRetryPass;
           } catch (error) {
             errors.push(error);
           }

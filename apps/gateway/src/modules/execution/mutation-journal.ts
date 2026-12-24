@@ -1,5 +1,9 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { basename, relative, sep } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { filePathPolicy } from './path-policy.js';
+import { resolveBotWorkDirectory } from '../workspace/bot-workspace.js';
 import { canonicalJson } from '../../supervisor/evidence.js';
 import { transitionToolInTransaction } from '../runtime/agent-loop-storage.js';
 
@@ -53,6 +57,17 @@ export function persistExecutionMutationPlan(db: DatabaseSync, input: ExecutionM
       currentExecutionId: string | null; runStatus: string; cancellationIntent: string | null;
     } | undefined;
   if (!execution) throw new Error('execution_not_found');
+  const target = db.prepare(`SELECT t.arguments,b.workspace_path,a.resolved_target_path FROM tool_calls t
+    JOIN bots b ON b.id=t.bot_id LEFT JOIN approvals a ON a.tool_call_id=t.id AND a.status='consumed' AND a.decision='approved'
+    WHERE t.id=? AND t.bot_id=?`).get(input.toolCallId,execution.botId);
+  if (!target) throw new Error('mutation_target_missing');
+  const workspaceDirectory = resolveBotWorkDirectory(String(target.workspace_path));
+  const pathPolicy = filePathPolicy(input.tool, JSON.parse(String(target.arguments)), workspaceDirectory);
+  if (pathPolicy.protectedPath || !pathPolicy.resolvedPath || (pathPolicy.outsideWorkspace
+    ? target.resolved_target_path !== pathPolicy.resolvedPath || input.relativePath !== basename(pathPolicy.resolvedPath)
+    : input.relativePath !== relative(realpathSync(workspaceDirectory), pathPolicy.resolvedPath).split(sep).join('/'))) {
+    throw new Error('mutation_target_changed');
+  }
   const prior = db.prepare('SELECT plan_digest AS planDigest,acknowledged_at AS acknowledgedAt FROM execution_mutation_plans WHERE execution_id=?')
     .get(input.executionId) as { planDigest: string; acknowledgedAt: number } | undefined;
   const expectedToolStatus = prior ? 'executing' : 'intent_committed';

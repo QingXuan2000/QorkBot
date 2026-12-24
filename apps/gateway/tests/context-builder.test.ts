@@ -1,7 +1,42 @@
+import { renderAgentPrompt } from '../src/modules/model/agent-prompt.js';
+import { renderHeartbeatInstruction } from '../src/modules/runtime/heartbeat-instructions.js';
 import { describe, expect, it } from 'vitest';
 import { ContextBuilder, ContextLimitError, estimateModelInputTokens } from '../src/modules/model/context-builder.js';
 
 describe('ContextBuilder', () => {
+  it('injects Bot profile files and keeps customized heartbeat guidance inside the trusted system turn', () => {
+    const heartbeatInstruction = renderHeartbeatInstruction('Inspect the billing checklist in the workspace.');
+    const built = new ContextBuilder().build({
+      runId: 'heartbeat-run', botId: 'bot-profile', model: 'default', soul: 'Legacy Bot instructions.',
+      workspaceProfile: {
+        agents: 'AGENTS guidance marker.',
+        identity: 'IDENTITY guidance marker.',
+        soul: 'SOUL guidance marker.',
+        tools: 'TOOLS guidance marker.',
+        user: 'USER background marker.',
+        memory: 'MEMORY background marker.',
+      },
+      heartbeatInstruction,
+      heartbeat: { intervalMs: 60_000 },
+      messages: [{
+        id: 'heartbeat:heartbeat-run', runId: 'heartbeat-run', admissionSequence: 1, messageOrdinal: 0,
+        role: 'user', source: 'heartbeat', content: heartbeatInstruction, contentTrust: 'untrusted',
+        instructionAuthority: 'data',
+      }],
+      memory: [], globalMemory: [],
+    });
+
+    const system = built.messages[0]?.content ?? '';
+    for (const marker of [
+      'Legacy Bot instructions.', 'AGENTS guidance marker.', 'IDENTITY guidance marker.',
+      'SOUL guidance marker.', 'TOOLS guidance marker.', 'USER background marker.', 'MEMORY background marker.',
+      'Inspect the billing checklist in the workspace.', 'reply with exactly HEARTBEAT_OK',
+    ]) expect(system).toContain(marker);
+    expect(built.messages.some((message) => message.content.includes('Run the scheduled heartbeat check now.'))).toBe(true);
+    expect(built.messages.filter((message) => message.role === 'user')).toHaveLength(1);
+    expect(built.messages.at(-1)?.content).toBe('Run the scheduled heartbeat check now.');
+  });
+
   it('places stable Bot and global Memory before changing conversation history', () => {
     const built = new ContextBuilder().build({
       runId: 'run-1', botId: 'bot-1', model: 'deepseek/deepseek-flash', soul: 'Be concise.',
@@ -16,7 +51,7 @@ describe('ContextBuilder', () => {
     });
 
     expect(built.messages.map((message) => message.role)).toEqual(['system', 'user', 'user', 'user', 'assistant']);
-    expect(built.messages[0]?.content).toBe('Be concise.');
+    expect(built.messages[0]?.content).toBe(renderAgentPrompt('Be concise.'));
     expect(built.messages[1]?.content).toContain('bot_memory');
     expect(built.messages[2]?.content).toContain('global_memory');
     expect(built.messages[3]?.content).toBe('Question');
@@ -65,7 +100,7 @@ describe('ContextBuilder', () => {
   });
 
   it('keeps the newest complete conversation groups when the context budget is full', () => {
-    const built = new ContextBuilder(1_000).build({
+    const built = new ContextBuilder(1_000 + renderAgentPrompt('').length).build({
       runId: 'run-3', botId: 'bot-1', model: 'default', soul: '', memory: [], globalMemory: [],
       messages: [
         { id: 'old-user', runId: 'run-1', admissionSequence: 1, messageOrdinal: 1, role: 'user', content: 'old question',
@@ -213,7 +248,7 @@ describe('ContextBuilder', () => {
       ],
     });
     expect(built.includedMessageIds).toEqual(['current-user']);
-    expect(built.taintSources).toEqual(['message:current-user']);
+    expect(built.taintSources).toEqual(['historical_excerpts:bot-1', 'message:current-user']);
     expect(built.tainted).toBe(true);
   });
 
@@ -243,9 +278,59 @@ describe('ContextBuilder', () => {
         { id: 'current-user', runId: 'run-2', admissionSequence: 2, messageOrdinal: 1, role: 'user', content: 'now',
           source: 'client_input', contentTrust: 'trusted', instructionAuthority: 'authorized_user' },
       ],
-    }, [], { maxInputTokens: 80 });
+    }, [], { maxInputTokens: 80 + estimateModelInputTokens(renderAgentPrompt('')) });
     expect(built.includedMessageIds).toEqual(['current-user']);
     expect(built.messages.some((message) => message.content.includes('bot_memory'))).toBe(true);
     expect(built.messages.some((message) => message.content.includes('o'.repeat(50)))).toBe(false);
+  });
+
+  it('keeps multimodal user parts and a skill catalog in the built context', () => {
+    const built = new ContextBuilder().build({
+      runId: 'run-media', botId: 'bot-1', model: 'default',
+      soul: 'Be concise.\n\nAvailable skills. Call skill.read before following one:\n- demo: Demo skill',
+      messages: [{
+        id: 'user-media', runId: 'run-media', admissionSequence: 1, messageOrdinal: 1, role: 'user',
+        content: JSON.stringify({ kind: 'qorkbot.content', parts: [
+          { type: 'text', text: 'look' },
+          { type: 'image', source: { type: 'inline', mediaType: 'image/png', data: 'AAAA' } },
+        ] }),
+        source: 'client_input', contentTrust: 'trusted', instructionAuthority: 'authorized_user', provenance: [],
+      }],
+      memory: [], globalMemory: [],
+    });
+    expect(built.messages[0]?.content).toContain('demo: Demo skill');
+    expect(built.messages[1]?.content).toBe('look');
+    expect(built.messages[1]?.parts?.some((part) => part.type === 'image')).toBe(true);
+  });
+
+  it('does not count inline image base64 as text characters or tokens', () => {
+    const built = new ContextBuilder(10_000).build({
+      runId: 'run-image', botId: 'bot-1', model: 'default', soul: '', memory: [], globalMemory: [],
+      messages: [{
+        id: 'user-image', runId: 'run-image', admissionSequence: 1, messageOrdinal: 1, role: 'user',
+        content: JSON.stringify({ kind: 'qorkbot.content', parts: [
+          { type: 'text', text: 'describe this image' },
+          { type: 'image', source: { type: 'inline', mediaType: 'image/png', data: 'A'.repeat(200_000) } },
+        ] }),
+        source: 'client_input', contentTrust: 'trusted', instructionAuthority: 'authorized_user', provenance: [],
+      }],
+    }, [], { maxInputTokens: 4_000 });
+
+    expect(built.includedMessageIds).toEqual(['user-image']);
+    expect(built.messages[1]?.content).toBe('describe this image');
+    expect(built.messages[1]?.parts?.some((part) => part.type === 'image')).toBe(true);
+  });
+
+  it('reports a token limit instead of a character limit for oversized media', () => {
+    expect(() => new ContextBuilder(10_000).build({
+      runId: 'run-image', botId: 'bot-1', model: 'default', soul: '', memory: [], globalMemory: [],
+      messages: [{
+        id: 'user-image', runId: 'run-image', admissionSequence: 1, messageOrdinal: 1, role: 'user',
+        content: JSON.stringify({ kind: 'qorkbot.content', parts: [
+          { type: 'image', source: { type: 'inline', mediaType: 'image/png', data: 'A'.repeat(200_000) } },
+        ] }),
+        source: 'client_input', contentTrust: 'trusted', instructionAuthority: 'authorized_user', provenance: [],
+      }],
+    }, [], { maxInputTokens: 100 })).toThrowError(expect.objectContaining({ reason: 'token_limit' }));
   });
 });

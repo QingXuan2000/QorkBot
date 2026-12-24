@@ -1,0 +1,43 @@
+#include <tunables/global>
+
+profile qorkbot-gateway flags=(attach_disconnected) {
+  #include <abstractions/base>
+  #include <abstractions/nameservice>
+  #include <abstractions/ssl_certs>
+
+  network inet stream,
+  network inet6 stream,
+  network inet dgram,
+  network inet6 dgram,
+  unix,
+  dbus,
+  signal (send, receive) peer=qorkbot-gateway,
+  signal (receive) peer=unconfined,
+
+  /usr/** r,
+  /usr/lib/** mr,
+  /lib/** mr,
+  /lib64/** mr,
+  /etc/qorkbot/** r,
+  /etc/os-release r,
+  /etc/machine-id r,
+  /etc/localtime r,
+  /opt/qorkbot/** r,
+  /opt/qorkbot/**.node mr,
+  /opt/qorkbot/**.so* mr,
+  /var/lib/qorkbot/ rw,
+  /var/lib/qorkbot/** rwk,
+  /run/user/** r,
+  /run/user/*/bus rw,
+  /run/user/*/systemd/private rw,
+  /run/systemd/** r,
+  /proc/** r,
+  /sys/fs/cgroup/** r,
+  /sys/kernel/security/apparmor/profiles r,
+  /dev/null rw,
+  /dev/urandom r,
+  /dev/random r,
+
+  /usr/bin/{node,flock,sh,dash,cat,grep,systemctl,systemd-run,fallocate,lsattr} ix,
+  /bin/{sh,dash,cat} ix,
+}

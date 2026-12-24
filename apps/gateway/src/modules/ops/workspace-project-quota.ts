@@ -93,7 +93,7 @@ function parseManifest(content: string): Map<string, ManifestEntry> | undefined 
     const fields = line.split('\t');
     if (fields.length !== 5) return undefined;
     const [botId, rawProjectId, workspaceSha256, rawHardBytes, rawHardInodes] = fields as [string, string, string, string, string];
-    if (!/^[a-z][a-z0-9._-]{0,63}$/.test(botId)
+    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(botId)
       || !/^[1-9][0-9]{0,9}$/.test(rawProjectId)
       || !/^[a-f0-9]{64}$/.test(workspaceSha256)
       || !/^[1-9][0-9]{0,15}$/.test(rawHardBytes)
@@ -131,6 +131,14 @@ export class WorkspaceProjectQuotaVerifier {
     return result.verified;
   }
 
+  /** Verify a restore staging directory against the final path's registered project. */
+  async verifyRestoreStage(botId: string, stagePath: string, finalPath: string): Promise<boolean> {
+    try {
+      const entry = (await this.#readManifest()).get(botId);
+      return !!entry && await this.#verifyTarget({ botId, workspacePath: stagePath }, entry, 0, finalPath);
+    } catch { return false; }
+  }
+
   /** Read the trusted manifest once, then verify every active Bot workspace before publishing mutation tools. */
   async verifyMany(targets: readonly WorkspaceProjectQuotaTarget[], requiredAdditionalBytes: number): Promise<WorkspaceProjectQuotaBatchResult> {
     const failedBotIds = new Set<string>();
@@ -155,9 +163,9 @@ export class WorkspaceProjectQuotaVerifier {
     return { verified: targets.length > 0 && failed.length === 0, checkedBotCount: targets.length, failedBotIds: failed };
   }
 
-  async #verifyTarget(target: WorkspaceProjectQuotaTarget, entry: ManifestEntry, requiredAdditionalBytes: number): Promise<boolean> {
+  async #verifyTarget(target: WorkspaceProjectQuotaTarget, entry: ManifestEntry, requiredAdditionalBytes: number, registeredPath = target.workspacePath): Promise<boolean> {
     const { botId, workspacePath } = target;
-    if (!/^[a-z][a-z0-9._-]{0,63}$/.test(botId)
+    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(botId)
       || !workspacePath.startsWith('/')
       || !Number.isSafeInteger(requiredAdditionalBytes)
       || requiredAdditionalBytes < 0) return false;
@@ -168,7 +176,7 @@ export class WorkspaceProjectQuotaVerifier {
       if (resolve(workspacePath) !== canonicalWorkspace) return false;
       const workspaceStat = await lstat(canonicalWorkspace);
       if (!workspaceStat.isDirectory() || workspaceStat.isSymbolicLink()
-        || createHash('sha256').update(canonicalWorkspace).digest('hex') !== entry.workspaceSha256) return false;
+        || resolve(registeredPath) !== registeredPath || createHash('sha256').update(registeredPath).digest('hex') !== entry.workspaceSha256) return false;
 
       const [attributes, filesystem] = await Promise.all([
         this.probe.projectAttributes(canonicalWorkspace),

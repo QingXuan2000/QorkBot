@@ -62,7 +62,7 @@ describe('GatewayStore A2', () => {
     ).all().map((row) => String(row.name)));
     const expected = p0TableInventory.filter((table) => ['A2', 'A3', 'A4', 'A5', 'A6', 'B2', 'B1', 'B5', 'P0-C', 'P0-D', 'P0-E', 'C1', 'C3', 'S7'].includes(table.stage)
       || (table.stage === 'B3' && ['recovery_reviews', 'execution_evidence', 'execution_receipts'].includes(table.name))).map((table) => table.name).sort();
-    expect(p0TableInventory).toHaveLength(43);
+    expect(p0TableInventory).toHaveLength(48);
     expect(actual.sort()).toEqual(expected);
   });
 
@@ -132,7 +132,7 @@ describe('GatewayStore A2', () => {
     store = await GatewayStore.open(dataDir);
     const now = Date.now();
     store.transaction((db) => {
-      makeRun(db, { botId: 'review-bot', runId: 'review-run', profileId: 'review-profile', status: 'manual_review', activeRunId: 'review-run' });
+      makeRun(db, { botId: 'review-bot', runId: 'review-run', profileId: 'review-profile', status: 'manual_review', activeRunId: null });
       db.prepare(`INSERT INTO recovery_reviews(id,bot_id,run_id,status,reason_code,details_json,opened_at,updated_at)
         VALUES ('review-1','review-bot','review-run','open','execution_outcome_unresolved','{}',?,?)`).run(now, now);
     });
@@ -167,14 +167,15 @@ describe('GatewayStore A2', () => {
       db.exec('PRAGMA foreign_keys=ON');
       applyMigrations(db, gatewayMigrations.slice(0, version));
       db.exec('BEGIN IMMEDIATE');
-      for (const status of statuses) makeRun(db, { botId: status, runId: status, profileId: status, status, activeRunId: status });
+      for (const status of statuses) makeRun(db, { botId: status, runId: status, profileId: status, status,
+        activeRunId: status === 'manual_review' && version >= 44 ? null : status });
       db.exec('COMMIT');
     } finally { db.close(); }
     store = await GatewayStore.open(dataDir);
     expect(store.getDiagnostics()).toMatchObject({ schemaVersion: CURRENT_SCHEMA_VERSION, integrity: 'ok', ownershipViolations: 0 });
     expect(store.read(d => d.prepare('PRAGMA foreign_key_check').all())).toEqual([]);
     expect(store.read(d => d.prepare('SELECT status,active_run_id FROM runs JOIN bots ON bots.id=runs.bot_id ORDER BY status').all()))
-      .toEqual(statuses.sort().map(status => ({ status, active_run_id: status })));
+      .toEqual(statuses.sort().map(status => ({ status, active_run_id: status === 'manual_review' ? null : status })));
   });
 
   const crashCases = gatewayMigrations.flatMap(({ version }) =>

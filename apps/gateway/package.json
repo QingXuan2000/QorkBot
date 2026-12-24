@@ -3,16 +3,20 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "files": ["dist", "config", "native/bin/qorkbot-engine"],
+  "files": [
+    "dist",
+    "config",
+    "native/bin/qorkbot-engine"
+  ],
   "scripts": {
     "predev": "pnpm --filter @qorkbot/gateway-contracts build",
-    "dev": "tsx watch src/main.ts",
+    "dev": "node ../../scripts/gateway-supervisor.mjs --watch-path=src --watch-path=../../config.yaml --import tsx src/main.ts",
     "start": "node dist/main.js",
     "build": "pnpm --filter @qorkbot/gateway-contracts build && tsc -b",
     "precheck": "pnpm --filter @qorkbot/gateway-contracts build",
     "check:storage-writes": "node scripts/check-storage-write-inventory.mjs",
     "check": "pnpm check:storage-writes && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.tests.json",
-    "pretest": "pnpm --filter @qorkbot/gateway-contracts build",
+    "pretest": "pnpm run build && bash native/build.sh",
     "test": "vitest run",
     "preprovider:smoke": "pnpm --filter @qorkbot/gateway-contracts build",
     "provider:smoke": "tsx scripts/provider-smoke.ts",
@@ -24,15 +28,18 @@
     "@qorkbot/gateway-contracts": "workspace:*",
     "@qorkbot/native-binding": "workspace:*",
     "cordis": "3.18.1",
+    "cron-parser": "^5.11.0",
     "pino": "10.4.0",
+    "ws": "^8.23.4",
     "yaml": "2.9.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "26.6.11",
+    "@types/ws": "^8.18.2",
+    "tsx": "4.23.15",
     "typescript": "7.0.2",
     "vite": "8.4.2",
-    "vitest": "5.1.2",
-    "tsx": "4.23.15"
+    "vitest": "5.1.2"
   }
 }

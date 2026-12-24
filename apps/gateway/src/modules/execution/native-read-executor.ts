@@ -1,14 +1,19 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import { dirname, isAbsolute, relative, sep } from 'node:path';
+import { filePathPolicy, isSafeWorkspaceRoot } from './path-policy.js';
 import type { GatewayStore } from '../store/sqlite-store.js';
 import type { WorkerPool } from '../../worker/pool.js';
 import type { NativeMessage } from '../../worker/protocol.js';
 import type { StorageWriteCommandQueue } from '../store/storage-write-command-queue.js';
 import { canonicalJson } from '../../supervisor/evidence.js';
 import { ExecutionReceiptSpool } from './receipt-spool.js';
-import { validBashArguments } from './capabilities.js';
-import { createBashSandboxProfile, createMutationSandboxProfile, createReadOnlySandboxProfile } from './sandbox-profile.js';
+import { createMutationSandboxProfile, createReadOnlySandboxProfile } from './sandbox-profile.js';
 import { createExecutionWriteQueue } from './storage-commands.js';
 import { persistMutationPlanAndAcknowledge } from './mutation-acknowledger.js';
+import { decideToolPermission } from './tool-permission-engine.js';
+import { validReadArguments, validGrepArguments } from './file-tool-arguments.js';
+import { resolveBotWorkDirectory } from '../workspace/bot-workspace.js';
 
 type Row = Record<string, unknown>;
 const sha256 = (value: string): string => createHash('sha256').update(value).digest('hex');
@@ -24,7 +29,6 @@ export type NativeMutationResult = { executionId: string; toolName: 'write' | 'e
 export type NativeExecutionResult = NativeReadResult | NativeMutationResult;
 
 export type NativeReadResult =
-  | { executionId: string; toolName: 'bash'; stdout: string; stderr: string; exitCode: number }
   | { executionId: string; toolName: 'read'; content: string; bytesRead: number }
   | { executionId: string; toolName: 'stat'; kind: 'file' | 'directory'; bytes: number }
   | { executionId: string; toolName: 'list'; entries: Array<{ name: string; kind: 'file' | 'directory'; bytes: number }> }
@@ -36,7 +40,7 @@ export class NativeReadExecutor {
   readonly supportsAuthorizationMerge = true;
   readonly #receiptSpool: ExecutionReceiptSpool;
   private readonly modelWrites: StorageWriteCommandQueue;
-  constructor(private readonly store: GatewayStore, dataDirectory: string, private readonly workerPool: WorkerPool,
+  constructor(private readonly store: GatewayStore, private readonly dataDirectory: string, private readonly workerPool: WorkerPool,
     modelWrites?: StorageWriteCommandQueue) {
     this.modelWrites = modelWrites ?? createExecutionWriteQueue(store);
     this.#receiptSpool = new ExecutionReceiptSpool(`${dataDirectory}/execution/receipts`);
@@ -65,13 +69,16 @@ export class NativeReadExecutor {
       WHERE t.id=?`).get(input.toolCallId) as Row | undefined);
     const pendingAuthorization = input.authorizeTool === true && tool?.toolStatus !== 'intent_committed';
     const acceptableStatuses = pendingAuthorization ? ['proposed', 'evaluating'] : ['intent_committed'];
-    if (!tool || !['read','stat','list','glob','grep','bash', ...(allowMutations ? ['write','edit'] : [])].includes(String(tool.toolName))
+    if (!tool || !['read','stat','list','glob','grep', ...(allowMutations ? ['write','edit'] : [])].includes(String(tool.toolName))
       || !acceptableStatuses.includes(String(tool.toolStatus))
       || tool.runStatus !== 'running' || tool.cancellationIntent !== null || tool.botStatus !== 'enabled'
       || tool.currentProfileId !== tool.permissionProfileId || typeof tool.workspacePath !== 'string'
       || typeof tool.permissionProfile !== 'string' || typeof tool.permissionProfileId !== 'string') {
       throw new Error('native_execution_not_authorized');
     }
+    const botRoot = String(tool.workspacePath);
+    if (!isSafeWorkspaceRoot(botRoot, this.dataDirectory)) throw new Error('workspace_boundary_denied');
+    const workspaceDirectory = resolveBotWorkDirectory(botRoot);
     let args: unknown;
     let permissionProfile: unknown;
     try { args = JSON.parse(String(tool.arguments)) as unknown; permissionProfile = JSON.parse(tool.permissionProfile) as unknown; }
@@ -79,10 +86,14 @@ export class NativeReadExecutor {
     const isPattern = tool.toolName === 'glob' || tool.toolName === 'grep';
     const isMutation = tool.toolName === 'write' || tool.toolName === 'edit';
     if (!args || typeof args !== 'object' || Array.isArray(args)
-      || (tool.toolName === 'bash'
-        ? !validBashArguments(args as Row)
+      || (tool.toolName === 'read' ? !validReadArguments(args as Row)
+        : tool.toolName === 'grep' ? !validGrepArguments(args as Row)
         : isPattern
         ? typeof (args as Row).pattern !== 'string' || Object.keys(args).some((key) => key !== 'pattern')
+        : tool.toolName === 'edit'
+          ? typeof (args as Row).path !== 'string' || typeof (args as Row).old !== 'string' || !(args as Row).old
+            || typeof (args as Row).new !== 'string' || Buffer.byteLength((args as Row).new as string) > 65_536
+            || Object.keys(args).some(key => !['path','old','new'].includes(key))
         : isMutation
           ? typeof (args as Row).path !== 'string' || typeof (args as Row).content !== 'string'
             || Object.keys(args).some((key) => key !== 'path' && key !== 'content')
@@ -92,21 +103,33 @@ export class NativeReadExecutor {
       throw new Error('native_execution_request_invalid');
     }
     const policy = permissionProfile as Row;
-    const allowedTools = policy.tools;
-    const toolAllowed = Array.isArray(allowedTools) ? allowedTools.includes(String(tool.toolName))
-      : Boolean(allowedTools && typeof allowedTools === 'object' && !Array.isArray(allowedTools)
-        && (allowedTools as Row)[String(tool.toolName)] === true);
-    if (!toolAllowed) throw new Error('native_execution_permission_denied');
+    const pathPolicy = filePathPolicy(String(tool.toolName), args as Row, workspaceDirectory);
+    const verdict = decideToolPermission({ name: String(tool.toolName), args: args as Row, profile: policy, ...pathPolicy, interactive: true });
+    const toolAllowed = verdict.decision === 'allow';
+    // An approved request remains bound to this exact call and permission profile.
+    const approved = !toolAllowed && this.store.read((db) => Boolean(db.prepare(
+      `SELECT 1 FROM approvals WHERE tool_call_id=? AND run_id=? AND bot_id=?
+       AND permission_profile_id=? AND request_digest=? AND status='consumed' AND decision='approved'
+       AND resolved_target_path IS ?`
+    ).get(input.toolCallId, String(tool.runId), String(tool.botId), String(tool.permissionProfileId), String(tool.requestDigest),
+      pathPolicy.resolvedPath ?? null)));
+    if (!toolAllowed && !(approved && verdict.decision === 'ask')) throw new Error('native_execution_permission_denied');
+    let externalFile: { workspacePath: string; targetPath: string } | undefined;
+    if (pathPolicy.outsideWorkspace) {
+      if (process.platform !== 'linux' || !approved || !pathPolicy.resolvedPath || pathPolicy.protectedPath) throw new Error('external_path_denied');
+      const targetPath = pathPolicy.resolvedPath;
+      const dataRoot = realpathSync(this.dataDirectory);
+      const dataRelative = relative(dataRoot, targetPath);
+      if (!dataRelative || (!dataRelative.startsWith('..' + sep) && dataRelative !== '..' && !isAbsolute(dataRelative))) throw new Error('external_path_protected');
+      if (dirname(targetPath) === '/') throw new Error('external_root_denied');
+      externalFile = { workspacePath: workspaceDirectory, targetPath };
+    }
     const runDeadline = Number(tool.runDeadline);
     if (!Number.isSafeInteger(runDeadline) || runDeadline <= Date.now()) throw new Error('native_execution_deadline_expired');
 
     const executionId = randomUUID();
     const requestId = randomUUID();
-    const processMode = tool.toolName === 'bash' && (args as Row).mode !== undefined;
-    if (processMode && !(Array.isArray(allowedTools) ? allowedTools.includes('bash_process')
-      : (allowedTools as Row).bash_process === true)) throw new Error('native_bash_process_permission_denied');
-    const effectiveProfile = processMode ? createBashSandboxProfile()
-      : isMutation ? createMutationSandboxProfile() : createReadOnlySandboxProfile();
+    const effectiveProfile = isMutation ? createMutationSandboxProfile() : createReadOnlySandboxProfile();
     const permissionDigest = sha256(canonicalJson({
       permissionProfileId: tool.permissionProfileId,
       permissionProfileVersion: tool.permissionProfileVersion,
@@ -167,7 +190,9 @@ export class NativeReadExecutor {
           execution: {
             executionId, requestId, botId: String(tool.botId), runId: String(tool.runId), toolCallId: input.toolCallId,
             workerIdentity, purpose: 'tool_attempt', permissionProfileId: String(tool.permissionProfileId), resourceGroupKey,
-            workspacePath: tool.workspacePath, requestDigest: String(tool.requestDigest), permissionDigest,
+            workspacePath: externalFile ? dirname(externalFile.targetPath) : workspaceDirectory,
+            ...(externalFile ? { externalFile } : {}), requestDigest: String(tool.requestDigest), permissionDigest,
+            ...(approved && pathPolicy.sensitive && pathPolicy.resolvedPath ? { approvedSensitivePath: pathPolicy.resolvedPath } : {}),
             sandboxProfileDigest: effectiveProfile.sandboxProfileDigest,
             effectiveProfileDigest: effectiveProfile.effectiveProfileDigest, anchorDigest, profile: effectiveProfile.profile,
           },
@@ -199,9 +224,7 @@ export class NativeReadExecutor {
         payload: { tool: String(tool.toolName), arguments: args as Record<string, unknown>, authorization: consumed },
       };
       launchDispatched = true;
-      const interrupt = () => lease.interruptBash?.(executionId);
-      if (processMode) input.signal?.addEventListener('abort', interrupt, { once: true });
-      const launched = await lease.request(launch).finally(() => input.signal?.removeEventListener('abort', interrupt));
+      const launched = await lease.request(launch);
       if (launched.type !== 'execution.launch_consumed' || !launched.payload.evidence
         || typeof launched.payload.evidence !== 'object' || !launched.payload.response
         || typeof launched.payload.response !== 'object') throw new Error('native_execution_launch_failed');
@@ -210,6 +233,10 @@ export class NativeReadExecutor {
       await this.modelWrites.submitCommand('execution.start.commit', { executionId, evidence: { evidenceType: launchEvidence.evidenceType,
         payload: launchEvidence.payload, signature: launchEvidence.signature, now: launchEvidence.createdAt } });
       if (launchResponse.type === 'execution.mutation_planned') {
+        if (input.signal?.aborted) {
+          await lease.request({ ...envelope, requestId: randomUUID(), type: 'execution.stop', payload: {} });
+          throw input.signal.reason ?? new Error('permission_revoked');
+        }
         const mutation = await persistMutationPlanAndAcknowledge({
           launch,
           launchResponse: launched,
@@ -244,7 +271,9 @@ export class NativeReadExecutor {
         if (tool.toolName === 'write' || tool.toolName === 'edit') {
           if (launchResponse.type === 'execution.result' && result.noOp === true
             && Object.keys(result).sort().join(',') === 'contentDigest,noOp,path'
-            && result.path === (args as Row).path && result.contentDigest === sha256((args as Row).content as string)) {
+            && result.path === (args as Row).path && typeof result.contentDigest === 'string'
+            && /^[a-f0-9]{64}$/.test(result.contentDigest)
+            && (tool.toolName === 'edit' || result.contentDigest === sha256((args as Row).content as string))) {
             return { executionId, toolName: tool.toolName, path: String(result.path),
               contentDigest: String(result.contentDigest), noOp: true };
           }
@@ -254,17 +283,10 @@ export class NativeReadExecutor {
             && (result.receipt as Row).tool === tool.toolName
             && typeof (result.receipt as Row).relativePath === 'string'
             && typeof (result.receipt as Row).afterContentDigest === 'string') {
-            return { executionId, toolName: tool.toolName, path: String((result.receipt as Row).relativePath),
+            return { executionId, toolName: tool.toolName, path: String((args as Row).path),
               contentDigest: String((result.receipt as Row).afterContentDigest), noOp: false, planDigest: result.planDigest };
           }
           throw new Error('native_mutation_result_invalid');
-        }
-        if (tool.toolName === 'bash') {
-          if (Object.keys(result).sort().join(',') !== 'exitCode,stderr,stdout'
-            || typeof result.stdout !== 'string' || Buffer.byteLength(result.stdout) > 65_536
-            || typeof result.stderr !== 'string' || Buffer.byteLength(result.stderr) > 65_536 || !Number.isInteger(result.exitCode)
-            || Number(result.exitCode) < 0 || Number(result.exitCode) > 255) throw new Error('native_bash_result_invalid');
-          return { executionId, toolName: 'bash', stdout: result.stdout, stderr: result.stderr, exitCode: Number(result.exitCode) };
         }
         if (tool.toolName === 'read') {
           if (typeof result.content !== 'string' || !Number.isSafeInteger(result.bytesRead)) throw new Error('native_read_result_invalid');
@@ -343,8 +365,16 @@ export class NativeReadExecutor {
           : tool.toolName === 'glob' ? 'native_glob_result_invalid'
             : tool.toolName === 'grep' ? 'native_grep_result_invalid' : 'native_stat_result_invalid');
       }
-      await this.#receiptSpool.importFromSpool(this.store, executionId, Date.now(), this.modelWrites);
+      // A closed read-only failure can be returned to the model after its signed
+      // receipt is adopted. Uncertain effects remain on the recovery path.
+      const readOnlyFailure = !isMutation;
+      if (readOnlyFailure) {
+        await this.#receiptSpool.importAndAdoptFromSpool(this.store, executionId, Date.now(), this.modelWrites);
+      } else {
+        await this.#receiptSpool.importFromSpool(this.store, executionId, Date.now(), this.modelWrites);
+      }
       committed = true;
+      if (readOnlyFailure) await this.#receiptSpool.acknowledgeAdopted(this.store, executionId, Date.now(), this.modelWrites);
       const failureCode = launchResponse.type === 'execution.error' && typeof launchResponse.payload.code === 'string'
         && /^[a-z0-9_]+$/.test(launchResponse.payload.code) ? launchResponse.payload.code : 'unknown';
       throw new Error(`native_file_tool_failed:${failureCode}`);
@@ -384,7 +414,8 @@ export class NativeReadExecutor {
     } finally {
       if (committed || !executionMayExist) {
         await this.#receiptSpool.releaseExecutionReservation(executionId);
-        lease.release();
+        // A lost or still-busy Worker must not replace the execution outcome in flight.
+        try { lease.release(); } catch { /* the Worker stays retired or reserved for recovery */ }
       }
       // An uncertain or unreceipted execution keeps its Worker unavailable for recovery.
     }

@@ -25,4 +25,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm check
+      - run: pnpm build:web
+      - run: test -s apps/web/dist/index.html
+      - run: rustup toolchain install nightly --profile minimal
       - run: pnpm test
+      - run: node apps/gateway/native/bindings/node/test.mjs

@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readBackupMaintenanceIntent } from '../src/modules/ops/backup.js';
 import { readFile, link, mkdtemp, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, generateKeyPairSync, randomUUID, sign as signBytes } from 'node:crypto';
 import { createConnection } from 'node:net';
@@ -19,6 +19,7 @@ import { ExecutionReceiptSpool } from '../src/modules/execution/receipt-spool.js
 import type { DurableExecutionRecoveryHandoff } from '../src/modules/execution/receipt-spool.js';
 import { createReadOnlySandboxProfile } from '../src/modules/execution/sandbox-profile.js';
 import { beginExecutionPreparation, consumeLaunchAuthorization, issueLaunchAuthorization, markExecutionPrepared, recordSupervisorEvidence, registerExecutionAnchor } from '../src/modules/execution/registry.js';
+import { BOT_PROFILE_FILE_NAMES } from '../src/modules/workspace/bot-workspace.js';
 
 let dataDir: string;
 let gateway: GatewayHandle | undefined;
@@ -67,6 +68,192 @@ async function adminRequest(socketPath: string, request: unknown): Promise<Recor
 }
 
 describe('A6 local Admin Unix Socket', () => {
+  it('creates, chats, deletes and reuses a retained workspace without sharing Bot history', async () => {
+    const port = await availablePort();
+    const config: GatewayConfig = {
+      server: { host: '127.0.0.1', port }, dataDir, logLevel: 'silent', default_provider: 'mock',
+      providers: { mock: { api_mode: 'mock', models: { default: {} }, default_model: 'default', models_discovered: false, priority: 100 } },
+      tools: { mode: 'mock' },
+    };
+    gateway = await startGateway({ config, logger: pino({ level: 'silent' }) });
+    const socket = gateway.adminSocketPath;
+    const workspace = join(dataDir, 'workspaces', 'new', 'workspace');
+    const create = (id: string, path = workspace) => adminRequest(socket, { method: 'POST', path: '/api/bots',
+      body: { id, name: id, workspacePath: path, model: 'default' } });
+    expect(await create('first')).toMatchObject({ ok: true, result: { id: 'first', workspacePath: workspace } });
+    expect((await stat(workspace)).isDirectory()).toBe(true);
+    expect((await readdir(workspace)).sort()).toEqual(['workspace', ...BOT_PROFILE_FILE_NAMES].sort());
+    expect((await stat(join(workspace, 'workspace'))).isDirectory()).toBe(true);
+    expect((await readdir(join(workspace, 'workspace')))).toEqual([]);
+    for (const name of BOT_PROFILE_FILE_NAMES) {
+      expect((await readFile(join(workspace, name), 'utf8')).trim()).not.toBe('');
+    }
+    await writeFile(join(workspace, 'keep.txt'), 'retained');
+    await writeFile(join(workspace, 'AGENTS.md'), 'Retained Bot collaboration rules.');
+    expect(await create('duplicate')).toMatchObject({ ok: false, error: 'workspace_in_use' });
+    const issue = await adminRequest(socket, { method: 'POST', path: '/api/api-keys',
+      body: { name: 'lifecycle', roles: ['client'], botIds: [], allBots: true } });
+    const headers = { authorization: `Bearer ${(issue.result as { apiKey: string }).apiKey}`, 'content-type': 'application/json' };
+    const base = `http://127.0.0.1:${port}`;
+    const chat = await fetch(`${base}/api/bots/first/chat`, { method: 'POST', headers,
+      body: JSON.stringify({ message: 'first conversation', requestId: 'first-chat', stream: true }) });
+    expect(await chat.text()).toContain('event: reply.completed');
+    const firstHistory = await (await fetch(`${base}/api/bots/first/messages`, { headers })).json() as unknown[];
+    expect(firstHistory.length).toBeGreaterThan(0);
+    expect(await adminRequest(socket, { method: 'DELETE', path: '/api/bots/first' })).toMatchObject({ ok: true, result: { deleted: true } });
+    expect(await adminRequest(socket, { method: 'DELETE', path: '/api/bots/first' })).toMatchObject({ ok: true });
+    expect((await fetch(`${base}/api/bots/first`, { headers })).status).toBe(404);
+    expect(await create('second')).toMatchObject({ ok: true, result: { id: 'second', workspacePath: workspace } });
+    expect(await readFile(join(workspace, 'keep.txt'), 'utf8')).toBe('retained');
+    expect(await readFile(join(workspace, 'AGENTS.md'), 'utf8')).toBe('Retained Bot collaboration rules.');
+    expect(await (await fetch(`${base}/api/bots/second/messages`, { headers })).json()).toEqual([]);
+    const secondChat = await fetch(`${base}/api/bots/second/chat`, { method: 'POST', headers,
+      body: JSON.stringify({ message: 'second conversation', requestId: 'second-chat' }) });
+    expect(await secondChat.json()).toMatchObject({ status: 'completed', reply: expect.stringContaining('second conversation') });
+    const other = join(dataDir, 'workspaces', 'other');
+    expect(await create('third', other)).toMatchObject({ ok: true });
+    expect((await readdir(other)).sort()).toEqual(['workspace', ...BOT_PROFILE_FILE_NAMES].sort());
+    expect(await adminRequest(socket, { method: 'PATCH', path: '/api/bots/third',
+      body: { expectedConfigRevision: 1, update: { workspacePath: workspace } } })).toMatchObject({ ok: false, error: 'workspace_in_use' });
+  }, 30_000);
+
+  it('publishes permission tools and applies versioned default permissions only to new Bots', async () => {
+    const port = await availablePort();
+    const config: GatewayConfig = {
+      server: { host: '127.0.0.1', port }, dataDir, logLevel: 'silent',
+      default_provider: 'mock',
+      providers: { mock: { api_mode: 'mock', models: { default: {} }, default_model: 'default', models_discovered: false, priority: 100 } },
+      tools: { mode: 'mock' },
+    };
+    gateway = await startGateway({ config, logger: pino({ level: 'silent' }) });
+    const socketPath = gateway.adminSocketPath;
+
+    const catalog = await adminRequest(socketPath, { method: 'GET', path: '/api/permission-tools' });
+    expect(catalog).toMatchObject({ ok: true, result: { executionProfile: 'control_plane_only' } });
+    const tools = (catalog.result as { tools: Array<{ name: string; kind: string }> }).tools;
+    expect(tools).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'shell', kind: 'plugin' }),
+      expect.objectContaining({ name: 'memory_read', kind: 'plugin' }),
+      expect.objectContaining({ name: 'web.fetch', kind: 'plugin' }),
+      expect.objectContaining({ name: 'plugins', kind: 'capability' }),
+    ]));
+
+    expect(await adminRequest(socketPath, { method: 'GET', path: '/api/permission-defaults' }))
+      .toMatchObject({ ok: true, result: { revision: 0, profile: {} } });
+    const firstProfile = { tools: { todo: true }, askTools: { 'web.fetch': true } };
+    expect(await adminRequest(socketPath, {
+      method: 'PATCH',
+      path: '/api/permission-defaults',
+      body: { expectedRevision: 0, profile: firstProfile },
+    })).toMatchObject({ ok: true, result: { revision: 1, profile: firstProfile } });
+    expect(await adminRequest(socketPath, {
+      method: 'PATCH',
+      path: '/api/permission-defaults',
+      body: { expectedRevision: 0, profile: {} },
+    })).toMatchObject({ ok: false, error: 'conflict' });
+
+    const inherited = await adminRequest(socketPath, {
+      method: 'POST',
+      path: '/api/bots',
+      body: { id: 'inherited-permissions', name: 'Inherited', workspacePath: join(dataDir, 'workspaces', 'inherited'), model: 'default' },
+    });
+    expect(inherited.ok).toBe(true);
+    expect(await adminRequest(socketPath, { method: 'GET', path: '/api/bots/inherited-permissions/permissions' }))
+      .toMatchObject({ ok: true, result: { version: 1, profile: firstProfile } });
+
+    const secondProfile = { tools: {}, askTools: { memory_read: true } };
+    expect(await adminRequest(socketPath, {
+      method: 'PATCH',
+      path: '/api/permission-defaults',
+      body: { expectedRevision: 1, profile: secondProfile },
+    })).toMatchObject({ ok: true, result: { revision: 2, profile: secondProfile } });
+    expect(await adminRequest(socketPath, { method: 'GET', path: '/api/bots/inherited-permissions/permissions' }))
+      .toMatchObject({ ok: true, result: { version: 1, profile: firstProfile } });
+
+    const explicitProfile = { tools: { 'mock.echo': true}, askTools: {} };
+    const explicit = await adminRequest(socketPath, {
+      method: 'POST',
+      path: '/api/bots',
+      body: {
+        id: 'explicit-permissions',
+        name: 'Explicit',
+        workspacePath: join(dataDir, 'workspaces', 'explicit'),
+        model: 'default',
+        permissionProfile: explicitProfile,
+      },
+    });
+    expect(explicit.ok).toBe(true);
+    expect(await adminRequest(socketPath, { method: 'GET', path: '/api/bots/explicit-permissions/permissions' }))
+      .toMatchObject({ ok: true, result: { version: 1, profile: explicitProfile } });
+  }, 20_000);
+
+  it('exposes web-search plugin settings through its plugin API', async () => {
+    const port = await availablePort();
+    const config: GatewayConfig = {
+      server: { host: '127.0.0.1', port }, dataDir, logLevel: 'silent',
+      default_provider: 'mock',
+      providers: { mock: { api_mode: 'mock', models: { default: {} }, default_model: 'default', models_discovered: false, priority: 100 } },
+      tools: { mode: 'mock' },
+    };
+    gateway = await startGateway({ config, logger: pino({ level: 'silent' }) });
+    const socketPath = gateway.adminSocketPath;
+    const allEnabled = {
+      baidu: true,
+      bing: true,
+      '360': true,
+      google: true,
+      yahoo: true,
+      duckduckgo: true,
+    };
+
+    expect(await adminRequest(socketPath, {
+      method: 'GET',
+      path: '/api/plugins/web-search/settings',
+    })).toMatchObject({ ok: true, result: { revision: 0, engines: allEnabled } });
+
+    const nextEngines = { ...allEnabled, baidu: false, google: false };
+    expect(await adminRequest(socketPath, {
+      method: 'PATCH',
+      path: '/api/plugins/web-search/settings',
+      body: { expectedRevision: 0, engines: nextEngines },
+    })).toMatchObject({ ok: true, result: { revision: 1, engines: nextEngines } });
+
+    expect(await adminRequest(socketPath, {
+      method: 'PATCH',
+      path: '/api/plugins/web-search/settings',
+      body: { expectedRevision: 0, engines: allEnabled },
+    })).toMatchObject({ ok: false, error: 'conflict' });
+
+    await gateway.stop();
+    gateway = await startGateway({ config, logger: pino({ level: 'silent' }) });
+    expect(await adminRequest(gateway.adminSocketPath, {
+      method: 'GET',
+      path: '/api/plugins/web-search/settings',
+    })).toMatchObject({ ok: true, result: { revision: 1, engines: nextEngines } });
+  }, 20_000);
+
+  it('clears only a confirmed paused Bot workspace', async () => {
+    const workspace = await mkdtemp(join(homedir(), '.qorkbot-clear-test-'));
+    try {
+      const config: GatewayConfig = {
+        server: { host: '127.0.0.1', port: await availablePort() }, dataDir, logLevel: 'silent',
+        default_provider:'mock', providers:{mock:{api_mode:'mock',models:{default:{}},default_model:'default',models_discovered:false,priority:100}}, tools: { mode: 'mock' },
+      };
+      gateway = await startGateway({ config, logger: pino({ level: 'silent' }) });
+      const socketPath = gateway.adminSocketPath;
+      const created = await adminRequest(socketPath, { method: 'POST', path: '/api/bots', body: { id: 'clear-test', name: 'Clear', workspacePath: workspace, model: 'default' } });
+      expect(created.ok).toBe(true);
+      const revision = (created.result as { configRevision: number }).configRevision;
+      const clear = { method: 'POST', path: '/api/bots/clear-test/workspace/clear', body: { confirmPath: workspace, expectedConfigRevision: revision } };
+      await writeFile(join(workspace, 'workspace', 'file.txt'), 'test');
+      expect(await adminRequest(socketPath, clear)).toMatchObject({ ok: false, error: 'workspace_requires_paused_bot' });
+      expect((await adminRequest(socketPath, { method: 'POST', path: '/api/bots/clear-test/pause', body: {} })).ok).toBe(true);
+      expect(await adminRequest(socketPath, { ...clear, body: { ...clear.body, confirmPath: '/' } })).toMatchObject({ ok: false, error: 'workspace_confirmation_conflict' });
+      expect(await adminRequest(socketPath, clear)).toMatchObject({ ok: true, result: { cleared: true, entries: 1 } });
+      expect((await readdir(join(workspace, 'workspace')))).toEqual([]);
+      expect((await readdir(workspace)).sort()).toEqual(['workspace', ...BOT_PROFILE_FILE_NAMES].sort());
+    } finally { await rm(workspace, { recursive: true, force: true }); }
+  });
   it('lists unresolved Receipt temps and quarantines one by digest with an audit trail', async () => {
     const receiptDirectory = join(dataDir, 'execution', 'receipts');
     await mkdir(receiptDirectory, { recursive: true, mode: 0o700 });
@@ -178,7 +365,6 @@ describe('A6 local Admin Unix Socket', () => {
         database.prepare('INSERT INTO permission_profiles(id,bot_id,version,profile,created_at) VALUES (?,?,1,\'{}\',?)').run(profileId, botId, now);
         database.prepare(`INSERT INTO runs(id,bot_id,permission_profile_id,admission_sequence,context_version,status,trigger_type,trigger_snapshot,created_at,updated_at)
           VALUES (?,?,?,1,1,'manual_review','interactive','{}',?,?)`).run(runId, botId, profileId, now, now);
-        database.prepare('UPDATE bots SET active_run_id=? WHERE id=?').run(runId, botId);
       }
       database.prepare(`INSERT INTO recovery_reviews(id,bot_id,run_id,status,reason_code,execution_id,details_json,opened_at,updated_at)
         VALUES ('review-1','review-bot','review-run','open','execution_outcome_unresolved','missing-execution','{}',?,?)`).run(now, now);
@@ -258,7 +444,7 @@ describe('A6 local Admin Unix Socket', () => {
     const signer = generateKeyPairSync('ed25519');
     const supervisorPublicKey = signer.publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
     const workspacePath = join(dataDir, 'handoff-workspace');
-    await mkdir(workspacePath);
+    await mkdir(workspacePath, { recursive: true });
     const store = await GatewayStore.open(dataDir);
     store.transaction((database) => {
       database.prepare(`INSERT INTO bots(id,name,lifecycle_status,workspace_path,model,current_permission_profile_id,created_at,updated_at)
@@ -313,6 +499,7 @@ describe('A6 local Admin Unix Socket', () => {
       requestDigest, permissionDigest, sandboxProfileDigest: profile.sandboxProfileDigest, now: now + 5 });
     store.transaction((database) => {
       database.prepare("UPDATE runs SET status='manual_review' WHERE id=?").run(runId);
+      database.prepare('UPDATE bots SET active_run_id=NULL WHERE id=?').run(botId);
       database.prepare(`INSERT INTO recovery_reviews(id,bot_id,run_id,status,reason_code,execution_id,details_json,opened_at,updated_at)
         VALUES ('handoff-review',?,?,'open','execution_outcome_unresolved',?,'{}',?,?)`)
         .run(botId, runId, executionId, now + 9, now + 9);
@@ -379,8 +566,8 @@ describe('A6 local Admin Unix Socket', () => {
     const port = await availablePort();
     const configPath = join(dataDir, 'gateway.yaml');
     await writeFile(configPath, 'default_provider: mock\n');
-    const workspacePath = join(dataDir, 'backup-workspace');
-    await mkdir(workspacePath);
+    const workspacePath = join(dataDir, 'workspaces', 'backup-workspace');
+    await mkdir(workspacePath, { recursive: true });
     await writeFile(join(workspacePath, 'README.md'), 'backup fixture\n');
     backupPath = join(dataDir, '..', `${dataDir.split(/[\\/]/).at(-1)}-backup`);
     await rm(backupPath, { recursive: true, force: true });
@@ -398,8 +585,8 @@ describe('A6 local Admin Unix Socket', () => {
     const response = await adminRequest(socketPath, {
       method: 'POST', path: '/api/ops/backup', body: { destination: backupPath },
     });
-    expect(response).toMatchObject({ ok: true, result: { destination: backupPath, verifiedFiles: 4, previousSystemMode: 'ready' } });
-    await expect(verifyBackupManifest(backupPath)).resolves.toMatchObject({ verifiedFiles: 4 });
+    expect(response).toMatchObject({ ok: true, result: { destination: backupPath, verifiedFiles: 11, previousSystemMode: 'ready' } });
+    await expect(verifyBackupManifest(backupPath)).resolves.toMatchObject({ verifiedFiles: 11 });
     expect((await adminRequest(socketPath, { method: 'GET', path: '/api/ops/status' })))
       .toMatchObject({ ok: true, result: { readiness: { ready: true }, storage: { runStorageCapacity: { status: 'available', reservationBytes: 536_870_912, capacityBlockedRuns: 0 } }, maintenanceMode: { mode: 'ready', backupIntent: null } } });
 
@@ -574,7 +761,6 @@ describe('A6 local Admin Unix Socket', () => {
       database.prepare("INSERT INTO permission_profiles(id,bot_id,version,profile,created_at) VALUES ('restore-profile','restore-bot',1,'{}',?)").run(now);
       database.prepare(`INSERT INTO runs(id,bot_id,permission_profile_id,admission_sequence,context_version,status,trigger_type,trigger_snapshot,created_at,updated_at)
         VALUES ('historical-run','restore-bot','restore-profile',1,1,'manual_review','interactive','{}',?,?)`).run(now, now);
-      database.prepare("UPDATE bots SET active_run_id='historical-run' WHERE id='restore-bot'").run();
       database.prepare(`INSERT INTO recovery_reviews(id,bot_id,run_id,status,reason_code,execution_id,details_json,opened_at,updated_at)
         VALUES ('historical-review','restore-bot','historical-run','open','execution_outcome_unresolved','legacy-execution','{"toolCalls":[]}',?,?)`).run(now, now);
     });
@@ -709,6 +895,61 @@ describe('A6 local Admin Unix Socket', () => {
     } finally { routingStore.close(); }
   });
 
+  it('removes logical models that only belong to a deleted Channel', async () => {
+    const port = await availablePort();
+    const config: GatewayConfig = {
+      server: { host: '127.0.0.1', port }, dataDir, logLevel: 'silent',
+      default_provider: 'mock', providers: { mock: { api_mode: 'mock', models: { default: {} }, default_model: 'default', models_discovered: false, priority: 100 } },
+      tools: { mode: 'mock' },
+    };
+    gateway = await startGateway({ config, logger: pino({ level: 'silent' }) });
+    const socketPath = gateway.adminSocketPath;
+    for (const [id, enabled] of [['primary', true], ['secondary', true], ['disabled-in-use', false]] as const) {
+      expect(await adminRequest(socketPath, {
+        method: 'POST', path: '/api/model-gateway/channels',
+        body: { id, name: id, protocol: 'mock', enabled },
+      })).toMatchObject({ ok: true, result: { id, revision: 1 } });
+    }
+    for (const id of ['primary-only', 'shared-model', 'in-use-model']) {
+      expect(await adminRequest(socketPath, {
+        method: 'POST', path: '/api/model-gateway/logical-models',
+        body: { id, displayName: id, requiredCapabilities: ['text'] },
+      })).toMatchObject({ ok: true, result: { id, enabled: true } });
+    }
+    for (const [channelId, logicalModelId] of [
+      ['primary', 'primary-only'], ['primary', 'shared-model'], ['secondary', 'shared-model'], ['disabled-in-use', 'in-use-model'],
+    ] as const) {
+      expect(await adminRequest(socketPath, {
+        method: 'POST', path: '/api/model-gateway/channel-models',
+        body: { channelId, logicalModelId, upstreamModelId: logicalModelId, capabilities: { supported: ['text'] } },
+      })).toMatchObject({ ok: true, result: { id: expect.any(String) } });
+    }
+    expect(await adminRequest(socketPath, {
+      method: 'POST', path: '/api/bots',
+      body: { id: 'model-owner', name: 'Model Owner', workspacePath: join(dataDir, 'workspaces', 'model-owner'), model: 'in-use-model' },
+    })).toMatchObject({ ok: true });
+
+    expect(await adminRequest(socketPath, {
+      method: 'DELETE', path: '/api/model-gateway/channels/primary', body: { expectedRevision: 1 },
+    })).toMatchObject({ ok: true, result: { id: 'primary', kind: 'channels', deleted: true, deletedLogicalModelIds: ['primary-only'] } });
+    const models = await adminRequest(socketPath, { method: 'GET', path: '/api/model-gateway/logical-models' });
+    const modelIds = (models.result as Array<{ id: string }>).map((model) => model.id);
+    expect(modelIds).toContain('shared-model');
+    expect(modelIds).not.toContain('primary-only');
+    const channels = await adminRequest(socketPath, { method: 'GET', path: '/api/model-gateway/channels' });
+    expect((channels.result as Array<{ id: string }>).map((channel) => channel.id)).not.toContain('primary');
+    const mappings = await adminRequest(socketPath, { method: 'GET', path: '/api/model-gateway/channel-models' });
+    expect(mappings.result).not.toEqual(expect.arrayContaining([expect.objectContaining({ channelId: 'primary' })]));
+    expect(mappings.result).toEqual(expect.arrayContaining([
+      expect.objectContaining({ channelId: 'secondary', logicalModelId: 'shared-model' }),
+    ]));
+    expect(await adminRequest(socketPath, {
+      method: 'DELETE', path: '/api/model-gateway/channels/disabled-in-use', body: { expectedRevision: 1 },
+    })).toMatchObject({ ok: false, error: 'model_in_use' });
+    expect(await adminRequest(socketPath, { method: 'GET', path: '/api/model-gateway/channels' }))
+      .toMatchObject({ ok: true, result: expect.arrayContaining([expect.objectContaining({ id: 'disabled-in-use' })]) });
+  });
+
   it('manages Interval Jobs with revision checks and idempotent manual dispatch', async () => {
     const port = await availablePort();
     const config: GatewayConfig = {
@@ -723,13 +964,12 @@ describe('A6 local Admin Unix Socket', () => {
     expect(operationalStatus).toMatchObject({ ok: true, result: {
       liveness: 'alive', readiness: { status: 'ready', ready: true },
       capability: { executionProfile: 'control_plane_only', realExecutionEnabled: false },
-      resourceSafety: { status: 'not_implemented' }, alerts: { status: 'available' },
+      resourceSafety: { scope: 'systemd_user_execution_units', observedAt: expect.any(Number) }, alerts: { status: 'available' },
       workspaceUsage: { status: 'current', botCount: 0, scannedBotCount: 0, staleBotCount: 0, totals: { bytes: 0, files: 0 }, statusCounts: {} },
       storage: { admissionGate: { status: 'open', minFreeBytes: 5_368_709_120, criticalThresholdBytes: 536_870_912 } },
       maintenanceMode: { status: 'supported', mode: 'ready' },
     } });
-    expect((operationalStatus.result as { resourceSafety: { explanation: string } }).resourceSafety.explanation)
-      .not.toContain('Native Execution is disabled');
+    expect(['observed', 'unavailable']).toContain((operationalStatus.result as { resourceSafety: { status: string } }).resourceSafety.status);
     expect(['available', 'warning']).toContain((operationalStatus.result as { readiness: { storage: { status: string } } }).readiness.storage.status);
     expect(operationalStatus.result && (operationalStatus.result as { alerts: { openCount: number } }).alerts.openCount)
       .toBe(alertItems.filter((alert) => alert.status === 'open').length);
@@ -739,9 +979,10 @@ describe('A6 local Admin Unix Socket', () => {
     expect(await adminRequest(socketPath, { method: 'POST', path: '/api/alerts/missing-alert/acknowledge', body: {} }))
       .toMatchObject({ ok: false, error: 'not_found' });
     expect(JSON.stringify(operationalStatus.result)).not.toContain('API_KEY');
+    await mkdir(join(dataDir, 'workspaces', 'jobs-bot'), { recursive: true });
     expect(await adminRequest(socketPath, {
       method: 'POST', path: '/api/bots',
-      body: { id: 'jobs-bot', name: 'Jobs Bot', workspacePath: join(dataDir, 'jobs-workspace'), model: 'default' },
+      body: { id: 'jobs-bot', name: 'Jobs Bot', workspacePath: join(dataDir, 'workspaces', 'jobs-bot'), model: 'default' },
     })).toMatchObject({ ok: true });
     expect(await adminRequest(socketPath, {
       method: 'POST', path: '/api/bots/jobs-bot/jobs',
@@ -788,7 +1029,122 @@ describe('A6 local Admin Unix Socket', () => {
     })).toMatchObject({ ok: true, result: { revision: 4, status: 'enabled' } });
     expect(await adminRequest(activeSocket, { method: 'GET', path: '/api/jobs' }))
       .toMatchObject({ ok: true, result: [{ id: 'interval-job', revision: 4, status: 'enabled' }] });
+    expect(await adminRequest(activeSocket, {
+      method: 'POST', path: '/api/jobs/interval-job/delete', body: { expectedRevision: 4 },
+    })).toMatchObject({ ok: true, result: { revision: 5, status: 'deleted' } });
+    expect(await adminRequest(activeSocket, { method: 'GET', path: '/api/jobs' }))
+      .toMatchObject({ ok: true, result: [] });
+    expect(await adminRequest(activeSocket, { method: 'GET', path: '/api/jobs/interval-job' }))
+      .toMatchObject({ ok: true, result: { revision: 5, status: 'deleted' } });
   }, 20_000);
+
+  it('returns detailed usage timing, routing, tokens, attempts, and pagination totals', async () => {
+    const now = Date.UTC(2026, 0, 2, 3, 4, 5);
+    const requestDigest = 'a'.repeat(64);
+    const store = await GatewayStore.open(dataDir);
+    store.transaction((database) => {
+      database.prepare(`INSERT INTO bots(id,name,lifecycle_status,workspace_path,model,created_at,updated_at)
+        VALUES ('usage-bot','Usage Bot','enabled',?,'usage-logical',?,?)`)
+        .run(join(dataDir, 'usage-bot'), now, now);
+      database.prepare(`INSERT INTO runs(id,bot_id,admission_sequence,context_version,status,trigger_type,trigger_snapshot,created_at,updated_at)
+        VALUES ('usage-run','usage-bot',1,1,'completed','interactive','{}',?,?)`).run(now, now);
+      database.prepare(`INSERT INTO logical_models(id,display_name,enabled,required_capabilities,created_at,updated_at)
+        VALUES ('usage-logical','Usage Logical',1,'[]',?,?)`).run(now, now);
+      database.prepare(`INSERT INTO channels(id,name,protocol,enabled,retry_policy,current_revision,created_at,updated_at)
+        VALUES ('usage-channel','Usage Channel','openai-chat',1,'{}',1,?,?)`).run(now, now);
+      database.prepare(`INSERT INTO channel_revisions(channel_id,revision,protocol,base_url,adapter_config,created_at)
+        VALUES ('usage-channel',1,'openai-chat','http://127.0.0.1:1','{}',?)`).run(now);
+      database.prepare(`INSERT INTO channel_models(id,channel_id,channel_revision,logical_model_id,upstream_model_id,enabled,
+        capabilities,created_at,updated_at) VALUES ('usage-channel-model','usage-channel',1,'usage-logical','upstream-usage',1,
+        '{"supported":["text","streaming"]}',?,?)`).run(now, now);
+      database.prepare(`INSERT INTO model_invocations(id,run_id,ordinal,provider,model,status,transport_status,usage_status,
+        request_digest,request_snapshot,response,created_at,dispatched_at,settled_at)
+        VALUES ('usage-invocation','usage-run',1,'openai-chat','upstream-usage','completed','succeeded','reported',?,'{}','{}',?,?,?)`)
+        .run(requestDigest, now, now + 100, now + 1_345);
+      database.prepare(`INSERT INTO model_attempts(id,invocation_id,attempt_number,channel_id,channel_revision,channel_model_id,
+        upstream_model_id,status,transport_status,request_digest,request_snapshot,response_snapshot,started_at,settled_at,
+        created_at,reserved_micros) VALUES ('usage-attempt','usage-invocation',1,'usage-channel',1,'usage-channel-model',
+        'upstream-usage','succeeded','succeeded',?,'{}','{}',?,?,?,5000)`)
+        .run('b'.repeat(64), now + 120, now + 1_250, now + 110);
+      database.prepare(`INSERT INTO usage(id,invocation_id,input_tokens,output_tokens,total_tokens,cached_input_tokens,
+        cache_write_tokens,reasoning_tokens,cost_micros,currency,usage_status,cost_status,usage_source,usage_completeness)
+        VALUES ('usage-row','usage-invocation',100,25,125,50,5,7,1234,'USD','known','estimated','provider','complete')`).run();
+      database.prepare(`INSERT INTO model_attempt_usage(attempt_id,logical_model_id,channel_id,channel_revision,channel_model_id,
+        upstream_model_id,input_tokens,output_tokens,total_tokens,cached_input_tokens,cache_write_tokens,reasoning_tokens,
+        cost_micros,currency,usage_status,cost_status,usage_source,usage_completeness,recorded_at)
+        VALUES ('usage-attempt','usage-logical','usage-channel',1,'usage-channel-model','upstream-usage',
+        100,25,125,50,5,7,1234,'USD','known','estimated','provider','complete',?)`).run(now + 1_300);
+    });
+    store.close();
+
+    const port = await availablePort();
+    const config: GatewayConfig = {
+      server: { host: '127.0.0.1', port }, dataDir, logLevel: 'silent',
+      default_provider: 'mock', providers: { mock: { api_mode: 'mock', models: { default: {} }, default_model: 'default', models_discovered: false, priority: 100 } },
+      tools: { mode: 'mock' },
+    };
+    gateway = await startGateway({ config, logger: pino({ level: 'silent' }) });
+    const response = await adminRequest(gateway.adminSocketPath, {
+      method: 'GET',
+      path: `/api/model-gateway/usage?limit=25&botId=usage-bot&logicalModelId=usage-logical&channelId=usage-channel&from=${now}&to=${now}`,
+    });
+    expect(response).toMatchObject({
+      ok: true,
+      result: {
+        total: 1,
+        limit: 25,
+        offset: 0,
+        summary: [{ usageStatus: 'known', costStatus: 'estimated', currency: 'USD', invocationCount: 1, totalTokens: 125,
+          cachedInputTokens: 50, cacheWriteTokens: 5, reasoningTokens: 7, costMicros: 1234 }],
+        series: [{ day: '2026-01-02', costStatus: 'estimated', currency: 'USD', invocationCount: 1,
+          totalTokens: 125, cachedInputTokens: 50, cacheWriteTokens: 5, reasoningTokens: 7 }],
+        items: [{
+          invocationId: 'usage-invocation',
+          botName: 'Usage Bot',
+          transportStatus: 'succeeded',
+          requestDigest,
+          createdAt: now,
+          dispatchedAt: now + 100,
+          settledAt: now + 1_345,
+          logicalModelName: 'Usage Logical',
+          channelName: 'Usage Channel',
+          channelProtocol: 'openai-chat',
+          totalTokens: 125,
+          attempts: [{
+            attemptId: 'usage-attempt',
+            createdAt: now + 110,
+            startedAt: now + 120,
+            settledAt: now + 1_250,
+            requestDigest: 'b'.repeat(64),
+            logicalModelName: 'Usage Logical',
+            channelName: 'Usage Channel',
+            channelProtocol: 'openai-chat',
+            totalTokens: 125,
+          }],
+        }],
+      },
+    });
+  }, 20_000);
+
+  it('manages heartbeat defaults, revisions and interval limits', async () => {
+    const port = await availablePort();
+    const config: GatewayConfig = {
+      server: { host: '127.0.0.1', port }, dataDir, logLevel: 'silent',
+      default_provider:'mock', providers:{mock:{api_mode:'mock',models:{default:{}},default_model:'default',models_discovered:false,priority:100}}, tools: { mode: 'mock' },
+    };
+    gateway = await startGateway({ config, logger: pino({ level: 'silent' }) });
+    const socketPath = gateway.adminSocketPath;
+    const bot = { id: 'heartbeat-admin', name: 'Heartbeat', workspacePath: join(dataDir, 'workspaces', 'heartbeat'), model: 'default' };
+    expect(await adminRequest(socketPath, { method: 'POST', path: '/api/bots', body: bot })).toMatchObject({ ok: true });
+    expect(await adminRequest(socketPath, { method: 'GET', path: `/api/bots/${bot.id}/heartbeat` }))
+      .toMatchObject({ ok: true, result: { enabled: false, revision: 0, intervalMs: 1_800_000, defaultToolset: ['read', 'glob', 'grep', 'memory_read'], persistNoopToHistory: false } });
+    expect(await adminRequest(socketPath, { method: 'PATCH', path: `/api/bots/${bot.id}/heartbeat`, body: { expectedRevision: 0, enabled: true, intervalMs: 60_000 } }))
+      .toMatchObject({ ok: true, result: { enabled: true, revision: 1, intervalMs: 60_000, approvalPolicy: 'deny', maxRunDurationMs: 180_000 } });
+    expect(await adminRequest(socketPath, { method: 'PATCH', path: `/api/bots/${bot.id}/heartbeat`, body: { expectedRevision: 0, enabled: false } }))
+      .toMatchObject({ ok: false, error: 'conflict' });
+    expect(await adminRequest(socketPath, { method: 'PATCH', path: `/api/bots/${bot.id}/heartbeat`, body: { expectedRevision: 1, intervalMs: 5 } }))
+      .toMatchObject({ ok: false, error: 'invalid_heartbeat' });
+  });
 
   it('creates scoped API keys, audits the change, and revokes credentials', async () => {
     const port = await availablePort();
@@ -799,7 +1155,7 @@ describe('A6 local Admin Unix Socket', () => {
     gateway = await startGateway({ config, logger: pino({ level: 'silent' }) });
     const socketPath = gateway.adminSocketPath;
     expect((await stat(socketPath)).mode & 0o777).toBe(0o600);
-    expect(await adminRequest(socketPath, { method:'GET',path:'/api/model-gateway/usage?limit=25' })).toMatchObject({ok:true,result:{items:[],summary:[],limit:25,offset:0}});
+    expect(await adminRequest(socketPath, { method:'GET',path:'/api/model-gateway/usage?limit=25' })).toMatchObject({ok:true,result:{items:[],summary:[],series:[],total:0,limit:25,offset:0}});
     expect(await adminRequest(socketPath, { method:'GET',path:'/api/model-gateway/usage?limit=201' })).toMatchObject({ok:false,error:'invalid_usage_query'});
 
     const logicalModel = await adminRequest(socketPath, { method:'POST',path:'/api/model-gateway/logical-models',body:{id:'admin-logical',displayName:'Admin Logical',requiredCapabilities:['text','streaming']} });
@@ -818,26 +1174,61 @@ describe('A6 local Admin Unix Socket', () => {
 
     const created = await adminRequest(socketPath, {
       method: 'POST', path: '/api/bots',
-      body: { id: 'admin-bot', name: 'Admin Bot', workspacePath: join(dataDir, 'workspace'), model: 'default' },
+      body: {
+        id: 'admin-bot',
+        name: 'Admin Bot',
+        workspacePath: join(dataDir, 'workspaces', 'workspace'),
+        model: 'default',
+        avatarType: 'clover',
+        avatarColor: '#45BFAC',
+      },
     });
     expect(created.ok).toBe(true);
-    const bot = created.result as { id: string };
+    const bot = created.result as { id: string; avatarType: string; avatarColor: string };
     expect(bot.id).toBe('admin-bot');
-
-    expect(await adminRequest(socketPath, { method: 'GET', path: `/api/bots/${bot.id}/heartbeat` }))
-      .toMatchObject({ ok: true, result: { enabled: false, revision: 0, intervalMs: 1_800_000, defaultToolset: [], persistNoopToHistory: false } });
-    expect(await adminRequest(socketPath, { method: 'PATCH', path: `/api/bots/${bot.id}/heartbeat`, body: { expectedRevision: 0, enabled: true, intervalMs: 60_000 } }))
-      .toMatchObject({ ok: true, result: { enabled: true, revision: 1, intervalMs: 60_000, approvalPolicy: 'deny', maxRunDurationMs: 180_000 } });
-    expect(await adminRequest(socketPath, { method: 'PATCH', path: `/api/bots/${bot.id}/heartbeat`, body: { expectedRevision: 0, enabled: false } }))
-      .toMatchObject({ ok: false, error: 'conflict' });
-    expect(await adminRequest(socketPath, { method: 'PATCH', path: `/api/bots/${bot.id}/heartbeat`, body: { expectedRevision: 1, intervalMs: 5 } }))
-      .toMatchObject({ ok: false, error: 'invalid_heartbeat' });
+    expect(bot).toMatchObject({ avatarType: 'clover', avatarColor: '#45bfac' });
+    expect(await adminRequest(socketPath, {
+      method: 'POST',
+      path: '/api/bots',
+      body: {
+        id: 'invalid-avatar-bot',
+        name: 'Invalid Avatar',
+        workspacePath: join(dataDir, 'invalid-avatar'),
+        model: 'default',
+        avatarType: 'not-a-shape',
+        avatarColor: '#45bfac',
+      },
+    })).toMatchObject({ ok: false, error: 'invalid_request' });
+    const adaptiveAvatar = await adminRequest(socketPath, {
+      method: 'POST',
+      path: '/api/bots',
+      body: {
+        id: 'adaptive-avatar-bot',
+        name: 'Adaptive Avatar',
+        workspacePath: join(dataDir, 'workspaces', 'adaptive-avatar'),
+        model: 'default',
+        avatarType: 'star',
+      },
+    });
+    expect(adaptiveAvatar).toMatchObject({ ok: true, result: { avatarType: 'star' } });
+    expect(adaptiveAvatar.result).not.toHaveProperty('avatarColor');
 
     const updated = await adminRequest(socketPath, {
       method: 'PATCH', path: `/api/bots/${bot.id}`,
-      body: { expectedConfigRevision: 1, update: { name: 'Updated Bot' } },
+      body: {
+        expectedConfigRevision: 1,
+        update: { name: 'Updated Bot', avatarType: 'star', avatarColor: '#5088EF' },
+      },
     });
-    expect(updated).toMatchObject({ ok: true, result: { name: 'Updated Bot', configRevision: 2 } });
+    expect(updated).toMatchObject({
+      ok: true,
+      result: {
+        name: 'Updated Bot',
+        avatarType: 'star',
+        avatarColor: '#5088ef',
+        configRevision: 2,
+      },
+    });
     const permissions = await adminRequest(socketPath, {
       method: 'PATCH', path: `/api/bots/${bot.id}/permissions`,
       body: { expectedConfigRevision: 2, profile: { tools: ['mock.echo'] } },
@@ -853,6 +1244,15 @@ describe('A6 local Admin Unix Socket', () => {
     expect(credential.apiKey).toMatch(/^[A-Za-z0-9_-]{40,}$/);
     const base = `http://127.0.0.1:${port}`;
     expect((await fetch(`${base}/api/bots`, { headers: { authorization: `Bearer ${credential.apiKey}` } })).status).toBe(200);
+    const all = await adminRequest(socketPath, { method: 'POST', path: '/api/api-keys', body: { name: 'All Bots', roles: ['client', 'approver'], botIds: [], allBots: true } });
+    expect(all.ok).toBe(true);
+    const allKey = (all.result as { apiKey: string }).apiKey;
+    const later = await adminRequest(socketPath, { method: 'POST', path: '/api/bots', body: { id: 'later-bot', name: 'Later', workspacePath: join(dataDir, 'workspaces', 'later'), model: 'default' } });
+    expect(later.ok).toBe(true);
+    const visible = await (await fetch(`${base}/api/bots`, { headers: { authorization: `Bearer ${allKey}` } })).json() as Array<{ id: string }>;
+    expect(visible.map((item) => item.id)).toContain('later-bot');
+    expect((await fetch(`${base}/api/bots/later-bot`, { headers: { authorization: `Bearer ${allKey}` } })).status).toBe(200);
+    expect((await fetch(`${base}/api/bots/later-bot`, { headers: { authorization: `Bearer ${credential.apiKey}` } })).status).toBe(404);
 
     const keys = await adminRequest(socketPath, { method: 'GET', path: '/api/api-keys' });
     expect(keys.ok, JSON.stringify(keys)).toBe(true);
@@ -913,7 +1313,7 @@ describe('A6 local Admin Unix Socket', () => {
     const socketPath = gateway.adminSocketPath;
     const botCreated = await adminRequest(socketPath, {
       method: 'POST', path: '/api/bots',
-      body: { id: 'memory-bot', name: 'Memory Bot', workspacePath: join(dataDir, 'workspace'), model: 'default' },
+      body: { id: 'memory-bot', name: 'Memory Bot', workspacePath: join(dataDir, 'workspaces', 'workspace'), model: 'default' },
     });
     expect(botCreated.ok).toBe(true);
 
@@ -942,8 +1342,16 @@ describe('A6 local Admin Unix Socket', () => {
       body: { expectedRevision: second.revision },
     });
     expect(deleted).toMatchObject({ ok: true, result: { revision: 3, status: 'deleted' } });
+    expect(await adminRequest(socketPath, {
+      method: 'DELETE', path: '/api/bots/memory-bot/memory/' + second.entryId,
+      body: { expectedRevision: second.revision },
+    })).toMatchObject({ ok: true, result: { revision: 3, status: 'deleted' } });
+    expect(await adminRequest(socketPath, {
+      method: 'DELETE', path: '/api/bots/memory-bot/memory/' + first.entryId,
+      body: { expectedRevision: first.revision },
+    })).toMatchObject({ ok: false, error: 'conflict' });
     expect(await adminRequest(socketPath, { method: 'GET', path: '/api/bots/memory-bot/memory' }))
-      .toMatchObject({ ok: true, result: [{ revision: 3, status: 'deleted' }] });
+      .toMatchObject({ ok: true, result: [] });
 
     const globalCreated = await adminRequest(socketPath, {
       method: 'POST', path: '/api/global/memory', body: { key: 'policy', value: { noSecrets: true } },
@@ -952,10 +1360,18 @@ describe('A6 local Admin Unix Socket', () => {
     const globalEntry = globalCreated.result as { entryId: string; revision: number };
     expect(await adminRequest(socketPath, { method: 'GET', path: '/api/global/memory' }))
       .toMatchObject({ ok: true, result: [{ entryId: globalEntry.entryId, value: { noSecrets: true } }] });
-    expect(await adminRequest(socketPath, {
+    const revisedGlobal = await adminRequest(socketPath, {
       method: 'PATCH', path: '/api/global/memory/' + globalEntry.entryId,
       body: { expectedRevision: 1, value: { noSecrets: false } },
-    })).toMatchObject({ ok: true, result: { revision: 2, value: { noSecrets: false } } });
+    });
+    expect(revisedGlobal).toMatchObject({ ok: true, result: { revision: 2, value: { noSecrets: false } } });
+    const revisedGlobalEntry = revisedGlobal.result as { entryId: string; revision: number };
+    expect(await adminRequest(socketPath, {
+      method: 'DELETE', path: '/api/global/memory/' + revisedGlobalEntry.entryId,
+      body: { expectedRevision: 2 },
+    })).toMatchObject({ ok: true, result: { revision: 3, status: 'deleted' } });
+    expect(await adminRequest(socketPath, { method: 'GET', path: '/api/global/memory' }))
+      .toMatchObject({ ok: true, result: [] });
     expect(await adminRequest(socketPath, {
       method: 'DELETE', path: '/api/global/memory/' + globalEntry.entryId,
       body: { expectedRevision: 1 },

@@ -34,7 +34,6 @@ export interface WorkerLease {
   readonly workerIdentity: string;
   readonly supervisorIdentity: import('../supervisor/client.js').SupervisorProcessIdentity;
   runIsolationProbe(): Promise<import('../supervisor/evidence.js').SignedSupervisorProbeReport>;
-  interruptBash?(executionId: string): void;
   request(message: NativeMessage): Promise<NativeMessage>;
   release(): void;
 }
@@ -234,9 +233,6 @@ export class WorkerPool {
           }
           throw error;
         }
-      },
-      interruptBash: (executionId) => {
-        if (!released && slot.leased) slot.client.interruptBash(executionId);
       },
       request: async (message) => {
         if (released || !slot.leased) throw new WorkerPoolError('lease_released');

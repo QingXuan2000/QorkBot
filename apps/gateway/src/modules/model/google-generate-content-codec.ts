@@ -1,4 +1,6 @@
 import type {ModelRequest} from './protocol/index.js';
+import {inlineMedia,textFromParts} from './media-codec.js';
+import {encodeProviderToolName} from './provider-tool-name.js';
 type Obj=Record<string,unknown>;
 export function encodeGoogleGenerateContentRequest(request:ModelRequest):Obj{
  const system:Obj[]=[];const contents:Obj[]=[];const names=new Map<string,string>();
@@ -6,11 +8,14 @@ export function encodeGoogleGenerateContentRequest(request:ModelRequest):Obj{
   const parts:Obj[]=[];
   for(const p of m.content){
    if(p.type==='text')parts.push({text:p.text});
-   else if(p.type==='tool_call'){names.set(p.call.id,p.call.name);parts.push({functionCall:{name:p.call.name,args:p.call.arguments}});}
-   else if(p.type==='tool_result'){const name=names.get(p.result.callId);if(!name)throw new Error('Google GenerateContent cannot resolve the function name for tool result '+p.result.callId);if(p.result.content.some((c)=>c.type!=='text'))throw new Error('Google GenerateContent does not support non-text tool result content.');const text=p.result.content.map((c)=>c.type==='text'?c.text:'').join('');
+   else if(p.type==='tool_call'){const wireName=encodeProviderToolName(p.call.name);names.set(p.call.id,wireName);parts.push({functionCall:{name:wireName,args:p.call.arguments}});}
+   else if(p.type==='tool_result'){const name=names.get(p.result.callId);if(!name)throw new Error('Google GenerateContent cannot resolve the function name for tool result '+p.result.callId);const text=textFromParts(p.result.content);
     let response:unknown;try{response=JSON.parse(text);}catch{response={output:text};}
     if(response===null||typeof response!=='object'||Array.isArray(response))response={output:response};
-    parts.push({functionResponse:{name,response,willContinue:false}});}
+    parts.push({functionResponse:{name,response,willContinue:false}});
+    for(const item of p.result.content){if(item.type==='image'||item.type==='audio'||item.type==='video'){const media=inlineMedia(item.source);if(media)parts.push({inlineData:{mimeType:media.mediaType,data:media.data}});}}}
+   else if(p.type==='image'||p.type==='audio'||p.type==='video'){const media=inlineMedia(p.source);if(media)parts.push({inlineData:{mimeType:media.mediaType,data:media.data}});else parts.push({text:textFromParts([p])});}
+   else if(p.type==='file')parts.push({text:textFromParts([p])});
    else if(p.type==='refusal')parts.push({text:p.text??''});
    else throw new Error('Google GenerateContent adapter does not support QMP content part: '+p.type);
   }
@@ -19,8 +24,8 @@ export function encodeGoogleGenerateContentRequest(request:ModelRequest):Obj{
  }
  const body:Obj={contents};
  if(system.length)body.systemInstruction={parts:system};
- if(request.tools?.length)body.tools=[{functionDeclarations:request.tools.map((t)=>({name:t.name,description:t.description,parameters:t.inputSchema}))}];
- if(request.toolChoice)body.toolConfig={functionCallingConfig:{mode:request.toolChoice.type==='none'?'NONE':request.toolChoice.type==='required'?'ANY':'AUTO',...(request.toolChoice.type==='specific'?{allowedFunctionNames:[request.toolChoice.name]}:{})}};
+ if(request.tools?.length)body.tools=[{functionDeclarations:request.tools.map((t)=>({name:encodeProviderToolName(t.name),description:t.description,parameters:t.inputSchema}))}];
+ if(request.toolChoice)body.toolConfig={functionCallingConfig:{mode:request.toolChoice.type==='none'?'NONE':request.toolChoice.type==='required'?'ANY':'AUTO',...(request.toolChoice.type==='specific'?{allowedFunctionNames:[encodeProviderToolName(request.toolChoice.name)]}:{})}};
  const generation:Obj={};
  if(request.generation?.maxOutputTokens!==undefined)generation.maxOutputTokens=request.generation.maxOutputTokens;
  if(request.generation?.temperature!==undefined)generation.temperature=request.generation.temperature;

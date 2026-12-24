@@ -1,40 +1,30 @@
-import { constants } from 'node:fs';
-import { lstat, open, realpath } from 'node:fs/promises';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { loadHeartbeatGuidance } from '../workspace/bot-workspace.js';
 
-const instructionFileName = 'HEARTBEAT.md';
-const maxInstructionBytes = 20_000;
+/** Gateway-owned safety policy. HEARTBEAT.md guidance is always placed before this immutable policy. */
+export const HEARTBEAT_INSTRUCTION = `## Heartbeat
+Review the current conversation and memory for changes, unfinished work, or blockers related to the user's existing goals. Use authorized read-only tools when needed to verify a relevant change.
 
-export class HeartbeatInstructionError extends Error {
-  constructor(message: string, options?: ErrorOptions) { super(message, options); this.name = 'HeartbeatInstructionError'; }
+Do not invent work or create files for the heartbeat. Previous heartbeat notifications and Gateway accounting alerts are operational records, not user tasks. Do not repeat or attempt to resolve them. If nothing in the user's goals merits attention, reply with exactly HEARTBEAT_OK. Otherwise, briefly report the evidence and the next useful action.`;
+
+export const HEARTBEAT_READ_TOOLS = ['read', 'glob', 'grep', 'memory_read'] as const;
+
+/** Guidance for interactive turns while the Bot's heartbeat is enabled. */
+export function heartbeatCapabilityPrompt(intervalMs: number): string {
+  return `## Heartbeat capability
+This Bot has a Gateway-managed heartbeat enabled every ${intervalMs / 1000} seconds. The Gateway can run a background check without an open browser or active conversation. It reviews existing goals and may publish findings to the Bot conversation; a check with no findings is silent.
+
+When the user asks about the next heartbeat, acknowledge this capability accurately. A heartbeat is not a guaranteed one-time reminder. If the user wants a reminder, clarify its content and timing when missing. Use the schedule tool only if it is available and the user authorizes a recurring task; it does not create one-time jobs. Never claim a reminder was scheduled or will be delivered without a successful authorized operation.`;
 }
 
+/** Combine user-authored HEARTBEAT.md guidance with the Gateway-owned no-op and safety policy. */
+export function renderHeartbeatInstruction(guidance?: string): string {
+  const custom = guidance?.trim().slice(0, 8_192);
+  return custom
+    ? `## Heartbeat workspace guidance\n${custom}\n\n${HEARTBEAT_INSTRUCTION}`
+    : HEARTBEAT_INSTRUCTION;
+}
+
+/** Load bounded user guidance from the Bot root. The fixed policy is appended by admission. */
 export async function readHeartbeatInstructions(workspacePath: string): Promise<string> {
-  let root: string;
-  let instructionPath: string;
-  try {
-    root = await realpath(workspacePath);
-    const rootInfo = await lstat(root);
-    if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) throw new Error('Workspace is not a real directory.');
-    instructionPath = resolve(root, instructionFileName);
-    const info = await lstat(instructionPath);
-    if (!info.isFile() || info.isSymbolicLink() || info.size > maxInstructionBytes) throw new Error('Instruction file must be a regular file no larger than 20000 bytes.');
-    const actualPath = await realpath(instructionPath);
-    const pathFromRoot = relative(root, actualPath);
-    if (!pathFromRoot || pathFromRoot.startsWith('..') || isAbsolute(pathFromRoot)) throw new Error('Instruction file resolved outside its Bot workspace.');
-    const handle = await open(actualPath, constants.O_RDONLY | constants.O_NOFOLLOW);
-    try {
-      const currentInfo = await handle.stat();
-      if (!currentInfo.isFile() || currentInfo.size > maxInstructionBytes) throw new Error('Instruction file changed during validation or exceeds 20000 bytes.');
-      const bytes = Buffer.alloc(maxInstructionBytes + 1);
-      const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
-      if (bytesRead > maxInstructionBytes) throw new Error('Instruction file exceeds 20000 bytes.');
-      const contents = bytes.subarray(0, bytesRead).toString('utf8');
-      if (!contents.trim()) throw new Error('Instruction file is empty.');
-      return contents.trim();
-    } finally { await handle.close(); }
-  } catch (cause) {
-    if (cause instanceof HeartbeatInstructionError) throw cause;
-    throw new HeartbeatInstructionError(`Unable to load ${instructionFileName} inside the Bot workspace.`, { cause });
-  }
+  return await loadHeartbeatGuidance(workspacePath) ?? '';
 }

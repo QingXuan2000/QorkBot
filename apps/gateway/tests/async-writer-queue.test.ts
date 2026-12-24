@@ -144,3 +144,22 @@ describe('AsyncStorageWriteQueue', () => {
     await expect(queue.submit('late', { priority: 'critical' })).rejects.toBeInstanceOf(StorageWriteQueueClosedError);
   });
 });
+
+it('rejects invalid capacities and keeps FIFO order after a failed write', async () => {
+  const order: number[] = [];
+  const options = {
+    sizeOf: () => 1,
+    execute(value: number) {
+      order.push(value);
+      if (value === 1) throw new Error('write failed');
+      return value;
+    },
+  };
+  for (const maxItems of [0, -1, 1.5, NaN]) {
+    expect(() => new AsyncStorageWriteQueue({ ...options, maxItems })).toThrow(RangeError);
+  }
+  const queue = new AsyncStorageWriteQueue(options);
+  const results = await Promise.allSettled([1, 2, 3].map(n => queue.submit(n, { priority: 'critical' })));
+  expect(order).toEqual([1, 2, 3]);
+  expect(results.map(r => r.status)).toEqual(['rejected', 'fulfilled', 'fulfilled']);
+});

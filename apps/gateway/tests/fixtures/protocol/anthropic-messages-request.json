@@ -17,7 +17,7 @@
         {
           "type": "tool_use",
           "id": "call-1",
-          "name": "mock.echo",
+          "name": "qtn_mocku2e_echo",
           "input": {
             "input": "x"
           }
@@ -40,7 +40,7 @@
   "system": "Be useful.",
   "tools": [
     {
-      "name": "mock.echo",
+      "name": "qtn_mocku2e_echo",
       "description": "Echo",
       "input_schema": {
         "type": "object",

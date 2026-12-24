@@ -1,3 +1,5 @@
+import { adminRemovalMigration } from './039-admin-removal.js';
+import { modelBudgetPeriodsMigration } from './038-model-budget-periods.js';
 import { s7OperationalAlertIndexesMigration } from './035-s7-operational-alert-indexes.js';
 import { s7ContextHistoryIndexMigration } from './036-s7-context-history-index.js';
 import { s7RetentionLookupIndexesMigration } from './037-s7-retention-lookup-indexes.js';
@@ -35,5 +37,17 @@ import { a4ToolInvocationMigration } from './004-a4-tool-invocations.js';
 import { a3MessageReferenceMigration } from "./003-a3-message-references.js";
 import { a3BotMemoryMigration } from './002-a3-bot-memory.js';
 import { coreMigration } from './001-core.js';
+import { localMemoryMigration } from './040-local-memory.js';
+import { botAvatarMigration } from './041-bot-avatar.js';
+import { deletedBotResourcesMigration } from './042-deleted-bot-resources.js';
+import { removeUnusedDeletedBotJobsMigration } from './043-remove-unused-deleted-bot-jobs.js';
 
-export const gatewayMigrations = [coreMigration, a3BotMemoryMigration, a3MessageReferenceMigration, a4ToolInvocationMigration, a4UsageCostMigration, a5ModelDeadlineMigration, a6AdminStateMigration, modelRoutingMigration, providerStateMigration, modelPricingMigration, c1DurableJobsMigration, c1JobCoalescingMigration, c1ManualJobDedupMigration, c3PersistentAlertsMigration, c3UsageReconciliationMigration, c1HeartbeatResultsMigration, b3RecoveryReviewsMigration, b2ApprovalsMigration, b1ExecutionInstancesMigration, b1SupervisorEvidenceSignaturesMigration, b1ExecutionPreparationTimestampMigration, b3ExecutionReceiptsMigration, b0PerAttemptBudgetUsageMigration, p0ChannelRateLimitStateMigration, b5WorkspaceUsageMigration, b5RunStorageReservationsMigration, s7StorageCommitLedgerMigration, s7ModelResponseStagingMigration, b5MutationPlansMigration, b5WorkspaceCapacityReservationsMigration, b5MutationReceiptAdoptionMigration, s7EventRetentionIndexMigration, s7RunStatusIndexMigration, activeModelAttemptsMigration, s7OperationalAlertIndexesMigration, s7ContextHistoryIndexMigration, s7RetentionLookupIndexesMigration] as const;
+import { detachReviewedRunsMigration } from './044-detach-reviewed-runs.js';
+import { toolPermissionGrantsMigration } from './045-tool-permission-grants.js';
+import { agentDelegationMigration } from './046-agent-delegation.js';
+import { approvalTargetMigration } from './047-approval-target.js';
+import { releaseDeletedWorkspacesMigration } from './048-release-deleted-workspaces.js';
+import { cronJobsMigration } from './049-cron-jobs.js';
+import { memoryWorkIndexesMigration } from './050-memory-work-indexes.js';
+
+export const gatewayMigrations = [coreMigration, a3BotMemoryMigration, a3MessageReferenceMigration, a4ToolInvocationMigration, a4UsageCostMigration, a5ModelDeadlineMigration, a6AdminStateMigration, modelRoutingMigration, providerStateMigration, modelPricingMigration, c1DurableJobsMigration, c1JobCoalescingMigration, c1ManualJobDedupMigration, c3PersistentAlertsMigration, c3UsageReconciliationMigration, c1HeartbeatResultsMigration, b3RecoveryReviewsMigration, b2ApprovalsMigration, b1ExecutionInstancesMigration, b1SupervisorEvidenceSignaturesMigration, b1ExecutionPreparationTimestampMigration, b3ExecutionReceiptsMigration, b0PerAttemptBudgetUsageMigration, p0ChannelRateLimitStateMigration, b5WorkspaceUsageMigration, b5RunStorageReservationsMigration, s7StorageCommitLedgerMigration, s7ModelResponseStagingMigration, b5MutationPlansMigration, b5WorkspaceCapacityReservationsMigration, b5MutationReceiptAdoptionMigration, s7EventRetentionIndexMigration, s7RunStatusIndexMigration, activeModelAttemptsMigration, s7OperationalAlertIndexesMigration, s7ContextHistoryIndexMigration, s7RetentionLookupIndexesMigration, modelBudgetPeriodsMigration, adminRemovalMigration, localMemoryMigration, botAvatarMigration, deletedBotResourcesMigration, removeUnusedDeletedBotJobsMigration, detachReviewedRunsMigration, toolPermissionGrantsMigration, agentDelegationMigration, approvalTargetMigration, releaseDeletedWorkspacesMigration, cronJobsMigration, memoryWorkIndexesMigration] as const;

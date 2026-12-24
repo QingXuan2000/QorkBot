@@ -1,6 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { nextCronTime, parseCron } from './cron-schedule.js';
+import { decideToolPermission, validatePermissionProfile } from '../execution/tool-permission-engine.js';
+import { HEARTBEAT_READ_TOOLS, renderHeartbeatInstruction } from './heartbeat-instructions.js';
+import { retainedWorkspaceHasUnresolvedExecutions } from '../execution/settlement-safety.js';
 import { resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import {
+  isBotAvatarColor,
+  isBotAvatarShape,
+  type BotAvatarShape,
+} from '@qorkbot/gateway-contracts';
 import type { GatewayStore } from '../store/sqlite-store.js';
 import { compactRunInputSnapshotForStorage, serializeRunInputSnapshot } from '../model/model-invocation-storage.js';
 import { DEFAULT_MODEL_CONTEXT_CHARACTER_LIMIT, MAX_CONTEXT_HISTORY_RUNS } from '../context-limits.js';
@@ -9,7 +18,7 @@ type Database = DatabaseSync;
 type TerminalRunStatus = 'completed' | 'failed' | 'aborted' | 'abandoned';
 type JsonObject = Record<string, unknown>;
 
-const ownedStatuses = ['running', 'awaiting_approval', 'cancelling', 'recovering', 'manual_review'] as const;
+const ownedStatuses = ['running', 'awaiting_approval', 'cancelling', 'recovering'] as const;
 const json = (value: unknown): string => JSON.stringify(value);
 const digest = (value: unknown): string => createHash('sha256').update(json(value)).digest('hex');
 
@@ -34,6 +43,13 @@ export interface BotCreateInput {
   model: string;
   soul?: string;
   permissionProfile?: JsonObject;
+  avatarType?: BotAvatarShape;
+  avatarColor?: string;
+}
+
+export interface PermissionProfileDefaults {
+  revision: number;
+  profile: JsonObject;
 }
 
 export interface BotRecord {
@@ -48,6 +64,8 @@ export interface BotRecord {
   contextVersion: number;
   historyRevision: number;
   currentPermissionProfileId: string;
+  avatarType?: BotAvatarShape;
+  avatarColor?: string;
 }
 
 export interface AdmissionInput {
@@ -78,7 +96,9 @@ export interface ScheduledAdmissionResult {
 export interface IntervalJobInput {
   id?: string;
   name: string;
-  intervalMs: number;
+  intervalMs?: number;
+  cron?: string;
+  timezone?: string;
   missedTriggerPolicy?: 'skip' | 'coalesce';
   overlapPolicy?: 'skip' | 'coalesce';
   maxPendingRuns?: number;
@@ -88,6 +108,8 @@ export interface IntervalJobInput {
 export interface IntervalJobUpdate {
   name?: string;
   intervalMs?: number;
+  cron?: string;
+  timezone?: string;
   missedTriggerPolicy?: 'skip' | 'coalesce';
   overlapPolicy?: 'skip' | 'coalesce';
   maxPendingRuns?: number;
@@ -116,12 +138,19 @@ export interface BotRuntimeOptions {
   assertSettlementSafe?: (database: Database, runId: string) => void;
   assertNoUnresolvedRecovery?: (database: Database, botId: string) => void;
   isSystemAvailable?: (workspacePath?: string) => boolean;
+  createAvailabilitySnapshot?: () => (workspacePath?: string) => boolean;
   tryReserveStorage?: (database: Database, runId: string) => boolean;
 }
 
 const defaultHeartbeatIntervalMs = 30 * 60 * 1_000;
-const heartbeatInstructionFile = 'HEARTBEAT.md';
+const defaultPermissionProfileStateKey = 'permission_profile_defaults';
 const heartbeatNoopSentinel = 'HEARTBEAT_OK';
+
+function heartbeatPermissions(profile: JsonObject): JsonObject {
+  const tools = HEARTBEAT_READ_TOOLS.filter(name =>
+    decideToolPermission({ name, args: {}, profile, interactive: false }).decision === 'allow');
+  return { mode: 'read_only', tools, askTools: [], rules: [] };
+}
 
 export class BotRuntime {
   readonly #now: () => number;
@@ -145,16 +174,33 @@ export class BotRuntime {
     const model = input.model.trim();
     const workspacePath = resolve(input.workspacePath);
     if (!name || !model || !input.workspacePath.trim()) throw new TypeError('Bot name, model, and workspace path are required.');
+    if (input.avatarType === undefined && input.avatarColor !== undefined) {
+      throw new TypeError('Bot avatar color requires an avatar type.');
+    }
+    if (input.avatarType !== undefined && !isBotAvatarShape(input.avatarType)) {
+      throw new TypeError('Unsupported Bot avatar type.');
+    }
+    if (input.avatarColor !== undefined && !isBotAvatarColor(input.avatarColor)) {
+      throw new TypeError('Bot avatar color must be a six-digit hexadecimal color.');
+    }
+    const avatarColor = input.avatarColor?.toLowerCase();
     const now = this.#now();
     const profileId = randomUUID();
       this.#assertLogicalModel(db, model);
+      if (db.prepare('SELECT 1 FROM bots WHERE id=?').get(id)) throw new RuntimeConflictError('Bot ID already exists.');
+      if (db.prepare('SELECT 1 FROM bots WHERE workspace_path=?').get(workspacePath)) {
+        throw new RuntimeConflictError('Workspace is already assigned to a Bot.');
+      }
+      this.#assertRetainedWorkspaceSafe(db, workspacePath);
       db.prepare(`
         INSERT INTO bots(id, name, lifecycle_status, workspace_path, model, active_run_id,
-          current_permission_profile_id, created_at, updated_at)
-        VALUES (?, ?, 'enabled', ?, ?, NULL, NULL, ?, ?)
-      `).run(id, name, workspacePath, model, now, now);
+          current_permission_profile_id, avatar_type, avatar_color, created_at, updated_at)
+        VALUES (?, ?, 'enabled', ?, ?, NULL, NULL, ?, ?, ?, ?)
+      `).run(id, name, workspacePath, model, input.avatarType ?? null, avatarColor ?? null, now, now);
+      const permissionProfile = input.permissionProfile ?? this.#readPermissionProfileDefaults(db).profile;
+      validatePermissionProfile(permissionProfile);
       db.prepare('INSERT INTO permission_profiles(id, bot_id, version, profile, created_at) VALUES (?, ?, 1, ?, ?)')
-        .run(profileId, id, json(input.permissionProfile ?? {}), now);
+        .run(profileId, id, json(permissionProfile), now);
       db.prepare('UPDATE bots SET current_permission_profile_id = ? WHERE id = ?').run(profileId, id);
       db.prepare("UPDATE bots SET soul = ? WHERE id = ?").run(input.soul ?? "", id);
       this.#event(db, id, null, 'bot.created', { botId: id, configRevision: 1, profileVersion: 1 }, now);
@@ -162,10 +208,40 @@ export class BotRuntime {
     return id;
   }
 
+  getPermissionProfileDefaults(): PermissionProfileDefaults {
+    return this.store.read((db) => this.#readPermissionProfileDefaults(db));
+  }
+
+  updatePermissionProfileDefaultsInTransaction(
+    db: Database,
+    principalId: string,
+    expectedRevision: number,
+    profile: JsonObject,
+  ): number {
+    this.options.authorizeAdministrator(principalId);
+    validatePermissionProfile(profile);
+    const current = this.#readPermissionProfileDefaults(db);
+    if (current.revision !== expectedRevision) {
+      throw new RuntimeConflictError('Default Permission Profile revision conflict.');
+    }
+    const revision = current.revision + 1;
+    const now = this.#now();
+    db.prepare(`
+      INSERT INTO system_state(state_key, value, updated_at) VALUES (?, ?, ?)
+      ON CONFLICT(state_key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    `).run(defaultPermissionProfileStateKey, json({ revision, profile }), now);
+    this.options.audit?.(db, principalId, 'permission.defaults.update', 'allow', {
+      revision,
+      fields: Object.keys(profile).sort(),
+    });
+    return revision;
+  }
+
   getBot(botId: string): BotRecord {
     const row = this.store.read((db) => db.prepare(`
-      SELECT id, name, lifecycle_status, workspace_path, model, soul, soul_revision,
-        config_revision, context_version, history_revision, current_permission_profile_id
+      SELECT id, name, lifecycle_status, workspace_path, retained_workspace_path, model, soul, soul_revision,
+        config_revision, context_version, history_revision, current_permission_profile_id,
+        avatar_type, avatar_color
       FROM bots WHERE id = ?
     `).get(botId)) as Record<string, unknown> | undefined;
     if (!row) throw new RuntimeNotFoundError(`Bot not found: ${botId}`);
@@ -173,7 +249,7 @@ export class BotRuntime {
       id: String(row.id),
       name: String(row.name),
       lifecycleStatus: String(row.lifecycle_status),
-      workspacePath: String(row.workspace_path),
+      workspacePath: String(row.retained_workspace_path ?? row.workspace_path),
       model: String(row.model),
       soul: String(row.soul),
       soulRevision: Number(row.soul_revision),
@@ -181,21 +257,36 @@ export class BotRuntime {
       contextVersion: Number(row.context_version),
       historyRevision: Number(row.history_revision),
       currentPermissionProfileId: String(row.current_permission_profile_id),
+      ...(typeof row.avatar_type === 'string' ? { avatarType: row.avatar_type as BotAvatarShape } : {}),
+      ...(typeof row.avatar_color === 'string' ? { avatarColor: row.avatar_color } : {}),
     };
   }
 
-  getAvailability(botId: string): 'unavailable' | 'blocked' | 'recovering' | 'paused' | 'busy' | 'available' {
+  getAvailability(botId: string): 'unavailable' | 'recovering' | 'paused' | 'busy' | 'available' {
+    const availability = this.getAvailabilities([botId]).get(botId);
+    if (!availability) throw new RuntimeNotFoundError(`Bot not found: ${botId}`);
+    return availability;
+  }
+
+  /** Read availability for a list in one snapshot instead of querying each Bot. */
+  getAvailabilities(botIds: string[]): Map<string, 'unavailable' | 'recovering' | 'paused' | 'busy' | 'available'> {
+    const result = new Map<string, 'unavailable' | 'recovering' | 'paused' | 'busy' | 'available'>();
+    if (!botIds.length) return result;
     return this.store.read((db) => {
-      const bot = this.#botRow(db, botId);
-      if (bot.lifecycle_status === 'deleting' || bot.lifecycle_status === 'deleted') return 'unavailable';
-      const owned = db.prepare("SELECT status FROM runs WHERE bot_id = ? AND status IN ('running', 'awaiting_approval', 'cancelling', 'recovering', 'manual_review') LIMIT 1")
-        .get(botId) as { status: string } | undefined;
-      if (owned?.status === 'manual_review') return 'blocked';
-      if (owned?.status === 'recovering') return 'recovering';
-      if (this.options.isSystemAvailable && !this.options.isSystemAvailable(String(bot.workspace_path))) return 'unavailable';
-      if (bot.lifecycle_status === 'paused') return 'paused';
-      if (owned) return 'busy';
-      return 'available';
+      const rows = db.prepare(`SELECT b.id,b.lifecycle_status,b.workspace_path,
+        (SELECT r.status FROM runs r WHERE r.bot_id=b.id AND r.status IN ('running','awaiting_approval','cancelling','recovering') LIMIT 1) AS ownedStatus
+        FROM bots b WHERE b.id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(botIds)) as Array<{
+          id: string; lifecycle_status: string; workspace_path: string; ownedStatus: string | null;
+        }>;
+      const systemAvailable = this.options.createAvailabilitySnapshot?.() ?? this.options.isSystemAvailable;
+      for (const bot of rows) {
+        const status = bot.lifecycle_status === 'deleting' || bot.lifecycle_status === 'deleted' ? 'unavailable'
+          : bot.ownedStatus === 'recovering' ? 'recovering'
+          : systemAvailable && !systemAvailable(bot.workspace_path) ? 'unavailable'
+          : bot.lifecycle_status === 'paused' ? 'paused' : bot.ownedStatus ? 'busy' : 'available';
+        result.set(bot.id, status);
+      }
+      return result;
     });
   }
 
@@ -203,12 +294,24 @@ export class BotRuntime {
     return this.store.read((db) => db.prepare(`
       SELECT m.id, m.run_id AS runId, r.admission_sequence AS admissionSequence,
         r.context_version AS contextVersion, m.message_ordinal AS messageOrdinal,
-        m.role, m.source, m.content, m.visibility, m.content_trust AS contentTrust,
-        m.instruction_authority AS instructionAuthority, m.provenance
+        m.role, m.source, m.content, 'public' AS visibility, m.content_trust AS contentTrust,
+        m.instruction_authority AS instructionAuthority, m.provenance,
+        CASE WHEN m.role='assistant' AND m.model_invocation_id IS NOT NULL THEN
+          (SELECT json_group_array(json_object('id',t.id,'name',t.tool_name,'status',t.status))
+           FROM (SELECT id,tool_name,status FROM tool_calls WHERE invocation_id=m.model_invocation_id ORDER BY ordinal) t)
+          ELSE '[]' END AS toolCallsJson
       FROM messages m JOIN runs r ON r.id = m.run_id
-      WHERE m.bot_id = ? AND m.visibility = 'public'
+      WHERE m.bot_id = ? AND (m.visibility = 'public' OR (
+        m.visibility = 'internal' AND m.role = 'assistant' AND r.status = 'completed' AND r.trigger_type <> 'heartbeat'
+        AND EXISTS (SELECT 1 FROM model_invocations i JOIN tool_calls t ON t.invocation_id=i.id
+          WHERE i.id=m.model_invocation_id AND i.delegation_call_id IS NULL)
+      ))
       ORDER BY r.context_version, r.admission_sequence, m.message_ordinal
-    `).all(botId) as Array<Record<string, unknown>>);
+    `).all(botId) as Array<Record<string, unknown>>).map(({ toolCallsJson, ...row }) => {
+      if (row.role !== 'assistant') return row;
+      const toolCalls = JSON.parse(String(toolCallsJson ?? '[]')) as Array<{ id: string; name: string; status: string }>;
+      return toolCalls.length ? { ...row, toolNames: toolCalls.map((tool) => tool.name), toolCalls } : row;
+    });
   }
 
   resetContextInTransaction(db: Database, principalId: string, botId: string): number {
@@ -236,29 +339,54 @@ export class BotRuntime {
     const now = this.#now();
       const bot = this.#botRow(db, botId);
       if (bot.lifecycle_status === 'deleted') return;
-      this.options.assertNoUnresolvedRecovery?.(db, botId);
+      // Logical deletion retains workspace and recovery evidence for review.
       if (bot.active_run_id !== null || this.#hasOwnedRun(db, botId)) {
         throw new RuntimeConflictError('Bot cannot be deleted while an Owned Run exists.');
       }
       this.#abortQueuedRuns(db, botId, 'bot_deleting', now);
       db.prepare("UPDATE bots SET lifecycle_status = 'deleting', updated_at = ? WHERE id = ?").run(now, botId);
+      this.#removeBotSchedulesAndAccess(db, botId, now);
       this.#event(db, botId, null, 'bot.deleting', { botId }, now);
       this.options.audit?.(db, principalId, 'bot.delete_begin', 'allow', { botId }, botId);
   }
 
-  completeDeleteBotInTransaction(db: Database, principalId: string, botId: string, workspaceCleanupComplete: boolean): void {
+  completeDeleteBotInTransaction(db: Database, principalId: string, botId: string, workspaceCleanupComplete: boolean, workspaceRetained = false): void {
     this.options.authorizeAdministrator(principalId);
-    if (!workspaceCleanupComplete) throw new RuntimeConflictError('Bot remains deleting until Workspace cleanup is confirmed.');
+    if (!workspaceCleanupComplete && !workspaceRetained) throw new RuntimeConflictError('Workspace disposition must be confirmed.');
     const now = this.#now();
       const bot = this.#botRow(db, botId);
-      if (bot.lifecycle_status === 'deleted') return;
+      if (bot.lifecycle_status === 'deleted') {
+        this.#removeBotSchedulesAndAccess(db, botId, now);
+        return;
+      }
       if (bot.lifecycle_status !== 'deleting') throw new RuntimeConflictError('Bot must enter deleting before it can be marked deleted.');
-      this.options.assertNoUnresolvedRecovery?.(db, botId);
       if (bot.active_run_id !== null || this.#hasOwnedRun(db, botId)) throw new RuntimeConflictError('Bot still has an Owned Run.');
+      this.#removeBotSchedulesAndAccess(db, botId, now);
       db.prepare('DELETE FROM provider_states WHERE bot_id=?').run(botId);
-      db.prepare("UPDATE bots SET lifecycle_status = 'deleted', updated_at = ? WHERE id = ?").run(now, botId);
-      this.#event(db, botId, null, 'bot.deleted', { botId, workspaceCleanupComplete: true }, now);
-      this.options.audit?.(db, principalId, 'bot.delete_complete', 'allow', { botId, workspaceCleanupComplete: true }, botId);
+      db.prepare('DELETE FROM workspace_usage WHERE bot_id=?').run(botId);
+      db.prepare(`UPDATE bots SET lifecycle_status='deleted',retained_workspace_path=workspace_path,
+        workspace_path='deleted-bot:' || id,updated_at=? WHERE id=?`).run(now, botId);
+      this.#event(db, botId, null, 'bot.deleted', { botId, workspaceCleanupComplete, workspaceRetained }, now);
+      this.options.audit?.(db, principalId, 'bot.delete_complete', 'allow', { botId, workspaceCleanupComplete, workspaceRetained }, botId);
+  }
+
+  #removeBotSchedulesAndAccess(db: Database, botId: string, now: number): void {
+    db.prepare(`DELETE FROM jobs WHERE bot_id=? AND NOT EXISTS (SELECT 1 FROM job_runs WHERE job_id=jobs.id)`).run(botId);
+    db.prepare(`UPDATE jobs SET status='deleted',revision=revision+1,coalesced_occurrence=NULL,updated_at=MAX(updated_at,?)
+      WHERE bot_id=? AND status<>'deleted'`).run(now, botId);
+    const principals = db.prepare(`SELECT id,scope FROM principals WHERE json_type(scope,'$.botIds')='array'
+      AND EXISTS (SELECT 1 FROM json_each(scope,'$.botIds') WHERE value=?)
+      AND COALESCE(json_extract(scope,'$.allBots'),0)<>1`).all(botId);
+    for (const principal of principals) {
+      const scope = JSON.parse(String(principal.scope)) as { botIds: string[] };
+      scope.botIds = scope.botIds.filter((id) => id !== botId);
+      if (!scope.botIds.length) {
+        db.prepare("UPDATE api_keys SET status='revoked',revoked_at=COALESCE(revoked_at,?) WHERE principal_id=? AND status='active'")
+          .run(now, String(principal.id));
+        db.prepare("UPDATE principals SET status='disabled' WHERE id=?").run(String(principal.id));
+      }
+      db.prepare('UPDATE principals SET scope=? WHERE id=?').run(JSON.stringify(scope), String(principal.id));
+    }
   }
 
   putMemoryInTransaction(db: Database, principalId: string, input: {
@@ -278,8 +406,8 @@ export class BotRuntime {
     if (botId) this.getBot(botId);
     const table = botId ? 'memory_entries' : 'global_memory_entries';
     const rows = this.store.read((db) => botId
-      ? db.prepare('SELECT id AS entryId,bot_id AS botId,memory_key AS key,revision,value_json AS valueJson,content_trust AS contentTrust,provenance,status,created_at AS createdAt FROM ' + table + ' WHERE bot_id=? AND is_current=1 ORDER BY memory_key').all(botId)
-      : db.prepare('SELECT id AS entryId,memory_key AS key,revision,value_json AS valueJson,content_trust AS contentTrust,provenance,status,created_at AS createdAt FROM ' + table + ' WHERE is_current=1 ORDER BY memory_key').all()) as Array<Record<string, unknown>>;
+      ? db.prepare('SELECT id AS entryId,bot_id AS botId,memory_key AS key,revision,value_json AS valueJson,content_trust AS contentTrust,provenance,status,created_at AS createdAt FROM ' + table + " WHERE bot_id=? AND is_current=1 AND status<>'deleted' ORDER BY memory_key").all(botId)
+      : db.prepare('SELECT id AS entryId,memory_key AS key,revision,value_json AS valueJson,content_trust AS contentTrust,provenance,status,created_at AS createdAt FROM ' + table + " WHERE is_current=1 AND status<>'deleted' ORDER BY memory_key").all()) as Array<Record<string, unknown>>;
     return rows.map((row) => ({ ...row, value: JSON.parse(String(row.valueJson)), provenance: JSON.parse(String(row.provenance)) }));
   }
 
@@ -287,8 +415,8 @@ export class BotRuntime {
     this.options.authorizeAdministrator(principalId);
     if (botId) this.getBot(botId);
     const rows = this.store.read((db) => botId
-      ? db.prepare('SELECT * FROM jobs WHERE bot_id=? ORDER BY created_at,id').all(botId)
-      : db.prepare('SELECT * FROM jobs ORDER BY bot_id,created_at,id').all()) as Array<Record<string, unknown>>;
+      ? db.prepare("SELECT * FROM jobs WHERE bot_id=? AND status<>'deleted' ORDER BY created_at,id").all(botId)
+      : db.prepare("SELECT * FROM jobs WHERE status<>'deleted' ORDER BY bot_id,created_at,id").all()) as Array<Record<string, unknown>>;
     return rows.map((row) => this.#jobRecord(row));
   }
 
@@ -306,19 +434,19 @@ export class BotRuntime {
       const row = db.prepare("SELECT id,revision,status,interval_ms,next_run_at FROM jobs WHERE bot_id=? AND job_type='heartbeat' AND status<>'deleted'").get(botId) as Record<string, unknown> | undefined;
       if (!row) return {
         botId, enabled: false, revision: 0, intervalMs: defaultHeartbeatIntervalMs, nextRunAt: null,
-        instructionFile: heartbeatInstructionFile, overlapPolicy: 'coalesce', missedTriggerPolicy: 'skip', maxPendingRuns: 1,
+        instructionSource: 'system', overlapPolicy: 'coalesce', missedTriggerPolicy: 'coalesce', maxPendingRuns: 1,
         maxRunDurationMs: 180_000, maxModelCalls: 8, maxToolCalls: 16, approvalPolicy: 'deny',
-        defaultToolset: [], noopSentinel: heartbeatNoopSentinel, persistNoopToHistory: false,
+        defaultToolset: HEARTBEAT_READ_TOOLS, noopSentinel: heartbeatNoopSentinel, persistNoopToHistory: false,
         botStatus: String(bot.lifecycle_status),
       };
       const lastRun = db.prepare(`SELECT heartbeat_outcome AS lastOutcome,heartbeat_reason AS lastReason,heartbeat_completed_at AS lastCompletedAt
         FROM job_runs WHERE job_id=? AND heartbeat_outcome IS NOT NULL ORDER BY heartbeat_completed_at DESC,id DESC LIMIT 1`).get(String(row.id)) as Record<string, unknown> | undefined;
       return {
         botId, enabled: row.status === 'enabled', revision: Number(row.revision), intervalMs: Number(row.interval_ms),
-        nextRunAt: Number(row.next_run_at), instructionFile: heartbeatInstructionFile,
-        overlapPolicy: 'coalesce', missedTriggerPolicy: 'skip', maxPendingRuns: 1,
+        nextRunAt: Number(row.next_run_at), instructionSource: 'system',
+        overlapPolicy: 'coalesce', missedTriggerPolicy: 'coalesce', maxPendingRuns: 1,
         maxRunDurationMs: 180_000, maxModelCalls: 8, maxToolCalls: 16, approvalPolicy: 'deny',
-        defaultToolset: [], noopSentinel: heartbeatNoopSentinel, persistNoopToHistory: false,
+        defaultToolset: HEARTBEAT_READ_TOOLS, noopSentinel: heartbeatNoopSentinel, persistNoopToHistory: false,
         botStatus: String(bot.lifecycle_status), lastRun: lastRun ? {
           outcome: String(lastRun.lastOutcome), reason: lastRun.lastReason === null ? null : String(lastRun.lastReason),
           completedAt: lastRun.lastCompletedAt === null ? null : Number(lastRun.lastCompletedAt),
@@ -337,7 +465,7 @@ export class BotRuntime {
     const now = this.#now();
       const bot = this.#botRow(db, botId);
       if (bot.lifecycle_status === 'deleting' || bot.lifecycle_status === 'deleted') throw new RuntimeConflictError('Heartbeat cannot be configured for a deleting or deleted Bot.');
-      const current = db.prepare("SELECT id,revision,status,interval_ms FROM jobs WHERE bot_id=? AND job_type='heartbeat' AND status<>'deleted'").get(botId) as Record<string, unknown> | undefined;
+      const current = db.prepare("SELECT id,revision,status,interval_ms,next_run_at FROM jobs WHERE bot_id=? AND job_type='heartbeat' AND status<>'deleted'").get(botId) as Record<string, unknown> | undefined;
       const currentRevision = current ? Number(current.revision) : 0;
       if (currentRevision !== expectedRevision) throw new RuntimeConflictError('Heartbeat configuration revision conflict.');
       const intervalMs = update.intervalMs ?? Number(current?.interval_ms ?? defaultHeartbeatIntervalMs);
@@ -345,9 +473,9 @@ export class BotRuntime {
       const revision = currentRevision + 1;
       if (!current) {
         db.prepare(`INSERT INTO jobs(id,bot_id,name,job_type,status,revision,interval_ms,next_run_at,missed_trigger_policy,overlap_policy,max_pending_runs,trigger_policy,created_at,updated_at)
-          VALUES (?,?,?,'heartbeat',?,?,?,?,'skip','coalesce',1,?,?,?)`)
+          VALUES (?,?,?,'heartbeat',?,?,?,?,'coalesce','coalesce',1,?,?,?)`)
           .run(randomUUID(), botId, 'Heartbeat', enabled ? 'enabled' : 'paused', revision, intervalMs, now + intervalMs,
-            json({ instructionFile: heartbeatInstructionFile, noopSentinel: heartbeatNoopSentinel }), now, now);
+            json({ instructionSource: 'system', noopSentinel: heartbeatNoopSentinel }), now, now);
       } else {
         const changedInterval = intervalMs !== Number(current.interval_ms);
         const changedEnabled = enabled !== (current.status === 'enabled');
@@ -367,18 +495,23 @@ export class BotRuntime {
     const overlap = input.overlapPolicy ?? 'skip';
     const maxPendingRuns = input.maxPendingRuns ?? 1;
     if (!id || !name || !content || content.length > 20_000) throw new TypeError('Job ID, name, and a bounded trigger prompt are required.');
-    if (!Number.isSafeInteger(input.intervalMs) || input.intervalMs < 1_000) throw new TypeError('Interval Jobs require an interval of at least 1000 milliseconds.');
+    if (input.cron !== undefined && input.intervalMs !== undefined || input.timezone !== undefined && input.cron === undefined) {
+      throw new TypeError('Provide either Cron or a legacy interval.');
+    }
+    const cron = input.cron === undefined ? undefined : parseCron(input.cron, input.timezone);
+    const intervalMs = cron ? 60_000 : input.intervalMs;
+    if (!Number.isSafeInteger(intervalMs) || Number(intervalMs) < 1_000) throw new TypeError('A Cron expression or valid legacy interval is required.');
     if (!['skip','coalesce'].includes(missed) || !['skip','coalesce'].includes(overlap)
       || !Number.isSafeInteger(maxPendingRuns) || maxPendingRuns < 1 || maxPendingRuns > 32) throw new TypeError('Job policies or pending limit are invalid.');
     const now = this.#now();
       const bot = this.#botRow(db, botId);
       if (bot.lifecycle_status !== 'enabled') throw new RuntimeConflictError('Interval Jobs require an enabled Bot.');
       db.prepare(`INSERT INTO jobs(id,bot_id,name,job_type,status,revision,interval_ms,next_run_at,missed_trigger_policy,
-        overlap_policy,max_pending_runs,trigger_policy,created_at,updated_at)
-        VALUES (?,?,?,'interval','enabled',1,?,?,?,?,?,?,?,?)`)
-        .run(id, botId, name, input.intervalMs, now + input.intervalMs, missed, overlap, maxPendingRuns, json({ content }), now, now);
+        overlap_policy,max_pending_runs,trigger_policy,created_at,updated_at,cron_expression,cron_timezone)
+        VALUES (?,?,?,'interval','enabled',1,?,?,?,?,?,?,?,?,?,?)`)
+        .run(id, botId, name, intervalMs!, cron ? nextCronTime(cron.expression, cron.timezone, now) : now + intervalMs!, missed, overlap, maxPendingRuns, json({ content }), now, now, cron?.expression ?? null, cron?.timezone ?? null);
       this.#event(db, botId, null, 'job.created', { jobId: id, revision: 1, jobType: 'interval' }, now);
-      this.options.audit?.(db, principalId, 'job.create', 'allow', { jobId: id, botId, intervalMs: input.intervalMs }, botId);
+      this.options.audit?.(db, principalId, 'job.create', 'allow', { jobId: id, botId, ...(cron ? { cron: cron.expression, timezone: cron.timezone } : { intervalMs }) }, botId);
     return id;
   }
 
@@ -392,7 +525,14 @@ export class BotRuntime {
       if (String(job.job_type) !== 'interval') throw new RuntimeConflictError('Only Interval Jobs can be edited by this API.');
       if (Number(job.revision) !== expectedRevision) throw new RuntimeConflictError('Job revision conflict.');
       const name = update.name?.trim() ?? String(job.name);
-      const intervalMs = update.intervalMs ?? Number(job.interval_ms);
+      if (update.intervalMs !== undefined && (update.cron !== undefined || job.cron_expression)
+        || update.timezone !== undefined && update.cron === undefined && !job.cron_expression) {
+        throw new TypeError('Use a Cron expression to change a Cron schedule.');
+      }
+      const cron = update.cron !== undefined || job.cron_expression
+        ? parseCron(update.cron ?? String(job.cron_expression), update.timezone ?? String(job.cron_timezone ?? 'UTC'))
+        : undefined;
+      const intervalMs = cron ? 60_000 : update.intervalMs ?? Number(job.interval_ms);
       const missed = update.missedTriggerPolicy ?? String(job.missed_trigger_policy);
       const overlap = update.overlapPolicy ?? String(job.overlap_policy);
       const maxPendingRuns = update.maxPendingRuns ?? Number(job.max_pending_runs);
@@ -401,11 +541,11 @@ export class BotRuntime {
       if (!name || !content || content.length > 20_000 || !Number.isSafeInteger(intervalMs) || intervalMs < 1_000
         || !['skip','coalesce'].includes(missed) || !['skip','coalesce'].includes(overlap)
         || !Number.isSafeInteger(maxPendingRuns) || maxPendingRuns < 1 || maxPendingRuns > 32) throw new TypeError('Updated Job fields are invalid.');
-      const changedSchedule = intervalMs !== Number(job.interval_ms) || missed !== job.missed_trigger_policy || overlap !== job.overlap_policy || content !== policy.content;
+      const changedSchedule = (cron?.expression ?? null) !== (job.cron_expression ?? null) || (cron?.timezone ?? null) !== (job.cron_timezone ?? null) || intervalMs !== Number(job.interval_ms) || missed !== job.missed_trigger_policy || overlap !== job.overlap_policy || content !== policy.content;
       const revision = expectedRevision + 1;
       db.prepare(`UPDATE jobs SET name=?,revision=?,interval_ms=?,next_run_at=?,missed_trigger_policy=?,overlap_policy=?,
-        max_pending_runs=?,trigger_policy=?,coalesced_occurrence=NULL,updated_at=? WHERE id=? AND revision=?`)
-        .run(name, revision, intervalMs, changedSchedule ? now + intervalMs : Number(job.next_run_at), missed, overlap, maxPendingRuns, json({ ...policy, content }), now, jobId, expectedRevision);
+        max_pending_runs=?,trigger_policy=?,cron_expression=?,cron_timezone=?,coalesced_occurrence=NULL,updated_at=? WHERE id=? AND revision=?`)
+        .run(name, revision, intervalMs, changedSchedule ? cron ? nextCronTime(cron.expression, cron.timezone, now) : now + intervalMs : Number(job.next_run_at), missed, overlap, maxPendingRuns, json({ ...policy, content }), cron?.expression ?? null, cron?.timezone ?? null, now, jobId, expectedRevision);
       this.#event(db, String(job.bot_id), null, 'job.updated', { jobId, revision, fields: Object.keys(update).sort() }, now);
       this.options.audit?.(db, principalId, 'job.update', 'allow', { jobId, revision, fields: Object.keys(update).sort() }, String(job.bot_id));
   }
@@ -414,13 +554,13 @@ export class BotRuntime {
     this.options.authorizeAdministrator(principalId);
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new TypeError('A positive expected Job revision is required.');
     const now = this.#now();
-      const job = db.prepare('SELECT bot_id,job_type,revision,interval_ms,status,next_run_at FROM jobs WHERE id=?').get(jobId) as Record<string, unknown> | undefined;
+      const job = db.prepare('SELECT bot_id,job_type,revision,interval_ms,status,next_run_at,cron_expression,cron_timezone FROM jobs WHERE id=?').get(jobId) as Record<string, unknown> | undefined;
       if (!job) throw new RuntimeNotFoundError('Job not found.');
       if (String(job.job_type) !== 'interval') throw new RuntimeConflictError('Only Interval Jobs can be changed by this API.');
       if (Number(job.revision) !== expectedRevision) throw new RuntimeConflictError('Job revision conflict.');
       if (job.status === 'deleted' || job.status === status) throw new RuntimeConflictError(`Cannot change Job status from ${String(job.status)} to ${status}.`);
       const revision = expectedRevision + 1;
-      const nextRunAt = status === 'enabled' ? now + Number(job.interval_ms) : Number(job.next_run_at);
+      const nextRunAt = status === 'enabled' ? job.cron_expression ? nextCronTime(String(job.cron_expression), String(job.cron_timezone ?? 'UTC'), now) : now + Number(job.interval_ms) : Number(job.next_run_at);
       db.prepare('UPDATE jobs SET status=?,revision=?,next_run_at=?,coalesced_occurrence=NULL,updated_at=? WHERE id=? AND revision=?')
         .run(status, revision, nextRunAt, now, jobId, expectedRevision);
       this.#event(db, String(job.bot_id), null, 'job.status_changed', { jobId, revision, status }, now);
@@ -433,13 +573,22 @@ export class BotRuntime {
     const now = this.#now();
       if (input.botId) this.#botRow(db, input.botId);
       const historical = input.botId
-        ? db.prepare('SELECT id,memory_key FROM memory_entries WHERE id=? AND bot_id=?').get(input.entryId, input.botId) as Record<string, unknown> | undefined
-        : db.prepare('SELECT id,memory_key FROM global_memory_entries WHERE id=?').get(input.entryId) as Record<string, unknown> | undefined;
+        ? db.prepare('SELECT id,memory_key,revision FROM memory_entries WHERE id=? AND bot_id=?').get(input.entryId, input.botId) as Record<string, unknown> | undefined
+        : db.prepare('SELECT id,memory_key,revision FROM global_memory_entries WHERE id=?').get(input.entryId) as Record<string, unknown> | undefined;
       if (!historical) throw new RuntimeNotFoundError('Memory entry not found.');
       const current = input.botId
         ? db.prepare('SELECT id,bot_id,memory_key,revision,value_json,content_trust,provenance,status FROM memory_entries WHERE bot_id=? AND memory_key=? AND is_current=1').get(input.botId, String(historical.memory_key)) as Record<string, unknown> | undefined
         : db.prepare('SELECT id,memory_key,revision,value_json,content_trust,provenance,status FROM global_memory_entries WHERE memory_key=? AND is_current=1').get(String(historical.memory_key)) as Record<string, unknown> | undefined;
       if (!current) throw new Error('Memory key has no current revision.');
+      // A retried deletion may arrive after the first request committed. Only accept
+      // the exact revision it deleted; never delete a subsequently updated entry.
+      if (input.deleted && current.status === 'deleted' && Number(current.revision) === input.expectedRevision + 1
+        && String(historical.id) === input.entryId && input.entryId !== String(current.id)
+        && Number(historical.revision) === input.expectedRevision) {
+        return { entryId: current.id, ...(input.botId ? { botId: input.botId } : {}), key: current.memory_key,
+          revision: current.revision, value: JSON.parse(String(current.value_json)), contentTrust: current.content_trust,
+          provenance: JSON.parse(String(current.provenance)), status: 'deleted' };
+      }
       if (String(current.id) !== input.entryId || Number(current.revision) !== input.expectedRevision) throw new RuntimeConflictError('Memory revision conflict.');
       if (current.status !== 'active') throw new RuntimeNotFoundError('Active Memory entry not found.');
       const revision = input.expectedRevision + 1;
@@ -571,11 +720,14 @@ export class BotRuntime {
       const botId = String(job.bot_id);
       const jobType = String(job.job_type);
       if (String(job.status) !== 'enabled' || !['interval', 'heartbeat'].includes(jobType)) return { admitted: false, duplicate: false, botId, reason: 'job_disabled_or_unsupported' };
-      if (jobType === 'heartbeat' && (typeof input.heartbeatInstruction !== 'string' || !input.heartbeatInstruction.trim())) {
-        return { admitted: false, duplicate: false, botId, reason: 'heartbeat_instruction_missing' };
-      }
       if (Number(job.revision) !== input.jobRevision || Number(job.next_run_at) !== input.expectedNextRunAt) {
         return { admitted: false, duplicate: false, botId, reason: 'job_revision_or_schedule_changed' };
+      }
+      if (jobType === 'heartbeat' && db.prepare(`SELECT 1 FROM runs r WHERE bot_id=?
+        AND status IN ('queued','running','awaiting_approval','cancelling','recovering','manual_review')
+        AND NOT EXISTS (SELECT 1 FROM job_runs j WHERE j.run_id=r.id AND j.job_id=?)
+        LIMIT 1`).get(botId, input.jobId)) {
+        return { admitted: false, duplicate: false, botId, reason: 'bot_busy' };
       }
       const advanceSchedule = () => db.prepare('UPDATE jobs SET next_run_at=MAX(next_run_at,?),updated_at=? WHERE id=? AND revision=?')
         .run(input.nextRunAt, now, input.jobId, input.jobRevision);
@@ -623,7 +775,7 @@ export class BotRuntime {
 
       const policy = JSON.parse(String(job.trigger_policy)) as JsonObject;
       const content = jobType === 'heartbeat'
-        ? input.heartbeatInstruction!.trim()
+        ? renderHeartbeatInstruction(input.heartbeatInstruction)
         : typeof policy.content === 'string' ? policy.content.trim() : '';
       if (!content) {
         advanceSchedule();
@@ -636,7 +788,7 @@ export class BotRuntime {
         .get(botId, String(bot.current_permission_profile_id)) as { id: string; version: number; profile: string } | undefined;
       if (!profile) throw new Error('Bot current Permission Profile is missing.');
       const heartbeatProfile = jobType === 'heartbeat'
-        ? { ...(JSON.parse(profile.profile) as JsonObject), tools: [], askTools: [] }
+        ? heartbeatPermissions(JSON.parse(profile.profile) as JsonObject)
         : JSON.parse(profile.profile) as JsonObject;
       const historyRevisionAfterAdmission = historyRevision + (jobType === 'heartbeat' ? 0 : 1);
       const triggerSnapshot = {
@@ -793,7 +945,7 @@ export class BotRuntime {
         // Keep bounded Run IDs outermost so SQLite seeks messages by Run instead of rescanning the Bot history.
         const history = db.prepare(`
           WITH recent_runs AS (
-            SELECT id, admission_sequence FROM runs
+          SELECT id, admission_sequence, trigger_type FROM runs
             WHERE bot_id=? AND context_version=? AND admission_sequence<=?
             ORDER BY admission_sequence DESC LIMIT ?
           ), run_sizes AS (
@@ -801,7 +953,9 @@ export class BotRuntime {
               SUM(length(COALESCE(m.content,''))) AS characters
             FROM recent_runs rr
             CROSS JOIN messages m ON m.run_id=rr.id AND m.bot_id=? AND m.visibility='public'
-            WHERE m.role<>'tool' AND NOT (m.role='assistant' AND EXISTS(
+            WHERE NOT (rr.trigger_type='heartbeat' AND m.role='assistant'
+              AND m.content LIKE 'Heartbeat requires operator review because No-op could not be verified:%')
+              AND m.role<>'tool' AND NOT (m.role='assistant' AND EXISTS(
               SELECT 1 FROM tool_calls prior_tool_call WHERE prior_tool_call.invocation_id=m.model_invocation_id))
             GROUP BY rr.id,rr.admission_sequence
           ), budgeted_runs AS (
@@ -816,6 +970,8 @@ export class BotRuntime {
           WHERE (b.cumulativeCharacters<=? OR b.admissionSequence=?)
             AND m.visibility='public' AND m.role<>'tool' AND NOT (m.role='assistant' AND EXISTS(
               SELECT 1 FROM tool_calls prior_tool_call WHERE prior_tool_call.invocation_id=m.model_invocation_id))
+            AND NOT (m.role='assistant' AND m.content LIKE 'Heartbeat requires operator review because No-op could not be verified:%'
+              AND EXISTS (SELECT 1 FROM runs hr WHERE hr.id=m.run_id AND hr.trigger_type='heartbeat'))
           ORDER BY b.admissionSequence, m.message_ordinal
         `).all(botId, Number(run.context_version), sequence, MAX_CONTEXT_HISTORY_RUNS, botId,
           DEFAULT_MODEL_CONTEXT_CHARACTER_LIMIT, sequence) as Array<Record<string, unknown>>;
@@ -838,8 +994,9 @@ export class BotRuntime {
         const runTriggerType = String(run.trigger_type);
         const heartbeat = runTriggerType === 'heartbeat';
         const permissionProfile = heartbeat
-          ? { ...(JSON.parse(profile.profile) as JsonObject), tools: [], askTools: [] }
+          ? heartbeatPermissions(JSON.parse(profile.profile) as JsonObject)
           : JSON.parse(profile.profile) as JsonObject;
+        let heartbeatInstruction: string | undefined;
         if (heartbeat) {
           const request = trigger.request as JsonObject;
           const content = typeof request.content === 'string' ? request.content : '';
@@ -847,12 +1004,15 @@ export class BotRuntime {
             this.#terminalizeQueued(db, runId, botId, sequence, 'heartbeat_instruction_missing', now);
             continue;
           }
+          heartbeatInstruction = content;
           history.push({
             id: 'heartbeat:' + runId, runId, admissionSequence: sequence, messageOrdinal: 0,
             role: 'user', source: 'heartbeat', content, contentTrust: 'untrusted',
             instructionAuthority: 'data', provenance: '[]',
           });
         }
+        const heartbeatConfig = db.prepare("SELECT interval_ms FROM jobs WHERE bot_id=? AND job_type='heartbeat' AND status='enabled'")
+          .get(botId) as { interval_ms: number } | undefined;
         const inputSnapshot = {
           version: 1,
           runId,
@@ -862,6 +1022,8 @@ export class BotRuntime {
           configRevision: Number(bot.config_revision),
           soul: String(bot.soul),
           soulRevision: Number(bot.soul_revision),
+          ...(heartbeatInstruction ? { heartbeatInstruction } : {}),
+          ...(heartbeatConfig ? { heartbeat: { intervalMs: Number(heartbeatConfig.interval_ms) } } : {}),
           model: String(bot.model),
           permissionProfile,
           permissionProfileId: profile.id,
@@ -869,6 +1031,7 @@ export class BotRuntime {
           historyBoundarySequence: sequence,
           admittedHistoryRevision: Number(trigger.admittedHistoryRevision),
           messages: history,
+          localMemorySummary: String(db.prepare("SELECT summary FROM local_memory_summaries WHERE bot_id=?").get(botId)?.summary ?? ""),
           memory: hydrateMemory(memory),
           globalMemory: hydrateMemory(globalMemory),
         };
@@ -920,7 +1083,7 @@ export class BotRuntime {
   }
   settleRunInTransaction(
     db: Database,
-    input: { runId: string; target: TerminalRunStatus; finalContent?: string; failureCode?: 'context_limit_exceeded'; administratorPrincipalId?: string },
+    input: { runId: string; target: TerminalRunStatus; finalContent?: string; failureCode?: 'context_limit_exceeded' | 'model_budget_exceeded'; administratorPrincipalId?: string },
     now = this.#now(),
     administratorAuthorized = false,
   ): void {
@@ -953,38 +1116,58 @@ export class BotRuntime {
       let heartbeatOutcome: 'noop' | 'action_required' | 'failed' | 'unknown' | undefined;
       let heartbeatReason: string | null = null;
       let verifiedHeartbeatNoop = false;
+      let heartbeatReviewNotice = false;
+      let repeatedHeartbeatNotice = false;
       if (isHeartbeat) {
         if (input.target === 'completed' && finalContent === heartbeatNoopSentinel) {
-          const blockers = this.#heartbeatNoopBlockers(db, run.id, run.bot_id);
+          const blockers = this.#heartbeatNoopBlockers(db, run.id);
           if (blockers.length === 0) {
             heartbeatOutcome = 'noop';
             verifiedHeartbeatNoop = true;
           } else {
             heartbeatOutcome = 'action_required';
             heartbeatReason = blockers.join(',');
+            heartbeatReviewNotice = true;
             finalContent = `Heartbeat requires operator review because No-op could not be verified: ${blockers.join(', ')}.`;
           }
         } else if (input.target === 'completed') {
           heartbeatOutcome = 'action_required';
           heartbeatReason = 'sentinel_not_matched';
+          const previous = db.prepare(`SELECT j.heartbeat_outcome AS outcome,
+            (SELECT m.content FROM messages m WHERE m.run_id=j.run_id AND m.role='assistant'
+              ORDER BY m.message_ordinal DESC LIMIT 1) AS content
+            FROM job_runs j WHERE j.bot_id=? AND j.run_id<>? AND j.heartbeat_completed_at IS NOT NULL
+            ORDER BY j.heartbeat_completed_at DESC,j.id DESC LIMIT 1`).get(run.bot_id, run.id) as Record<string, unknown> | undefined;
+          if (previous?.outcome === 'action_required' && typeof previous.content === 'string'
+            && previous.content.trim() === finalContent?.trim()) {
+            repeatedHeartbeatNotice = true;
+            heartbeatReason = 'duplicate_notice';
+          }
         } else {
           heartbeatOutcome = input.target === 'aborted' ? 'unknown' : 'failed';
           heartbeatReason = input.target;
         }
       }
       if (input.target === 'completed') {
+        if (!isHeartbeat) {
+          // Publish tool turns with their own text; the final answer is inserted separately below.
+          db.prepare(`UPDATE messages SET visibility='public' WHERE run_id=? AND visibility='staged'
+            AND role='assistant' AND EXISTS (SELECT 1 FROM model_invocations i JOIN tool_calls t ON t.invocation_id=i.id
+              WHERE i.id=messages.model_invocation_id AND i.delegation_call_id IS NULL)`)
+            .run(run.id);
+        }
         const ordinal = Number(db.prepare('SELECT COALESCE(MAX(message_ordinal), 0) AS ordinal FROM messages WHERE run_id = ?')
           .get(run.id)?.ordinal) + 1;
         db.prepare(`
           INSERT INTO messages(id, bot_id, run_id, message_ordinal, role, source, content,
             visibility, content_trust, instruction_authority, provenance, created_at)
           VALUES (?, ?, ?, ?, 'assistant', 'provider_response', ?, ?, 'unknown', 'data', '[]', ?)
-        `).run(randomUUID(), run.bot_id, run.id, ordinal, finalContent!.trim(), verifiedHeartbeatNoop ? 'internal' : 'public', now);
+        `).run(randomUUID(), run.bot_id, run.id, ordinal, finalContent!.trim(), verifiedHeartbeatNoop || heartbeatReviewNotice || repeatedHeartbeatNotice ? 'internal' : 'public', now);
       }
       db.prepare("UPDATE messages SET visibility = ? WHERE run_id = ? AND visibility = ?").run("internal", run.id, "staged");
       db.prepare('UPDATE runs SET status = ?, updated_at = ? WHERE id = ?').run(input.target, now, run.id);
       db.prepare('UPDATE bots SET active_run_id = NULL, history_revision = history_revision + ?, updated_at = ? WHERE id = ? AND active_run_id = ?')
-        .run(input.target === 'completed' && !verifiedHeartbeatNoop ? 1 : 0, now, run.bot_id, run.id);
+        .run(input.target === 'completed' && !verifiedHeartbeatNoop && !heartbeatReviewNotice && !repeatedHeartbeatNotice ? 1 : 0, now, run.bot_id, run.id);
       if (isHeartbeat) {
         db.prepare(`UPDATE job_runs SET heartbeat_outcome=?,heartbeat_reason=?,heartbeat_completed_at=? WHERE run_id=?`)
           .run(heartbeatOutcome ?? 'unknown', heartbeatReason, now, run.id);
@@ -1002,7 +1185,7 @@ export class BotRuntime {
     return this.options.tryReserveStorage?.(db, runId) ?? true;
   }
 
-  #heartbeatNoopBlockers(db: Database, runId: string, botId: string): string[] {
+  #heartbeatNoopBlockers(db: Database, runId: string): string[] {
     const blockers: string[] = [];
     const finalInvocation = db.prepare(`SELECT response,status,transport_status FROM model_invocations
       WHERE run_id=? ORDER BY ordinal DESC LIMIT 1`).get(runId) as Record<string, unknown> | undefined;
@@ -1013,19 +1196,14 @@ export class BotRuntime {
       catch { /* An invalid provider response cannot verify a no-op. */ }
     }
     if (!providerSentinel) blockers.push('sentinel_not_provider_response');
-    const toolCalls = Number(db.prepare('SELECT COUNT(*) AS count FROM tool_calls WHERE run_id=?').get(runId)?.count ?? 0);
+    const toolCalls = Number(db.prepare(`SELECT COUNT(*) AS count FROM tool_calls WHERE run_id=?
+      AND (tool_name NOT IN ('read','glob','grep','memory_read') OR status<>'succeeded')`).get(runId)?.count ?? 0);
     if (toolCalls > 0) blockers.push('execution_present');
     const unresolvedInvocations = Number(db.prepare(`SELECT COUNT(*) AS count FROM model_invocations
       WHERE run_id=? AND (status<>'completed' OR transport_status<>'succeeded')`).get(runId)?.count ?? 0);
     if (unresolvedInvocations > 0) blockers.push('model_outcome_unresolved');
-    const unknownUsage = Number(db.prepare(`SELECT COUNT(*) AS count FROM usage u JOIN model_invocations i ON i.id=u.invocation_id
-      WHERE i.run_id=? AND (u.usage_status='unknown' OR u.cost_status='unknown')`).get(runId)?.count ?? 0);
-    if (unknownUsage > 0) blockers.push('usage_unresolved');
-    const activeAlerts = Number(db.prepare(`SELECT COUNT(*) AS count FROM alerts
-      WHERE status IN ('open','acknowledged') AND (
-        kind='low_storage' OR json_extract(details,'$.botId')=? OR json_extract(details,'$.runId')=?
-      )`).get(botId, runId)?.count ?? 0);
-    if (activeAlerts > 0) blockers.push('alert_requires_attention');
+    // A no-op describes the heartbeat's actions. Accounting and infrastructure
+    // alerts remain independently open and enforced by their respective gates.
     return blockers;
   }
 
@@ -1036,8 +1214,11 @@ export class BotRuntime {
     model?: string;
     soul?: string;
     permissionProfile?: JsonObject;
+    avatarType?: BotAvatarShape;
+    avatarColor?: string | null;
   }): void {
     this.options.authorizeAdministrator(principalId);
+    if (update.permissionProfile !== undefined) validatePermissionProfile(update.permissionProfile);
     const now = this.#now();
       const bot = this.#botRow(db, botId);
       if (bot.lifecycle_status === 'deleting' || bot.lifecycle_status === 'deleted') {
@@ -1046,9 +1227,33 @@ export class BotRuntime {
       if (Number(bot.config_revision) !== expectedConfigRevision) {
         throw new RuntimeConflictError('Bot configuration revision conflict.');
       }
-      this.options.assertNoUnresolvedRecovery?.(db, botId);
+      // Model selection affects future Runs; recovery evidence and admission
+      // restrictions remain in force for unresolved executions.
+      const modelOnly = Object.keys(update).length === 1 && typeof update.model === 'string';
+      if (!modelOnly) this.options.assertNoUnresolvedRecovery?.(db, botId);
       if (bot.active_run_id !== null || this.#hasOwnedRun(db, botId)) {
+        if (update.permissionProfile !== undefined && Object.keys(update).length === 1) {
+          const previous = db.prepare('SELECT version FROM permission_profiles WHERE bot_id=? AND id=?')
+            .get(botId, String(bot.current_permission_profile_id)) as { version: number } | undefined;
+          if (!previous) throw new Error('Bot current Permission Profile is missing.');
+          const profileId = randomUUID();
+          db.prepare('INSERT INTO permission_profiles(id,bot_id,version,profile,created_at) VALUES (?,?,?,?,?)')
+            .run(profileId, botId, Number(previous.version) + 1, json(update.permissionProfile), now);
+          db.prepare('UPDATE bots SET current_permission_profile_id=?,config_revision=config_revision+1,updated_at=? WHERE id=?')
+            .run(profileId, now, botId);
+          this.#event(db, botId, bot.active_run_id == null ? null : String(bot.active_run_id), 'bot.configuration_changed', {
+            botId, configRevision: expectedConfigRevision + 1, permissionProfileVersion: Number(previous.version) + 1,
+          }, now);
+          this.options.audit?.(db, principalId, 'bot.configuration_update', 'allow', { botId, fields: ['permissionProfile'] }, botId);
+          return;
+        }
         throw new RuntimeConflictError('Bot configuration cannot change while an Owned Run exists.');
+      }
+      if (update.avatarType !== undefined && !isBotAvatarShape(update.avatarType)) {
+        throw new TypeError('Unsupported Bot avatar type.');
+      }
+      if (update.avatarColor !== undefined && update.avatarColor !== null && !isBotAvatarColor(update.avatarColor)) {
+        throw new TypeError('Bot avatar color must be a six-digit hexadecimal color.');
       }
       this.#abortQueuedRuns(db, botId, 'bot_configuration_changed', now);
       const oldSoul = String(bot.soul);
@@ -1073,11 +1278,23 @@ export class BotRuntime {
       const name = update.name?.trim() ?? String(bot.name);
       const model = update.model?.trim() ?? String(bot.model);
       const workspacePath = update.workspacePath ? resolve(update.workspacePath) : String(bot.workspace_path);
+      const currentAvatarType = typeof bot.avatar_type === 'string' ? bot.avatar_type : undefined;
+      const avatarType = update.avatarType ?? currentAvatarType;
+      if (update.avatarColor !== undefined && update.avatarColor !== null && avatarType === undefined) {
+        throw new TypeError('Bot avatar color requires an avatar type.');
+      }
+      const avatarColor = update.avatarColor === undefined
+        ? typeof bot.avatar_color === 'string' ? bot.avatar_color : null
+        : update.avatarColor?.toLowerCase() ?? null;
       if (!name || !model || !workspacePath) throw new TypeError('Bot name, model, and workspace path cannot be empty.');
+      if (db.prepare('SELECT 1 FROM bots WHERE workspace_path=? AND id<>?').get(workspacePath, botId)) {
+        throw new RuntimeConflictError('Workspace is already assigned to another Bot.');
+      }
+      this.#assertRetainedWorkspaceSafe(db, workspacePath);
       this.#assertLogicalModel(db, model);
       const contextVersion = Number(bot.context_version) + 1;
-      db.prepare('UPDATE bots SET name = ?, workspace_path = ?, model = ?, soul = ?, soul_revision = ?, config_revision = config_revision + 1, context_version = ?, history_revision = history_revision + 1, current_permission_profile_id = ?, updated_at = ? WHERE id = ?')
-        .run(name, workspacePath, model, soul, soulRevision, contextVersion, profileId, now, botId);
+      db.prepare('UPDATE bots SET name = ?, workspace_path = ?, model = ?, soul = ?, soul_revision = ?, avatar_type = ?, avatar_color = ?, config_revision = config_revision + 1, context_version = ?, history_revision = history_revision + 1, current_permission_profile_id = ?, updated_at = ? WHERE id = ?')
+        .run(name, workspacePath, model, soul, soulRevision, avatarType ?? null, avatarColor, contextVersion, profileId, now, botId);
       this.#event(db, botId, null, 'bot.configuration_changed', {
         botId,
         configRevision: expectedConfigRevision + 1,
@@ -1122,6 +1339,26 @@ export class BotRuntime {
       return revision;
   }
 
+  #readPermissionProfileDefaults(db: Database): PermissionProfileDefaults {
+    const row = db.prepare('SELECT value FROM system_state WHERE state_key = ?')
+      .get(defaultPermissionProfileStateKey) as { value?: unknown } | undefined;
+    if (!row) return { revision: 0, profile: { mode: 'standard' } };
+    if (typeof row.value !== 'string') throw new Error('Default Permission Profile state is invalid.');
+    const parsed = JSON.parse(row.value) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Default Permission Profile state is invalid.');
+    }
+    const value = parsed as Record<string, unknown>;
+    if (!Number.isSafeInteger(value.revision) || Number(value.revision) < 0
+      || !value.profile || typeof value.profile !== 'object' || Array.isArray(value.profile)) {
+      throw new Error('Default Permission Profile state is invalid.');
+    }
+    return {
+      revision: Number(value.revision),
+      profile: structuredClone(value.profile as JsonObject),
+    };
+  }
+
   #terminalizeQueued(db: Database, runId: string, botId: string, sequence: number, reason: string, now: number): void {
     db.prepare("UPDATE runs SET status = 'aborted', updated_at = ? WHERE id = ? AND status = 'queued'").run(now, runId);
     this.#event(db, botId, runId, 'run.aborted', { runId, admissionSequence: sequence, reason }, now);
@@ -1149,6 +1386,12 @@ export class BotRuntime {
     if (!model || model.enabled !== 1) throw new RuntimeConflictError(`Bot model must reference an enabled Logical Model: ${modelId}`);
   }
 
+  #assertRetainedWorkspaceSafe(db: Database, workspace: string): void {
+    if (retainedWorkspaceHasUnresolvedExecutions(db, workspace)) {
+      throw new RuntimeConflictError('Retained workspace has unresolved executions.');
+    }
+  }
+
   #event(db: Database, botId: string | null, runId: string | null, type: string, payload: JsonObject, now: number): void {
     db.prepare('INSERT INTO events(bot_id, run_id, type, payload, created_at) VALUES (?, ?, ?, ?, ?)')
       .run(botId, runId, type, json(payload), now);
@@ -1156,14 +1399,14 @@ export class BotRuntime {
 
   #jobRecord(row: Record<string, unknown>): Record<string, unknown> {
     const { trigger_policy: triggerPolicy, missed_trigger_policy: missedTriggerPolicy, overlap_policy: overlapPolicy,
-      max_pending_runs: maxPendingRuns, interval_ms: intervalMs, next_run_at: nextRunAt,
+      max_pending_runs: maxPendingRuns, interval_ms: intervalMs, next_run_at: nextRunAt, cron_expression: cron, cron_timezone: timezone,
       bot_id: botId, job_type: jobType, coalesced_occurrence: coalescedOccurrence,
       created_at: createdAt, updated_at: updatedAt, ...rest } = row;
     return {
       ...rest,
       botId,
       jobType,
-      intervalMs: Number(intervalMs),
+      cron: cron ?? null, timezone: timezone ?? null, intervalMs: Number(intervalMs),
       nextRunAt: Number(nextRunAt),
       missedTriggerPolicy,
       overlapPolicy,

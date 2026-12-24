@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { chmod, copyFile, link, lstat, mkdir, open, readdir, realpath, rename, rm } from 'node:fs/promises';
+import { chmod, chown, copyFile, link, lstat, mkdir, open, readdir, realpath, rename, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { loadConfig, type GatewayConfig } from '../../config.js';
@@ -12,6 +12,7 @@ import { StorageWriteCommandQueue } from '../store/storage-write-command-queue.j
 import { verifyBackupManifest, type BackupManifest } from './backup-manifest.js';
 import { persistRestoreState, readRestoreState, type RestoreInstallOperation, type RestoreState } from './restore-state.js';
 import { registerOfflineRestoreStorageCommands } from './restore-storage-commands.js';
+import { WorkspaceProjectQuotaVerifier } from './workspace-project-quota.js';
 
 interface WorkspaceMapping { botId: string; sourcePath: string; payloadPath: string }
 interface PlannedTarget { component: string; source: string | null; targetPath: string; directory: boolean; payloadPrefix: string; removeTarget?: boolean }
@@ -39,6 +40,11 @@ function containsPath(parent: string, child: string): boolean {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
+function isDataWorkspace(dataDir: string, path: string): boolean {
+  const root = join(dataDir, 'workspaces');
+  return path !== root && containsPath(root, path);
+}
+
 function decodeWorkspaceMappings(value: unknown): WorkspaceMapping[] {
   if (!Array.isArray(value)) throw new Error('Backup workspace mapping must be an array.');
   const ids = new Set<string>();
@@ -59,34 +65,41 @@ function decodeWorkspaceMappings(value: unknown): WorkspaceMapping[] {
   });
 }
 
-async function copyTree(sourcePath: string, destinationPath: string): Promise<void> {
+async function copyTree(sourcePath: string, destinationPath: string, existingRoot = false, owner?: { uid: number; gid: number }): Promise<void> {
   const source = resolve(sourcePath);
   const sourceInfo = await lstat(source);
   if (sourceInfo.isSymbolicLink() || !sourceInfo.isDirectory()) throw new Error(`Restore source must be a real directory: ${source}`);
-  await mkdir(destinationPath, { recursive: false, mode: sourceInfo.mode & 0o777 });
+  if (!existingRoot) await mkdir(destinationPath, { recursive: false, mode: 0o700 });
+  if (existingRoot && !owner) {
+    const root = await lstat(destinationPath);
+    owner = { uid: root.uid, gid: root.gid };
+  }
+  if (owner && process.getuid?.() === 0) await chown(destinationPath, owner.uid, owner.gid);
   for (const name of await readdir(source)) {
     const from = join(source, name);
     const to = join(destinationPath, name);
     const info = await lstat(from);
     if (info.isSymbolicLink()) throw new Error(`Restore source contains a symlink: ${from}`);
-    if (info.isDirectory()) await copyTree(from, to);
+    if (info.isDirectory()) await copyTree(from, to, false, owner);
     else if (info.isFile()) {
       await copyFile(from, to, constants.COPYFILE_EXCL);
+      if (owner && process.getuid?.() === 0) await chown(to, owner.uid, owner.gid);
       await chmod(to, info.mode & 0o777);
       const file = await open(to, constants.O_RDONLY);
       try { await file.sync(); } finally { await file.close(); }
     } else throw new Error(`Restore source contains a special file: ${from}`);
   }
+  await chmod(destinationPath, sourceInfo.mode & 0o777);
   const directory = await open(destinationPath, constants.O_RDONLY);
   try { await directory.sync(); } finally { await directory.close(); }
 }
 
-async function planTarget(targetPath: string, component: string, backupId: string, directory: boolean): Promise<RestoreInstallOperation> {
+async function planTarget(targetPath: string, component: string, backupId: string, directory: boolean, preparedQuotaStage = false): Promise<RestoreInstallOperation> {
   const parent = dirname(targetPath);
   if (await realpath(parent) !== parent) throw new Error(`Restore target parent must not traverse symlinks: ${parent}`);
   const stagePath = join(parent, `.${component}.qorkbot-restore-${backupId}.stage`);
   const previousPath = join(parent, `.${component}.qorkbot-restore-${backupId}.previous`);
-  if (await safeLstat(stagePath) || await safeLstat(previousPath)) throw new Error(`Restore staging path already exists for ${component}.`);
+  if ((!preparedQuotaStage && await safeLstat(stagePath)) || await safeLstat(previousPath)) throw new Error(`Restore staging path already exists for ${component}.`);
   let originalInfo: Awaited<ReturnType<typeof lstat>> | undefined;
   try {
     originalInfo = await lstat(targetPath);
@@ -101,10 +114,22 @@ async function planTarget(targetPath: string, component: string, backupId: strin
   };
 }
 
-async function stagePlannedTarget(source: string | null, operation: RestoreInstallOperation): Promise<void> {
+async function stagePlannedTarget(source: string | null, operation: RestoreInstallOperation, quotaBotId?: string,
+  serviceOwner?: { uid: number; gid: number }): Promise<void> {
   if (operation.removeTarget || operation.phase === 'installed') return;
   const stagePath = operation.stagedPath;
   const existingStage = await safeLstat(stagePath);
+  if (quotaBotId) {
+    if (!existingStage || !await new WorkspaceProjectQuotaVerifier().verifyRestoreStage(quotaBotId, stagePath, operation.targetPath)) {
+      throw new Error(`Restore requires a verified project quota staging directory for Bot ${quotaBotId}.`);
+    }
+    if ((await readdir(stagePath)).length) {
+      throw new Error(`Quota staging directory is not empty; inspect it before retrying Restore: ${stagePath}`);
+    }
+    if (!source) throw new Error('Quota staging requires a workspace source.');
+    await copyTree(source, stagePath, true);
+    return;
+  }
   if (existingStage) {
     if (existingStage.isSymbolicLink() || (operation.directory ? !existingStage.isDirectory() : !existingStage.isFile())) {
       throw new Error(`Restore staging path has an unsafe or incompatible type: ${stagePath}`);
@@ -112,11 +137,16 @@ async function stagePlannedTarget(source: string | null, operation: RestoreInsta
     await rm(stagePath, { recursive: operation.directory, force: false });
   }
   try {
-    if (source === null) await mkdir(stagePath, { mode: 0o700 });
-    else if (operation.directory) await copyTree(source, stagePath);
+    if (source === null) {
+      await mkdir(stagePath, { mode: 0o700 });
+      if (serviceOwner && process.getuid?.() === 0) await chown(stagePath, serviceOwner.uid, serviceOwner.gid);
+    }
+    else if (operation.directory) await copyTree(source, stagePath, false, serviceOwner);
     else {
       await copyFile(source, stagePath, constants.COPYFILE_EXCL);
-      await chmod(stagePath, 0o600);
+      const original = operation.component === 'configuration' ? await lstat(operation.targetPath) : undefined;
+      if (original && process.getuid?.() === 0) await chown(stagePath, original.uid, original.gid);
+      await chmod(stagePath, original ? original.mode & 0o777 : 0o600);
       const file = await open(stagePath, constants.O_RDONLY);
       try { await file.sync(); } finally { await file.close(); }
     }
@@ -259,7 +289,8 @@ function validateTargetSeparation(targets: PlannedTarget[], dataDir: string, bac
   const external = targets.filter((target) => !['database', 'database-wal', 'database-shm', 'evidence'].includes(target.component));
   for (let i = 0; i < external.length; i += 1) {
     const target = resolve(external[i]!.targetPath);
-    if (containsPath(dataDir, target) || containsPath(target, dataDir)
+    const allowedDataWorkspace = external[i]!.component.startsWith('workspace-') && isDataWorkspace(dataDir, target);
+    if ((containsPath(dataDir, target) && !allowedDataWorkspace) || containsPath(target, dataDir)
       || containsPath(backupRoot, target) || containsPath(target, backupRoot)) {
       throw new Error(`Restore target overlaps the Data Directory or backup: ${target}`);
     }
@@ -305,7 +336,7 @@ async function inventoryDirectory(root: string): Promise<Array<{ path: string; s
   return files.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
 }
 
-async function assertTargetMatchesBackup(target: PlannedTarget, backupRoot: string, manifest: BackupManifest): Promise<void> {
+async function assertTargetMatchesBackup(target: PlannedTarget, manifest: BackupManifest): Promise<void> {
   const prefix = target.payloadPrefix;
   if (target.component === 'database') return;
   if (!target.directory) {
@@ -380,6 +411,12 @@ async function prepareDatabase(backupDir: string, dataDir: string, backupId: str
       throw new Error('restore_database_prepare_result_invalid');
     }
     await store.backupTo(stagedDatabase);
+    const dataOwner = await lstat(dataDir);
+    const databaseOwner = await lstat(stagedDatabase);
+    if (databaseOwner.uid !== dataOwner.uid || databaseOwner.gid !== dataOwner.gid) {
+      await chown(stagedDatabase, dataOwner.uid, dataOwner.gid);
+    }
+    await chmod(stagedDatabase, 0o600);
     await writes.close();
     writes = undefined;
     await store.close();
@@ -399,6 +436,16 @@ export async function installBackupOffline(backupInput: string, config: GatewayC
   try {
     lock.assertHeld();
     const dataDir = lock.canonicalDataDir;
+    const dataOwner = await lstat(dataDir);
+    const serviceOwner = { uid: dataOwner.uid, gid: dataOwner.gid };
+    if (process.getuid?.() === 0) {
+      // The lock may have been created by this privileged offline installer.
+      const lockFile = await open(join(dataDir, '.qorkbot-gateway.lock'), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      try {
+        if (!(await lockFile.stat()).isFile()) throw new Error('Restore lock is not a regular file.');
+        await lockFile.chown(serviceOwner.uid, serviceOwner.gid);
+      } finally { await lockFile.close(); }
+    }
     const backupRoot = await realpath(backupInput);
     let workspaceRoot: string | undefined;
     if (options.workspaceRoot !== undefined) {
@@ -413,9 +460,10 @@ export async function installBackupOffline(backupInput: string, config: GatewayC
     if (containsPath(dataDir, backupRoot) || containsPath(backupRoot, dataDir)) {
       throw new Error('Restore backup must be outside the Gateway Data Directory.');
     }
-    if (workspaceRoot && (containsPath(dataDir, workspaceRoot) || containsPath(workspaceRoot, dataDir)
+    const allowedWorkspaceRoot = workspaceRoot && (workspaceRoot === join(dataDir, 'workspaces') || isDataWorkspace(dataDir, workspaceRoot));
+    if (workspaceRoot && ((containsPath(dataDir, workspaceRoot) && !allowedWorkspaceRoot) || containsPath(workspaceRoot, dataDir)
       || containsPath(backupRoot, workspaceRoot) || containsPath(workspaceRoot, backupRoot))) {
-      throw new Error('Restore workspace root must be outside the Data Directory and backup.');
+      throw new Error('Restore workspace root must be under the Data Directory workspaces directory or outside the Data Directory, and separate from the backup.');
     }
     const supportedSchemaVersion = Math.max(...gatewayMigrations.map((migration) => migration.version));
     if (verification.manifest.schemaVersion > supportedSchemaVersion) {
@@ -447,6 +495,8 @@ export async function installBackupOffline(backupInput: string, config: GatewayC
       botId: mapping.botId,
       path: resolve(workspaceRoot ? join(workspaceRoot, mapping.botId) : mapping.sourcePath),
     }));
+    const quotaRestore = archivedConfig.tools.mode === 'sandboxed_mutation';
+    const quotaBots = new Map(quotaRestore ? workspaceTargets.map(({ botId, path }) => [path, botId] as const) : []);
     const targets: PlannedTarget[] = [
       { component: 'configuration', source: join(backupRoot, 'config', 'gateway.yaml'), targetPath: resolve(config.configPath), directory: false, payloadPrefix: 'config/gateway.yaml' },
       ...mappings.map((mapping, index) => ({ component: `workspace-${createHash('sha256').update(mapping.botId).digest('hex').slice(0, 24)}`, source: join(backupRoot, mapping.payloadPath), targetPath: workspaceTargets[index]!.path, directory: true, payloadPrefix: `${mapping.payloadPath}/` })),
@@ -478,7 +528,15 @@ export async function installBackupOffline(backupInput: string, config: GatewayC
           try { const info = await lstat(target.source!); if (info.isSymbolicLink() || !info.isDirectory()) throw new Error('Backup evidence must be a real directory.'); }
           catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
         }
-        operations.push(await planTarget(target.targetPath, target.component, verification.manifest.backupId, target.directory));
+        const botId = quotaBots.get(target.targetPath);
+        const operation = await planTarget(target.targetPath, target.component, verification.manifest.backupId, target.directory, !!botId);
+        if (botId && !await new WorkspaceProjectQuotaVerifier().verifyRestoreStage(botId, operation.stagedPath, target.targetPath)) {
+          throw new Error(`Prepare the registered project quota staging directory before Restore: ${operation.stagedPath}`);
+        }
+        if (botId && (await readdir(operation.stagedPath)).length) {
+          throw new Error(`Restore staging directory must be empty before installation: ${operation.stagedPath}`);
+        }
+        operations.push(operation);
       }
       for (const target of allTargets.filter((entry) => entry.removeTarget)) {
         const operation = await planTarget(target.targetPath, target.component, verification.manifest.backupId, false);
@@ -514,9 +572,17 @@ export async function installBackupOffline(backupInput: string, config: GatewayC
       const index = state.operations.findIndex((operation) => operation.component === target.component);
       const operation = state.operations[index]!;
       if (operation.phase === 'installed') continue;
+      const quotaBotId = quotaBots.get(target.targetPath);
+      if (quotaBotId && (operation.phase === 'staged' || operation.phase === 'previous_saved')) {
+        if (!await new WorkspaceProjectQuotaVerifier().verifyRestoreStage(quotaBotId, operation.stagedPath, target.targetPath)) {
+          throw new Error(`Restore staging quota changed for Bot ${quotaBotId}.`);
+        }
+        await assertTargetMatchesBackup({ ...target, targetPath: operation.stagedPath }, verification.manifest);
+        continue;
+      }
       let source = target.source;
       if (target.component === 'evidence' && !await safeLstat(source!)) source = null;
-      await stagePlannedTarget(source, operation);
+      await stagePlannedTarget(source, operation, quotaBotId, serviceOwner);
       await options.faultPoint?.(target.component, 'after_stage');
       const previous = await safeLstat(operation.previousPath);
       const next = [...state.operations];
@@ -547,7 +613,13 @@ export async function installBackupOffline(backupInput: string, config: GatewayC
     lock.assertHeld();
     const installedDatabase = allTargets.find((target) => target.component === 'database')!;
     verifyInstalledDatabase(installedDatabase.targetPath, state.dataEpochAfter!, workspaceTargets);
-    for (const target of targets) await assertTargetMatchesBackup(target, backupRoot, verification.manifest);
+    if (quotaRestore) {
+      const verifier = new WorkspaceProjectQuotaVerifier();
+      for (const { botId, path } of workspaceTargets) {
+        if (!await verifier.verify(botId, path, 0)) throw new Error(`Restored workspace quota is unverified for Bot ${botId}.`);
+      }
+    }
+    for (const target of targets) await assertTargetMatchesBackup(target, verification.manifest);
     manualReviewRuns = state.historicalRunsInManualReview;
     abortedQueuedRuns = state.queuedRunsAborted;
     const finalArchiveVerification = await verifyBackupManifest(backupRoot);

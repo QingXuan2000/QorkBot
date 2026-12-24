@@ -11,6 +11,7 @@ import { RecoveryGate } from '../src/modules/recovery/recovery-gate.js';
 import { TestBotRuntime as BotRuntime } from './helpers/bot-runtime.js';
 import { ModelInvocationService } from '../src/modules/model/model-invocation.js';
 import { scriptedAdapter, fixtureUsage } from './helpers/model-adapter.js';
+import { PluginToolRegistry } from '../src/modules/plugins/tool-registry.js';
 import { createMockTools } from '../src/modules/execution/mock-tools.js';
 import { NativeReadExecutor } from '../src/modules/execution/native-read-executor.js';
 import { NativeMutationExecutor } from '../src/modules/execution/native-mutation-executor.js';
@@ -25,9 +26,9 @@ import { registerRuntimeStorageCommands } from '../src/modules/runtime/storage-c
 import { ModelAdapterRegistry, type CanonicalModelAdapter } from '../src/modules/model/service.js';
 import type { ModelEvent } from '../src/modules/model/protocol/index.js';
 import { registerModelInvocationStorageCommands } from '../src/modules/model/model-invocation-storage.js';
-import { parseRunInputSnapshot, serializeRunInputSnapshot } from '../src/modules/model/model-invocation-storage.js';
+import { parseModelInvocationSnapshot, parseRunInputSnapshot, serializeRunInputSnapshot } from '../src/modules/model/model-invocation-storage.js';
 import { registerExecutionStorageCommands } from '../src/modules/execution/storage-commands.js';
-import { authorizeToolForExecutionInTransaction } from '../src/modules/runtime/agent-loop-storage.js';
+import { authorizeToolForExecutionInTransaction, recordToolResultInTransaction } from '../src/modules/runtime/agent-loop-storage.js';
 
 let dataDir: string;
 let store: GatewayStore;
@@ -38,10 +39,12 @@ let storageAvailable = true;
 let workerPool: WorkerPool | undefined;
 const engineBinary = fileURLToPath(new URL('../native/bin/qorkbot-engine', import.meta.url));
 const workerEntry = fileURLToPath(new URL('../dist/worker/index.js', import.meta.url));
-const descriptor = { name: 'mock.echo', description: 'Echo', parameters: { type: 'object' } };
+const descriptor = { name: 'todo', description: 'Test tool', parameters: { type: 'object', properties: { input: { type: 'string' } }, required: ['input'] } };
 
 beforeEach(async () => {
   dataDir = await mkdtemp(join(tmpdir(), 'qorkbot-loop-'));
+  await mkdir(join(dataDir, 'workspaces', 'bot-loop'), { recursive: true });
+  await mkdir(join(dataDir, 'workspaces', 'read-failure-queue-bot'), { recursive: true });
   storageAvailable = true;
   store = await GatewayStore.open(dataDir);
   const routing = new ModelRoutingCatalog(store);
@@ -59,12 +62,18 @@ beforeEach(async () => {
   registerModelInvocationStorageCommands(processor);
   registerExecutionStorageCommands(processor, authorizeToolForExecutionInTransaction);
   runtimeWrites = new StorageWriteCommandQueue(processor);
-  runtime.createBot('admin', { id: 'bot-loop', name: 'Loop', workspacePath: '/tmp/loop-workspace', model: 'default', permissionProfile: { tools: ['mock.echo'] } });
+  runtime.createBot('admin', { id: 'bot-loop', name: 'Loop', workspacePath: join(dataDir, 'workspaces', 'bot-loop'), model: 'default', permissionProfile: { tools: ['todo'] } });
   const admitted = runtime.admitMessage({ principalId: 'client', botId: 'bot-loop', idempotencyKey: 'loop-1', expectedHistoryRevision: 1, content: 'start' });
   runId = admitted.runId;
   runtime.claimNext('bot-loop');
 });
 afterEach(async () => { if (workerPool) { await workerPool.close(); workerPool = undefined; } await runtimeWrites.close({ rejectQueuedStreaming: false }); store.close(); await rm(dataDir, { recursive: true, force: true }); });
+
+function testRegistry() {
+  const registry = new PluginToolRegistry();
+  registry.register({ descriptor, risk: 'read', validate: args => typeof args.input === 'string', async execute(args) { return { kind: 'mock', output: args.input }; } });
+  return registry;
+}
 
 function service(
   adapter: ReturnType<typeof scriptedAdapter>,
@@ -77,12 +86,12 @@ function service(
   const adapters = new ModelAdapterRegistry(); adapters.register(adapter, 'mock');
   const invocation = new ModelInvocationService(store, adapter, undefined, [toolDescriptor], Date.now, 0, 60_000, new ModelRoutingCatalog(store), adapters, undefined, undefined, runtimeWrites);
   return new AgentLoop(store, runtime, invocation, createMockTools(), runtimeWrites, Date.now, limits.models, limits.tools,
-    limits.denied, 60_000, new RecoveryGate(store), nativeReadExecutor, toolMode, nativeMutationExecutor);
+    limits.denied, 60_000, new RecoveryGate(store), nativeReadExecutor, toolMode, nativeMutationExecutor, testRegistry());
 }
 function twoTurnToolProvider() {
   let ordinal = 0;
   return scriptedAdapter('two-turn', async function* () {
-    if (ordinal++ === 0) yield { type: 'tool', id: 'echo-1', name: 'mock.echo', arguments: { input: 'echoed' } };
+    if (ordinal++ === 0) yield { type: 'tool', id: 'echo-1', name: 'todo', arguments: { input: 'echoed' } };
     else yield { type: 'text', text: 'final answer' };
     yield { type: 'usage', usage: fixtureUsage };
     yield { type: 'complete' };
@@ -90,6 +99,30 @@ function twoTurnToolProvider() {
 }
 
 describe('A5 Agent Loop, governance, and recovery', () => {
+  it('loads profile files from the Bot root into the stored model request', async () => {
+    const botRoot = join(dataDir, 'workspaces', 'bot-loop');
+    await writeFile(join(botRoot, 'AGENTS.md'), 'AGENTS integration marker.');
+    await writeFile(join(botRoot, 'IDENTITY.md'), 'IDENTITY integration marker.');
+    await writeFile(join(botRoot, 'SOUL.md'), 'SOUL integration marker.');
+    await writeFile(join(botRoot, 'TOOLS.md'), 'TOOLS integration marker.');
+    await writeFile(join(botRoot, 'USER.md'), 'USER integration marker.');
+    await writeFile(join(botRoot, 'MEMORY.md'), 'MEMORY integration marker.');
+    const loop = service(scriptedAdapter('profile-context', async function* () {
+      yield { type: 'text', text: 'profile loaded' };
+      yield { type: 'usage', usage: fixtureUsage };
+      yield { type: 'complete' };
+    }));
+    await expect(loop.run(runId)).resolves.toMatchObject({ status: 'completed' });
+
+    const stored = String(store.read((db) => db.prepare('SELECT request_snapshot FROM model_invocations WHERE run_id=? ORDER BY ordinal DESC LIMIT 1').get(runId)?.request_snapshot));
+    const request = parseModelInvocationSnapshot(stored).request as { messages: Array<{ content: unknown }> };
+    const serialized = JSON.stringify(request.messages);
+    for (const marker of [
+      'AGENTS integration marker.', 'IDENTITY integration marker.', 'SOUL integration marker.',
+      'TOOLS integration marker.', 'USER integration marker.', 'MEMORY integration marker.',
+    ]) expect(serialized).toContain(marker);
+  });
+
   it('processes calls serially, adopts each result with its checkpoint, then commits final response', async () => {
     const loop = service(twoTurnToolProvider());
     const result = await loop.run(runId);
@@ -241,7 +274,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
 
   it('fails a confirmed read-only tool failure and continues the Bot queue', async () => {
     const botId = 'read-failure-queue-bot';
-    runtime.createBot('admin', { id: botId, name: 'Read failure queue', workspacePath: '/tmp/read-failure-queue', model: 'default',
+    runtime.createBot('admin', { id: botId, name: 'Read failure queue', workspacePath: join(dataDir, 'workspaces', botId), model: 'default',
       permissionProfile: { tools: ['read'] } });
     const first = runtime.admitMessage({ principalId: 'client', botId, idempotencyKey: 'read-failure-1',
       expectedHistoryRevision: 1, content: 'read this' });
@@ -293,6 +326,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
       const snapshot = parseRunInputSnapshot(row.input_snapshot);
       snapshot.permissionProfile = { tools: { read: true } };
       db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
+      db.prepare('UPDATE permission_profiles SET profile=? WHERE id=(SELECT b.current_permission_profile_id FROM bots b JOIN runs r ON r.bot_id=b.id WHERE r.id=?)').run(JSON.stringify(snapshot.permissionProfile), runId);
     });
     const executor = {
       async execute({ toolCallId }: { toolCallId: string }) {
@@ -338,6 +372,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
       const snapshot = parseRunInputSnapshot(row.input_snapshot);
       snapshot.permissionProfile = { tools: { read: true } };
       db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
+      db.prepare('UPDATE permission_profiles SET profile=? WHERE id=(SELECT b.current_permission_profile_id FROM bots b JOIN runs r ON r.bot_id=b.id WHERE r.id=?)').run(JSON.stringify(snapshot.permissionProfile), runId);
     });
     const observed: Array<{ authorizeTool: unknown; statusBefore: unknown }> = [];
     const executor = {
@@ -368,57 +403,14 @@ describe('A5 Agent Loop, governance, and recovery', () => {
 
     expect(await service(adapter, {}, executor, 'sandboxed_read', readTool).run(runId))
       .toMatchObject({ runId, status: 'completed', finalContent: 'Read merge complete.' });
-    expect(observed).toEqual([{ authorizeTool: true, statusBefore: 'proposed' }]);
+    expect(observed).toEqual([{ authorizeTool: true, statusBefore: 'evaluating' }]);
     expect(store.read((db) => db.prepare('SELECT status FROM tool_calls WHERE run_id=?').get(runId)))
       .toEqual({ status: 'succeeded' });
   });
 
-  it('dispatches an explicitly enabled Stat Tool through the native file executor', async () => {
-    let ordinal = 0;
-    let dispatched = 0;
-    const adapter = scriptedAdapter('native-stat-loop', async function* () {
-      if (ordinal++ === 0) yield { type: 'tool', id: 'stat-1', name: 'stat', arguments: { path: 'notes.txt' } };
-      else yield { type: 'text', text: 'File metadata returned.' };
-      yield { type: 'usage', usage: fixtureUsage };
-      yield { type: 'complete' };
-    });
-    store.transaction((db) => {
-      const row = db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId) as { input_snapshot: string };
-      const snapshot = parseRunInputSnapshot(row.input_snapshot);
-      snapshot.permissionProfile = { tools: { stat: true } };
-      db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
-    });
-    const executor = {
-      async execute({ toolCallId }: { toolCallId: string }) {
-        dispatched++;
-        store.transaction((db) => {
-          const now = Date.now();
-          db.prepare("UPDATE tool_calls SET status='succeeded',logical_result=?,updated_at=? WHERE id=? AND status='intent_committed'")
-            .run(JSON.stringify({ kind: 'file', bytes: 42 }), now, toolCallId);
-          const checkpoint = JSON.parse(String(db.prepare('SELECT checkpoint FROM runs WHERE id=?').get(runId)?.checkpoint));
-          const { pendingToolCallId: _pending, ...rest } = checkpoint;
-          db.prepare('UPDATE runs SET checkpoint=?,updated_at=? WHERE id=?')
-            .run(JSON.stringify({ ...rest, phase: 'consume_result', step: Number(rest.step ?? 0) + 1, updatedAt: now }), now, runId);
-        });
-        return { executionId: 'native-stat-test', toolName: 'stat', kind: 'file', bytes: 42 };
-      },
-    } as unknown as NativeReadExecutor;
-    const statTool = {
-      name: 'stat',
-      description: 'Inspect the type and size of a file or directory inside the Bot workspace.',
-      parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'], additionalProperties: false },
-    };
-
-    expect(await service(adapter, {}, executor, 'sandboxed_read', statTool).run(runId))
-      .toMatchObject({ runId, status: 'completed', finalContent: 'File metadata returned.' });
-    expect(dispatched).toBe(1);
-    expect(store.read((db) => db.prepare('SELECT status,logical_result FROM tool_calls WHERE run_id=?').get(runId)))
-      .toEqual({ status: 'succeeded', logical_result: '{"kind":"file","bytes":42}' });
-  });
-
   it.skipIf(process.env.QORKBOT_NATIVE_INTEGRATION !== '1' || !existsSync(engineBinary) || !existsSync(workerEntry))(
     'routes an authorized model Write Tool through AgentLoop and the mutation Receipt path', async () => {
-      const workspace = join(dataDir, 'native-mutation-workspace');
+      const workspace = join(dataDir, 'workspaces', 'native-mutation');
       await mkdir(workspace, { recursive: true });
       await writeFile(join(workspace, 'hello.txt'), 'before\n', { mode: 0o400 });
       store.transaction((db) => {
@@ -426,10 +418,11 @@ describe('A5 Agent Loop, governance, and recovery', () => {
           profileId: string; input_snapshot: string;
         };
         const snapshot = parseRunInputSnapshot(run.input_snapshot) as unknown as Record<string, unknown>;
-        snapshot.permissionProfile = { tools: { write: true } };
+        snapshot.permissionProfile = { mode: 'trusted', tools: { write: true } };
         db.prepare('UPDATE bots SET workspace_path=? WHERE id=?').run(workspace, 'bot-loop');
         db.prepare('UPDATE permission_profiles SET profile=? WHERE id=?').run(JSON.stringify({ tools: { write: true } }), run.profileId);
         db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
+      db.prepare('UPDATE permission_profiles SET profile=? WHERE id=(SELECT b.current_permission_profile_id FROM bots b JOIN runs r ON r.bot_id=b.id WHERE r.id=?)').run(JSON.stringify(snapshot.permissionProfile), runId);
       });
       workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000,
         receiptSpoolDirectory: join(dataDir, 'execution', 'receipts') });
@@ -461,7 +454,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
 
   it.skipIf(process.env.QORKBOT_NATIVE_INTEGRATION !== '1' || !existsSync(engineBinary) || !existsSync(workerEntry))(
     'resolves a large Native Read Receipt into the next model context without duplicating its result', async () => {
-      const workspace = join(dataDir, 'native-workspace');
+      const workspace = join(dataDir, 'workspaces', 'native-read');
       await mkdir(workspace, { recursive: true });
       const fileContent = 'x'.repeat(16_384);
       await writeFile(join(workspace, 'hello.txt'), fileContent, { mode: 0o400 });
@@ -474,6 +467,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
         db.prepare('UPDATE bots SET workspace_path=? WHERE id=?').run(workspace, 'bot-loop');
         db.prepare('UPDATE permission_profiles SET profile=? WHERE id=?').run(JSON.stringify({ tools: { read: true } }), run.profileId);
         db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
+      db.prepare('UPDATE permission_profiles SET profile=? WHERE id=(SELECT b.current_permission_profile_id FROM bots b JOIN runs r ON r.bot_id=b.id WHERE r.id=?)').run(JSON.stringify(snapshot.permissionProfile), runId);
       });
       workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDir, 'execution', 'receipts') });
       const executor = new NativeReadExecutor(store, dataDir, workerPool, runtimeWrites);
@@ -514,50 +508,8 @@ describe('A5 Agent Loop, governance, and recovery', () => {
   );
 
   it.skipIf(process.env.QORKBOT_NATIVE_INTEGRATION !== '1' || !existsSync(engineBinary) || !existsSync(workerEntry))(
-    'runs a model List Tool through AgentLoop, Worker, Supervisor, Engine, and Receipt adoption', async () => {
-      const workspace = join(dataDir, 'native-list-workspace');
-      await mkdir(workspace, { recursive: true });
-      const fileContent = 'AgentLoop native Read integration\n';
-      await writeFile(join(workspace, 'hello.txt'), fileContent, { mode: 0o400 });
-      store.transaction((db) => {
-        const run = db.prepare('SELECT permission_profile_id AS profileId,input_snapshot FROM runs WHERE id=?').get(runId) as {
-          profileId: string; input_snapshot: string;
-        };
-        const snapshot = parseRunInputSnapshot(run.input_snapshot);
-        snapshot.permissionProfile = { tools: { list: true } };
-        db.prepare('UPDATE bots SET workspace_path=? WHERE id=?').run(workspace, 'bot-loop');
-        db.prepare('UPDATE permission_profiles SET profile=? WHERE id=?').run(JSON.stringify({ tools: { list: true } }), run.profileId);
-        db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
-      });
-      workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDir, 'execution', 'receipts') });
-      const executor = new NativeReadExecutor(store, dataDir, workerPool, runtimeWrites);
-      let ordinal = 0;
-      const adapter = scriptedAdapter('native-list-e2e', async function* () {
-        if (ordinal++ === 0) yield { type: 'tool', id: 'real-read-1', name: 'list', arguments: { path: '.' } };
-        else yield { type: 'text', text: 'I listed the workspace.' };
-        yield { type: 'usage', usage: fixtureUsage };
-        yield { type: 'complete' };
-      });
-      const listTool = {
-        name: 'list',
-        description: 'List files and directories directly inside a directory in the Bot workspace.',
-        parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'], additionalProperties: false },
-      };
-
-      expect(await service(adapter, {}, executor, 'sandboxed_read', listTool).run(runId))
-        .toMatchObject({ runId, status: 'completed', finalContent: 'I listed the workspace.' });
-      expect(store.read((db) => db.prepare('SELECT t.status,t.logical_result,t.current_execution_id AS currentExecutionId, e.lifecycle_status AS lifecycleStatus,r.adopted_at AS adoptedAt,r.spool_deleted_at AS spoolDeletedAt FROM tool_calls t JOIN execution_instances e ON e.id=t.selected_execution_id JOIN execution_receipts r ON r.execution_id=e.id WHERE t.run_id=?').get(runId)))
-        .toMatchObject({
-          status: 'succeeded', currentExecutionId: null, lifecycleStatus: 'stopped',
-          logical_result: JSON.stringify({ entries: [{ bytes: Buffer.byteLength(fileContent), kind: 'file', name: 'hello.txt' }] }),
-          adoptedAt: expect.any(Number), spoolDeletedAt: expect.any(Number),
-        });
-    }, 45_000,
-  );
-
-  it.skipIf(process.env.QORKBOT_NATIVE_INTEGRATION !== '1' || !existsSync(engineBinary) || !existsSync(workerEntry))(
     'runs a model Glob Tool through AgentLoop, Worker, Supervisor, Engine, and Receipt adoption', async () => {
-      const workspace = join(dataDir, 'native-glob-workspace');
+      const workspace = join(dataDir, 'workspaces', 'native-glob');
       await mkdir(workspace, { recursive: true });
       const fileContent = 'AgentLoop native Read integration\n';
       await writeFile(join(workspace, 'hello.txt'), fileContent, { mode: 0o400 });
@@ -570,6 +522,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
         db.prepare('UPDATE bots SET workspace_path=? WHERE id=?').run(workspace, 'bot-loop');
         db.prepare('UPDATE permission_profiles SET profile=? WHERE id=?').run(JSON.stringify({ tools: { glob: true } }), run.profileId);
         db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
+      db.prepare('UPDATE permission_profiles SET profile=? WHERE id=(SELECT b.current_permission_profile_id FROM bots b JOIN runs r ON r.bot_id=b.id WHERE r.id=?)').run(JSON.stringify(snapshot.permissionProfile), runId);
       });
       workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDir, 'execution', 'receipts') });
       const executor = new NativeReadExecutor(store, dataDir, workerPool, runtimeWrites);
@@ -599,7 +552,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
 
   it.skipIf(process.env.QORKBOT_NATIVE_INTEGRATION !== '1' || !existsSync(engineBinary) || !existsSync(workerEntry))(
     'runs a model Grep Tool through AgentLoop, Worker, Supervisor, Engine, and Receipt adoption', async () => {
-      const workspace = join(dataDir, 'native-grep-workspace');
+      const workspace = join(dataDir, 'workspaces', 'native-grep');
       await mkdir(workspace, { recursive: true });
       const fileContent = 'AgentLoop native Read integration\n';
       await writeFile(join(workspace, 'hello.txt'), fileContent, { mode: 0o400 });
@@ -612,6 +565,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
         db.prepare('UPDATE bots SET workspace_path=? WHERE id=?').run(workspace, 'bot-loop');
         db.prepare('UPDATE permission_profiles SET profile=? WHERE id=?').run(JSON.stringify({ tools: { grep: true } }), run.profileId);
         db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
+      db.prepare('UPDATE permission_profiles SET profile=? WHERE id=(SELECT b.current_permission_profile_id FROM bots b JOIN runs r ON r.bot_id=b.id WHERE r.id=?)').run(JSON.stringify(snapshot.permissionProfile), runId);
       });
       workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDir, 'execution', 'receipts') });
       const executor = new NativeReadExecutor(store, dataDir, workerPool, runtimeWrites);
@@ -639,50 +593,13 @@ describe('A5 Agent Loop, governance, and recovery', () => {
     }, 45_000,
   );
 
-  it.skipIf(process.env.QORKBOT_NATIVE_INTEGRATION !== '1' || !existsSync(engineBinary) || !existsSync(workerEntry))(
-    'runs a model Bash Tool through AgentLoop, Worker, Supervisor, Engine, and Receipt adoption', async () => {
-      const workspace = join(dataDir, 'native-bash-workspace');
-      await mkdir(workspace, { recursive: true });
-      const fileContent = 'AgentLoop native Read integration\n';
-      await writeFile(join(workspace, 'hello.txt'), fileContent, { mode: 0o400 });
-      store.transaction((db) => {
-        const run = db.prepare('SELECT permission_profile_id AS profileId,input_snapshot FROM runs WHERE id=?').get(runId) as {
-          profileId: string; input_snapshot: string;
-        };
-        const snapshot = parseRunInputSnapshot(run.input_snapshot);
-        snapshot.permissionProfile = { tools: { bash: true, bash_process: true } };
-        db.prepare('UPDATE bots SET workspace_path=? WHERE id=?').run(workspace, 'bot-loop');
-        db.prepare('UPDATE permission_profiles SET profile=? WHERE id=?').run(JSON.stringify({ tools: { bash: true, bash_process: true } }), run.profileId);
-        db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
-      });
-      workerPool = new WorkerPool({ entryPath: workerEntry, maxWorkers: 1, idleTimeoutMs: 60_000, receiptSpoolDirectory: join(dataDir, 'execution', 'receipts') });
-      const executor = new NativeReadExecutor(store, dataDir, workerPool, runtimeWrites);
-      let ordinal = 0;
-      const adapter = scriptedAdapter('native-bash-e2e', async function* () {
-        if (ordinal++ === 0) yield { type: 'tool', id: 'real-read-1', name: 'bash', arguments: { mode: 'process', command: '[[ -f hello.txt && -s hello.txt ]] && echo file; [[ -d . ]] && echo workspace; f(){ echo "$1"; }; f ok; cat < hello.txt | tr a-z A-Z | wc -w' } };
-        else yield { type: 'text', text: 'Bash completed.' };
-        yield { type: 'usage', usage: fixtureUsage };
-        yield { type: 'complete' };
-      });
-      const bashTool = resolveToolCapabilities({ tools: { mode: 'sandboxed_read' } }).tools.find((tool) => tool.name === 'bash')!;
-
-      expect(await service(adapter, {}, executor, 'sandboxed_read', bashTool).run(runId))
-        .toMatchObject({ runId, status: 'completed', finalContent: 'Bash completed.' });
-      expect(store.read((db) => db.prepare('SELECT t.status,t.logical_result,t.current_execution_id AS currentExecutionId, e.lifecycle_status AS lifecycleStatus,r.adopted_at AS adoptedAt,r.spool_deleted_at AS spoolDeletedAt FROM tool_calls t JOIN execution_instances e ON e.id=t.selected_execution_id JOIN execution_receipts r ON r.execution_id=e.id WHERE t.run_id=?').get(runId)))
-        .toMatchObject({
-          status: 'succeeded', currentExecutionId: null, lifecycleStatus: 'stopped',
-          logical_result: JSON.stringify({ exitCode: 0, stderr: '', stdout: 'file\nworkspace\nok\n4\n' }),
-          adoptedAt: expect.any(Number), spoolDeletedAt: expect.any(Number),
-        });
-    }, 45_000,
-  );
-
   it('denies tools by default and fails closed when the denied-call budget is exhausted', async () => {
     store.transaction((db) => {
       const row = db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId) as { input_snapshot: string };
       const snapshot = parseRunInputSnapshot(row.input_snapshot);
-      snapshot.permissionProfile = {};
+      snapshot.permissionProfile = { rules: [{ tool: 'todo', decision: 'deny' }] };
       db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
+      db.prepare('UPDATE permission_profiles SET profile=? WHERE id=(SELECT b.current_permission_profile_id FROM bots b JOIN runs r ON r.bot_id=b.id WHERE r.id=?)').run(JSON.stringify(snapshot.permissionProfile), runId);
     });
     const loop = service(twoTurnToolProvider(), { denied: 1 });
     expect(await loop.run(runId)).toMatchObject({ runId, status: 'failed' });
@@ -730,7 +647,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
 
   it('only resumes tool checkpoints that match the committed Provider response and staged result protocol', async () => {
     const adapter = scriptedAdapter('tool-recovery-facts', async function* () {
-      yield { type: 'tool', id: 'durable-echo', name: 'mock.echo', arguments: { input: 'durable input' } };
+      yield { type: 'tool', id: 'durable-echo', name: 'todo', arguments: { input: 'durable input' } };
       yield { type: 'usage', usage: fixtureUsage };
       yield { type: 'complete' };
     });
@@ -774,12 +691,12 @@ describe('A5 Agent Loop, governance, and recovery', () => {
           'unknown','unknown','unknown','unknown','unknown','[]',? FROM tool_calls t JOIN runs r ON r.id=t.run_id WHERE t.id=?`)
         .run(requestId, 'd'.repeat(64), JSON.stringify({ deploymentId: 'fixture', executionId: 'engine-uncertain', backend: 'fixture',
           hostBootId: 'boot', resourceGroupKey, workerIdentity }), resourceGroupKey, JSON.stringify(launchAuthorization), current, toolId);
-      db.prepare("UPDATE tool_calls SET tool_name='mock.echo',current_execution_id='engine-uncertain' WHERE id=?").run(toolId);
+      db.prepare("UPDATE tool_calls SET tool_name='todo',current_execution_id='engine-uncertain' WHERE id=?").run(toolId);
     });
     expect(await service(adapter).recoverOwnedRuns()).toEqual([{ runId, status: 'manual_review' }]);
     expect(store.read((db) => db.prepare('SELECT status FROM runs WHERE id=?').get(runId)?.status)).toBe('manual_review');
-    expect(store.read((db) => db.prepare('SELECT active_run_id FROM bots WHERE id=?').get('bot-loop')?.active_run_id)).toBe(runId);
-    expect(runtime.getAvailability('bot-loop')).toBe('blocked');
+    expect(store.read((db) => db.prepare('SELECT active_run_id FROM bots WHERE id=?').get('bot-loop')?.active_run_id)).toBeNull();
+    expect(runtime.getAvailability('bot-loop')).toBe('available');
     expect(store.read((db) => db.prepare('SELECT status,reason_code,execution_id FROM recovery_reviews WHERE run_id=?').get(runId)))
       .toEqual({ status: 'open', reason_code: 'execution_outcome_unresolved', execution_id: 'engine-uncertain' });
   });
@@ -807,7 +724,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
 
     let ordinal = 0;
     const adapter = scriptedAdapter('heartbeat-call-limit', async function* () {
-      yield { type: 'tool', id: `heartbeat-tool-${ordinal++}`, name: 'mock.echo', arguments: { input: 'must be denied' } };
+      yield { type: 'tool', id: `heartbeat-tool-${ordinal++}`, name: 'todo', arguments: { input: 'must be denied' } };
       yield { type: 'usage', usage: fixtureUsage };
       yield { type: 'complete' };
     });
@@ -837,7 +754,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
 
     const adapter = scriptedAdapter('heartbeat-tool-limit', async function* () {
       for (let index = 0; index < 17; index++) {
-        yield { type: 'tool', id: `heartbeat-tool-${index}`, name: 'mock.echo', arguments: { input: 'must be denied' } };
+        yield { type: 'tool', id: `heartbeat-tool-${index}`, name: 'todo', arguments: { input: 'must be denied' } };
       }
       yield { type: 'usage', usage: fixtureUsage };
       yield { type: 'complete' };
@@ -876,8 +793,9 @@ describe('A5 Agent Loop, governance, and recovery', () => {
     store.transaction((db) => {
       const raw = String(db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId)?.input_snapshot);
       const snapshot = JSON.parse(raw);
-      snapshot.permissionProfile = { askTools: ['mock.echo'] };
+      snapshot.permissionProfile = { askTools: ['todo'] };
       db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
+      db.prepare('UPDATE permission_profiles SET profile=? WHERE id=(SELECT b.current_permission_profile_id FROM bots b JOIN runs r ON r.bot_id=b.id WHERE r.id=?)').run(JSON.stringify(snapshot.permissionProfile), runId);
     });
     const loop = service(twoTurnToolProvider());
     expect(await loop.run(runId)).toMatchObject({ runId, status: 'awaiting_approval' });
@@ -892,13 +810,14 @@ describe('A5 Agent Loop, governance, and recovery', () => {
     store.transaction((db) => {
       const raw = String(db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId)?.input_snapshot);
       const snapshot = JSON.parse(raw);
-      snapshot.permissionProfile = { askTools: ['mock.echo'] };
+      snapshot.permissionProfile = { askTools: ['todo'] };
       db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
+      db.prepare('UPDATE permission_profiles SET profile=? WHERE id=(SELECT b.current_permission_profile_id FROM bots b JOIN runs r ON r.bot_id=b.id WHERE r.id=?)').run(JSON.stringify(snapshot.permissionProfile), runId);
     });
     let providerCalls = 0;
     const adapter = scriptedAdapter('approval-recovery', async function* () {
       providerCalls += 1;
-      yield { type: 'tool', id: 'approval-recovery-call', name: 'mock.echo', arguments: { input: 'wait for approval' } };
+      yield { type: 'tool', id: 'approval-recovery-call', name: 'todo', arguments: { input: 'wait for approval' } };
       yield { type: 'usage', usage: fixtureUsage };
       yield { type: 'complete' };
     });
@@ -933,6 +852,53 @@ describe('A5 Agent Loop, governance, and recovery', () => {
     expect(providerCalls).toBe(1);
     expect(store.read((db) => db.prepare('SELECT status FROM runs WHERE id=?').get(runId)?.status)).toBe('completed');
     expect(store.read((db) => db.prepare("SELECT COUNT(*) AS count FROM events WHERE run_id=? AND type='run.recovery_resumed'").get(runId)?.count)).toBe(1);
+  });
+
+  it('ignores a Tool result that arrives after the call was cancelled', async () => {
+    const loop = service(twoTurnToolProvider());
+    await loop.run(runId);
+    const toolCallId = String(store.read((db) => db.prepare('SELECT id FROM tool_calls WHERE run_id=?').get(runId)?.id));
+    const before = store.read((db) => db.prepare('SELECT logical_result FROM tool_calls WHERE id=?').get(toolCallId));
+    store.transaction((db) => db.prepare("UPDATE tool_calls SET status='cancelled' WHERE id=?").run(toolCallId));
+    store.transaction((db) => recordToolResultInTransaction(db, {
+      runId, toolCallId, status: 'succeeded', result: { kind: 'mock', output: 'late' }, event: 'tool.succeeded', now: Date.now(),
+    }));
+    expect(store.read((db) => db.prepare('SELECT status,logical_result FROM tool_calls WHERE id=?').get(toolCallId)))
+      .toEqual({ status: 'cancelled', logical_result: (before as { logical_result?: unknown }).logical_result });
+    expect(store.read((db) => db.prepare("SELECT COUNT(*) AS count FROM audit_log WHERE run_id=? AND action='tool.result_late'").get(runId)?.count)).toBe(1);
+  });
+
+  it('sweeps an owned Run whose Agent Loop disappeared', async () => {
+    // A settlement write that fails leaves the Run 'running' with Ownership held and
+    // no in-process loop; every queued Run for the Bot would stall until restart.
+    expect(store.read((db) => db.prepare('SELECT status FROM runs WHERE id=?').get(runId)?.status)).toBe('running');
+    const adapter = scriptedAdapter('owned-sweep', async function* () {
+      yield { type: 'text', text: 'resumed after the loop disappeared' };
+      yield { type: 'usage', usage: fixtureUsage };
+      yield { type: 'complete' };
+    });
+    const loop = service(adapter);
+    expect(await loop.sweepOwnedRuns()).toMatchObject([
+      { runId, status: 'completed', finalContent: 'resumed after the loop disappeared' },
+    ]);
+    expect(store.read((db) => db.prepare('SELECT status FROM runs WHERE id=?').get(runId)?.status)).toBe('completed');
+    expect(await loop.sweepOwnedRuns()).toEqual([]);
+  });
+
+  it('does not sweep a Run that already has an active loop', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const adapter = scriptedAdapter('owned-sweep-active', async function* () {
+      await gate;
+      yield { type: 'text', text: 'finished by the owning loop' };
+      yield { type: 'usage', usage: fixtureUsage };
+      yield { type: 'complete' };
+    });
+    const loop = service(adapter);
+    const owned = loop.run(runId);
+    expect(await loop.sweepOwnedRuns()).toEqual([]);
+    release();
+    expect(await owned).toMatchObject({ runId, status: 'completed', finalContent: 'finished by the owning loop' });
   });
 
   it('allows cancellation while the owned Run is durably recovering', async () => {
@@ -1034,7 +1000,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
         bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
         const events = turn++ === 0
           ? [
-              { type: 'response.output_item.done', item: { type: 'function_call', call_id: 'openai-echo', name: 'mock.echo', arguments: '{"input":"from openai"}' } },
+              { type: 'response.output_item.done', item: { type: 'function_call', call_id: 'openai-echo', name: 'todo', arguments: '{"input":"from openai"}' } },
               { type: 'response.completed', response: { usage: { input_tokens: 4, output_tokens: 2 } } },
             ]
           : [
@@ -1047,7 +1013,7 @@ describe('A5 Agent Loop, governance, and recovery', () => {
     );
     const adapters = new ModelAdapterRegistry(); adapters.register(adapter, 'mock');
     const invocation = new ModelInvocationService(store, adapter, undefined, [descriptor], Date.now, 100_000, 60_000, new ModelRoutingCatalog(store), adapters, undefined, undefined, runtimeWrites);
-    const loop = new AgentLoop(store, runtime, invocation, createMockTools(), runtimeWrites);
+    const loop = new AgentLoop(store, runtime, invocation, createMockTools(), runtimeWrites, Date.now, 32, 64, 3, 60_000, new RecoveryGate(store), undefined, 'mock', undefined, testRegistry());
     const loopResult = await loop.run(runId);
     expect(loopResult).toMatchObject({ runId, status: 'completed', finalContent: 'OpenAI final' });
     const secondInput = bodies[1]?.input as Array<Record<string, unknown>>;
@@ -1060,13 +1026,14 @@ describe('A5 Agent Loop, governance, and recovery', () => {
     store.transaction((db) => {
       const raw = String(db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId)?.input_snapshot);
       const snapshot = JSON.parse(raw);
-      snapshot.permissionProfile = { askTools: ['mock.echo'] };
+      snapshot.permissionProfile = { askTools: ['todo'] };
       db.prepare('UPDATE runs SET input_snapshot=? WHERE id=?').run(serializeRunInputSnapshot(snapshot), runId);
+      db.prepare('UPDATE permission_profiles SET profile=? WHERE id=(SELECT b.current_permission_profile_id FROM bots b JOIN runs r ON r.bot_id=b.id WHERE r.id=?)').run(JSON.stringify(snapshot.permissionProfile), runId);
     });
     const adapter = twoTurnToolProvider();
     const adapters = new ModelAdapterRegistry(); adapters.register(adapter, 'mock');
     const invocation = new ModelInvocationService(store, adapter, undefined, [descriptor], Date.now, 0, 60_000, new ModelRoutingCatalog(store), adapters, undefined, undefined, runtimeWrites);
-    const loop = new AgentLoop(store, runtime, invocation, createMockTools(), runtimeWrites, Date.now, 32, 64, 3, 20);
+    const loop = new AgentLoop(store, runtime, invocation, createMockTools(), runtimeWrites, Date.now, 32, 64, 3, 20, new RecoveryGate(store), undefined, 'mock', undefined, testRegistry());
     expect(await loop.run(runId)).toMatchObject({ runId, status: 'awaiting_approval' });
     const deadline = Date.now() + 2_000;
     let status = 'awaiting_approval';

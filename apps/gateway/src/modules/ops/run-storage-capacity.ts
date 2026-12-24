@@ -7,7 +7,7 @@ import type { StorageWriteCommandQueue } from '../store/storage-write-command-qu
 import type { StorageWriteCommandProcessor } from '../store/storage-write-processor.js';
 
 const terminalStatuses = ['completed','failed','aborted','abandoned'] as const;
-const activeStatuses = ['queued','running','awaiting_approval','cancelling','recovering','manual_review'] as const;
+const activeStatuses = ['queued','running','awaiting_approval','cancelling','recovering'] as const;
 const validFreeBytes = (value: number | null): value is number => value !== null && Number.isSafeInteger(value) && value >= 0;
 export const defaultRunStorageReservationBytes = 536_870_912;
 

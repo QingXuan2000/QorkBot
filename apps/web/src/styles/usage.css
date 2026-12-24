@@ -1,0 +1,56 @@
+/* Usage shares the quiet surfaces and rounded controls of settings. */
+.settings-content .usage-page { gap: var(--space-gap-xl); }
+.usage-page .settings-usage-filters { gap: var(--space-gap-md); grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.usage-page .settings-usage-filters .field-label { font-size: 12px; color: var(--muted-foreground); }
+.usage-extra-filters { margin-top: var(--space-3); }
+.usage-extra-filters summary {
+  display: inline-flex; align-items: center; gap: var(--space-1-5); cursor: pointer;
+  color: var(--muted-foreground); font-size: 12px; list-style: none;
+}
+.usage-extra-filters summary::-webkit-details-marker { display: none; }
+.usage-extra-filters[open] summary svg { transform: rotate(180deg); }
+.usage-extra-filters > .settings-usage-filters { margin-top: var(--space-3); }
+.usage-page .settings-usage-metrics {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2-5); margin: 0;
+}
+.usage-page .settings-usage-metrics .settings-metric {
+  min-height: 100px; padding: var(--space-3-5) var(--space-4); gap: var(--space-1-5);
+  border: 0; border-radius: var(--radius-lg); background: var(--surface-quiet);
+}
+.usage-page .settings-usage-metrics .settings-metric > span {
+  font-size: 12px; color: var(--muted-foreground);
+}
+.usage-page .settings-usage-metrics .settings-metric strong { font-size: 28px; }
+.usage-page .settings-usage-metrics .settings-metric small { font-size: 11px; color: var(--muted-foreground); }
+.usage-page .settings-usage-metrics .settings-usage-cost { font-size: 19px; }
+.usage-page .settings-usage-breakdowns { margin: 0; gap: var(--space-1-5); }
+.usage-page .settings-usage-breakdown { font-size: 11px; border: 0; background: var(--surface-quiet); }
+.usage-page .settings-usage-chart-grid {
+  grid-template-columns: minmax(0, 1fr); margin: 0; gap: var(--space-gap-xl);
+}
+.usage-page .settings-usage-chart { height: 230px; }
+.usage-page .settings-usage-chart-grid .settings-section-content { padding: var(--space-inset-md); }
+.usage-page .settings-section-content:has(> .usage-request-list) {
+  padding: 0; background: transparent;
+}
+.usage-request-list { display: grid; gap: var(--space-gap-sm); }
+.usage-request { background: var(--surface-quiet); border-radius: var(--radius-lg); overflow: hidden; }
+.usage-request-summary {
+  display: grid; width: 100%; grid-template-columns: minmax(0, 1fr) auto auto 16px;
+  align-items: center; gap: var(--space-gap-md); padding: var(--space-3-5) var(--space-4); text-align: left;
+  color: var(--foreground-strong); background: transparent;
+}
+.usage-request-summary:hover { background: var(--surface); }
+.usage-request-main, .usage-request-numbers { display: grid; min-width: 0; gap: var(--space-gap-xs); }
+.usage-request-main strong, .usage-request-main small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-request-summary strong { font-size: 13px; font-weight: var(--weight-semibold); }
+.usage-request-summary small { font-size: 11px; color: var(--muted-foreground); }
+.usage-request-numbers small { display: inline-flex; align-items: center; gap: var(--space-gap-xs); }
+.usage-request .settings-usage-detail { border-top: 1px solid var(--border); padding: var(--space-3-5) var(--space-4); }
+.usage-page .settings-usage-pagination { margin-top: var(--space-3); }
+@media (max-width: 600px) {
+  .usage-page .settings-usage-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .usage-request-summary { grid-template-columns: minmax(0, 1fr) auto 16px; gap: var(--space-gap-sm); padding: var(--space-inset-md); }
+  .usage-request-summary > .settings-status-pill { display: none; }
+}

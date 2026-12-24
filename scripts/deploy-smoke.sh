@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
 set -eu
 repo_dir=$(cd "$(dirname "$0")/.." && pwd)
-release=${QORKBOT_SMOKE_RELEASE:-/tmp/qorkbot-gateway-buscheck-release-r2-20261216}
-node_source=${QORKBOT_SMOKE_NODE:-/home/qingxuanjun/.local/share/qorkbot/toolchain/node-v26.13.0/bin/node}
-smoke_user=${QORKBOT_SMOKE_USER:-qingxuanjun}
+release=${QORKBOT_SMOKE_RELEASE:?Set the signed release directory}
+node_source=${QORKBOT_SMOKE_NODE:?Set the Node executable}
+smoke_user=${QORKBOT_SMOKE_USER:?Set an unprivileged test user}
+expected_revision=${QORKBOT_SMOKE_REVISION:?Set the full release revision}
+public_key=${QORKBOT_SMOKE_PUBLIC_KEY:?Set the release verification key path}
 fail() { printf 'deploy-smoke: %s\n' "$*" >&2; exit 1; }
 (( EUID == 0 )) || fail "must run as root"
 [[ -f $release/dist/main.js ]] || fail "release is missing dist/main.js: $release (set QORKBOT_SMOKE_RELEASE)"
 [[ -x $node_source ]] || fail "node binary is not executable: $node_source (set QORKBOT_SMOKE_NODE)"
 id -u "$smoke_user" >/dev/null 2>&1 || fail "smoke user does not exist: $smoke_user"
 smoke_uid=$(id -u "$smoke_user")
+(( smoke_uid != 0 )) || fail "smoke account must be unprivileged"
+expected_node=$(tr -d '[:space:]' < "$repo_dir/.node-version")
+[[ $("$node_source" --version) == "v$expected_node" ]] || fail "expected Node $expected_node"
 quota_bytes=${QORKBOT_SMOKE_QUOTA_BYTES:-1073741824}
 quota_inodes=${QORKBOT_SMOKE_QUOTA_INODES:-10000}
 quota_image=${QORKBOT_SMOKE_QUOTA_IMAGE:-2G}
@@ -31,6 +36,9 @@ for port in 14317 14318; do
 done
 chmod 0755 "$root_dir"
 cp -a --no-preserve=ownership "$release" "$root_dir/release"
+verified=$("$node_source" "$repo_dir/scripts/release-manifest.mjs" verify "$root_dir/release" "$public_key")
+[[ "$verified" == "Verified release $expected_revision" ]] || fail "release revision mismatch"
+printf '%s with Node %s\n' "$verified" "$expected_node"
 install -m 0755 "$node_source" "$root_dir/node"
 install -m 0644 "$repo_dir/scripts/deploy-smoke-fixture.mjs" "$root_dir/fixture.mjs"
 chown "$smoke_user:$smoke_user" "$data_dir"

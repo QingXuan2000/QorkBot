@@ -264,10 +264,6 @@ process.on('message', (raw: unknown) => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return process.exit(65);
   const message = raw as Record<string, unknown>;
   if (message.protocolVersion !== SUPERVISOR_PROTOCOL_VERSION || message.supervisorIdentity !== supervisorIdentity) return process.exit(65);
-  if (message.type === 'supervisor.interrupt_bash' && handshakeComplete && typeof message.executionId === 'string') {
-    executionSession.interruptBash(message.executionId);
-    return;
-  }
   if (message.type === 'supervisor.shutdown' && message.requestId && typeof message.requestId === 'string') {
     void executionSession.close().then(() => write({ type: 'supervisor.closed', protocolVersion: SUPERVISOR_PROTOCOL_VERSION,
       supervisorIdentity, requestId: message.requestId }, () => {

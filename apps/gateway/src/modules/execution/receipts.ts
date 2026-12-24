@@ -141,12 +141,15 @@ function verifyMutationNoopReceipt(receipt: SignedExecutionReceipt, binding: Mut
   let args: unknown;
   try { args = JSON.parse(argumentsJson) as unknown; } catch { throw new ExecutionReceiptError('evidence_mismatch'); }
   const result = receipt.result;
+  if (!args || typeof args !== 'object' || Array.isArray(args)) throw new ExecutionReceiptError('evidence_mismatch');
+  const request = args as Record<string, unknown>;
+  const contentMatches = binding.toolName === 'edit' ? typeof request.old === 'string' && request.old === request.new
+    : typeof request.content === 'string' && (result as Record<string, unknown> | undefined)?.contentDigest === digest(request.content);
   if (!args || typeof args !== 'object' || Array.isArray(args) || !result || typeof result !== 'object' || Array.isArray(result)
     || Object.keys(result).sort().join(',') !== 'contentDigest,noOp,path'
     || (result as Record<string, unknown>).noOp !== true
     || (result as Record<string, unknown>).path !== (args as Record<string, unknown>).path
-    || typeof (args as Record<string, unknown>).content !== 'string'
-    || (result as Record<string, unknown>).contentDigest !== digest((args as Record<string, unknown>).content as string)
+    || !contentMatches
     || !/^[a-f0-9]{64}$/i.test((result as Record<string, unknown>).contentDigest as string)) {
     throw new ExecutionReceiptError('evidence_mismatch');
   }
@@ -280,7 +283,7 @@ export function adoptImportedExecutionReceipt(db: DatabaseSync, executionId: str
   try { stored = parseStoredExecutionReceiptPayload(row.payload); } catch { throw new ExecutionReceiptError('invalid_receipt'); }
   if (!stored || typeof stored !== 'object' || Array.isArray(stored)) throw new ExecutionReceiptError('invalid_receipt');
   const receipt = parseReceipt({ ...(stored as Omit<SignedExecutionReceipt, 'signature'>), signature: row.signature });
-  const payload = verifiedReceiptPayload(receipt, row.supervisorPublicKey, row.receiptDigest);
+  verifiedReceiptPayload(receipt, row.supervisorPublicKey, row.receiptDigest);
   if (digest(canonicalJson(JSON.parse(row.anchorIdentity))) !== receipt.anchorDigest
     || receipt.executionId !== executionId || receipt.requestId !== row.requestId
     || receipt.profileDigest !== row.profileDigest || receipt.resultDigest !== digest(canonicalJson(receipt.result))) {
@@ -308,7 +311,9 @@ export function adoptImportedExecutionReceipt(db: DatabaseSync, executionId: str
   };
   if (receipt.outcome === 'succeeded') verifyToolResultForReceipt(db, receipt, binding, row.arguments);
   if (row.adoptedAt !== null) return { replayed: true };
-  if (receipt.outcome !== 'succeeded' || !['none', 'confirmed'].includes(receipt.effectStatus)
+  const safeReadFailure = receipt.outcome === 'failed' && receipt.effectStatus === 'none'
+    && row.idempotencyClass === 'read_only' && ['read','stat','list','glob','grep','bash'].includes(row.toolName);
+  if ((!safeReadFailure && receipt.outcome !== 'succeeded') || !['none', 'confirmed'].includes(receipt.effectStatus)
     || row.lifecycleStatus !== 'stopped' || row.startStatus !== 'started' || row.processStatus !== 'stopped'
     || !['read_only', 'conditional_idempotent'].includes(row.idempotencyClass)
     || row.idempotencyClass === 'read_only' && receipt.effectStatus !== 'none'
@@ -341,15 +346,17 @@ export function adoptImportedExecutionReceipt(db: DatabaseSync, executionId: str
     || !providerCall || providerCall.name !== row.toolName || canonicalJson(providerCall.arguments) !== canonicalJson(JSON.parse(row.arguments))
     || referenceCount !== 1 || !row.providerToolCallId) throw new ExecutionReceiptError('evidence_mismatch');
 
-  const resultJson = canonicalJson(receipt.result);
+  const resultJson = canonicalJson(safeReadFailure
+    ? { ok: false, error: 'native_tool_failed', outcome: receipt.outcome, executionId }
+    : receipt.result);
   const storedResult = Buffer.byteLength(resultJson, 'utf8') > TOOL_RESULT_REFERENCE_THRESHOLD_BYTES
     ? canonicalJson({ kind: 'execution_receipt_ref', executionId })
     : resultJson;
   const provenance = JSON.stringify(receipt.evidenceReferences.map((evidenceId) => ({ source: 'execution_evidence', evidenceId })));
-  const changedTool = db.prepare(`UPDATE tool_calls SET status='succeeded',logical_result=?,current_execution_id=NULL,
+  const changedTool = db.prepare(`UPDATE tool_calls SET status=?,logical_result=?,current_execution_id=NULL,
       selected_execution_id=?,updated_at=? WHERE id=? AND status IN ('intent_committed','executing')
         AND current_execution_id=? AND selected_execution_id IS NULL`)
-    .run(storedResult, executionId, now, row.toolCallId, executionId);
+    .run(safeReadFailure ? 'failed' : 'succeeded', storedResult, executionId, now, row.toolCallId, executionId);
   if (changedTool.changes !== 1) throw new ExecutionReceiptError('execution_not_closed');
   // The signed immutable Receipt is canonical; large Tool values stay in one place and
   // are resolved during context assembly, while small values remain convenient to inspect.
@@ -363,6 +370,10 @@ export function adoptImportedExecutionReceipt(db: DatabaseSync, executionId: str
     .run(now, executionId);
   db.prepare(`INSERT INTO events(bot_id,run_id,type,payload,created_at) VALUES (?,?,'execution.receipt_adopted',?,?)`)
     .run(row.botId, row.runId, JSON.stringify({ executionId, toolCallId: row.toolCallId, receiptDigest: row.receiptDigest }), now);
+  db.prepare('INSERT INTO audit_log(bot_id,run_id,action,decision,payload,created_at) VALUES (?,?,?,?,?,?)')
+    .run(row.botId,row.runId,'tool.result',safeReadFailure ? 'failed' : 'succeeded',JSON.stringify({
+      executionId, toolCallId: row.toolCallId, tool: row.toolName, requestDigest: row.requestDigest, receiptDigest: row.receiptDigest,
+    }),now);
   return { replayed: false };
 }
 
@@ -408,7 +419,6 @@ export function importExecutionReceipt(target: GatewayStore | DatabaseSync, inpu
         signature,created_at AS createdAt FROM execution_evidence WHERE execution_id=? AND source='supervisor'`)
       .all(receipt.executionId) as Array<{ id: string; executionId: string; evidenceType: string; payload: string; digest: string; signature: string | null; createdAt: number }>;
     const referenced = new Set(receipt.evidenceReferences);
-    if (evidenceRows.some((row) => referenced.has(row.id)) === false) throw new ExecutionReceiptError('evidence_mismatch');
     const referencedRows = evidenceRows.filter((row) => referenced.has(row.id));
     if (referencedRows.length !== referenced.size) throw new ExecutionReceiptError('evidence_mismatch');
     const verified = evidenceForReceipt(referencedRows, execution.supervisorPublicKey, receipt.executionId,

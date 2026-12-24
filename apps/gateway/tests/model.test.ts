@@ -1,3 +1,4 @@
+import { renderAgentPrompt } from '../src/modules/model/agent-prompt.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -38,7 +39,7 @@ beforeEach(async () => {
   const routing = new ModelRoutingCatalog(store);
   routing.createLogicalModel({ id: 'default', displayName: 'Default', requiredCapabilities: ['text','streaming'] });
   routing.createChannel({ id: 'fixture', name: 'Fixture', protocol: 'mock' });
-  routing.putChannelModel({ channelId: 'fixture', logicalModelId: 'default', upstreamModelId: 'mock/default', capabilities: { supported: ['text','streaming'] } });
+  routing.putChannelModel({ channelId: 'fixture', logicalModelId: 'default', upstreamModelId: 'mock/default', capabilities: { supported: ['text','streaming','tools'] } });
   store.transaction((db) => {
     const now = Date.now();
     db.prepare("INSERT INTO principals(id,type,name,scope,status,created_at) VALUES ('admin','user','Admin','{}','active',?)").run(now);
@@ -247,7 +248,7 @@ describe('A4 model invocation persistence', () => {
     expect(snapshot.route).toBeTruthy();
     expect(canonicalRequest).toMatchObject({ protocolVersion: '1', invocationId: result.invocationId });
     expect(canonicalRequest.requestId).toBeTruthy();
-    expect(canonicalRequest.messages[0]?.content).toEqual([{ type: 'text', text: 'Be useful.' }]);
+    expect(canonicalRequest.messages[0]?.content).toEqual([{ type: 'text', text: renderAgentPrompt('Be useful.') }]);
     expect(JSON.stringify(canonicalRequest)).not.toContain('costMicros');
     const attemptSnapshot = store.read((db) => db.prepare('SELECT request_snapshot AS snapshot,request_digest AS digest FROM model_attempts WHERE invocation_id=? AND attempt_number=1').get(result.invocationId)) as { snapshot: string; digest: string };
     expect(JSON.parse(attemptSnapshot.snapshot)).toEqual({ kind: 'invocation_request_ref', invocationId: result.invocationId });
@@ -465,7 +466,7 @@ describe('A4 model invocation persistence', () => {
   it('reuses encrypted Provider State only while the pinned revision and canonical history prefix still match', async () => {
     const routing=new ModelRoutingCatalog(store);
     routing.createChannel({id:'responses-state',name:'Responses State',protocol:'openai-responses',priority:0});
-    routing.putChannelModel({channelId:'responses-state',logicalModelId:'default',upstreamModelId:'gpt-state',priority:100,capabilities:{supported:['text','streaming']}});
+    routing.putChannelModel({channelId:'responses-state',logicalModelId:'default',upstreamModelId:'gpt-state',priority:100,capabilities:{supported:['text','streaming','tools']}});
     const states:Array<ProviderStateContinuation|undefined>=[];
     let turn=0;
     const adapter:CanonicalModelAdapter={
@@ -534,6 +535,28 @@ it("marks a timed out dispatched invocation unknown and aborts the provider stre
   expect(invocation.deadline_at).toBeGreaterThan(0);
   expect(store.read((db) => db.prepare("SELECT status FROM budget_reservations WHERE invocation_id=?").get(invocation.id)?.status)).toBe("unknown");
   await expect(service.invoke(runId)).rejects.toThrow(/automatic retry is unsafe/i);
+});
+
+it('keeps a streaming invocation alive while the provider keeps making progress', async () => {
+  let observedAbort = false;
+  const adapter = scriptedAdapter('stream-progress-fixture', async function* (_request, signal) {
+    signal?.addEventListener('abort', () => { observedAbort = true; }, { once: true });
+    for (let index = 0; index < 15; index += 1) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 20));
+      signal?.throwIfAborted();
+      yield { type: 'text', text: String(index) };
+    }
+    yield { type: 'complete' };
+  });
+  const adapters = new ModelAdapterRegistry();
+  adapters.register(adapter, 'mock');
+  const service = new ModelInvocationService(
+    store, adapter, undefined, [], Date.now, 0, 200,
+    new ModelRoutingCatalog(store), adapters, undefined, undefined, modelWrites,
+  );
+  const result = await service.invoke(runId);
+  expect(result.text).toBe('01234567891011121314');
+  expect(observedAbort).toBe(false);
 });
 
 it('discards incomplete response chunks when recovery finds an interrupted dispatched invocation', async () => {

@@ -1,6 +1,7 @@
 import {ModelEventSchema,type ModelEvent,type ModelRequest,type ModelUsage,type JsonValue} from './protocol/index.js';
 import type {CanonicalModelAdapter} from './service.js';
 import {encodeGoogleGenerateContentRequest,asObject} from './google-generate-content-codec.js';
+import {decodeProviderToolName, knownToolNames} from './provider-tool-name.js';
 import {FetchHttpSseTransport,type HttpSseTransport} from './http-sse-transport.js';
 const googleFinishReason = (reason: string, hasCalls: boolean): 'stop'|'length'|'tool_calls'|'content_filter'|'continuation_required'|'unknown' => {
  const normalized=reason.toUpperCase();
@@ -26,6 +27,7 @@ export class GoogleGenerateContentAdapter implements CanonicalModelAdapter{
   let sequence=1,text='',finishReason:'stop'|'length'|'tool_calls'|'content_filter'|'continuation_required'|'unknown'='unknown',usage:ModelUsage|undefined,terminalSeen=false,promptBlocked=false,callOrdinal=0;
   const calls:Array<{id:string;name:string;arguments:Record<string,JsonValue>}>=[];
   const emit=(e:Record<string,unknown>)=>ModelEventSchema.parse({...e,invocationId:request.invocationId,sequence:sequence++,timestamp:this.now()});
+  const toolNames=knownToolNames(request);
   yield emit({type:'response.started',responseId:request.invocationId+':response'});
   const endpoint=this.apiBaseUrl.replace(/\/$/,'')+'/models/'+encodeURIComponent(request.model)+':streamGenerateContent?alt=sse';
   for await(const payload of this.transport.stream({url:endpoint,headers:{'x-goog-api-key':this.apiKey},body:encodeGoogleGenerateContentRequest(request),signal})){
@@ -45,7 +47,7 @@ export class GoogleGenerateContentAdapter implements CanonicalModelAdapter{
    const candidates=Array.isArray(chunk.candidates)?chunk.candidates:[],candidate=asObject(candidates[0]),content=asObject(candidate?.content),parts=Array.isArray(content?.parts)?content.parts:[];
    for(const raw of parts){const part=asObject(raw);if(!part)continue;
     if(typeof part.text==='string'){text+=part.text;yield emit({type:'text.delta',partId:request.invocationId+':text',text:part.text});}
-    const fc=asObject(part.functionCall);if(fc&&typeof fc.name==='string'){const args=asObject(fc.args)??{};const call={id:request.invocationId+':function:'+callOrdinal++,name:fc.name,arguments:args as Record<string,JsonValue>};calls.push(call);}
+    const fc=asObject(part.functionCall);if(fc&&typeof fc.name==='string'){const args=asObject(fc.args)??{};const call={id:request.invocationId+':function:'+callOrdinal++,name:decodeProviderToolName(fc.name, toolNames),arguments:args as Record<string,JsonValue>};calls.push(call);}
    }
    if(typeof candidate?.finishReason==='string'&&candidate.finishReason&&candidate.finishReason.toUpperCase()!=='FINISH_REASON_UNSPECIFIED'){
     terminalSeen=true;

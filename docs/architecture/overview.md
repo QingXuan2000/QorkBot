@@ -1,240 +1,129 @@
-# QorkBot 产品架构
+# QorkBot 当前产品架构
+
+SDK 的聊天与事件订阅共享跨块换行处理。Web 按需加载 Markdown 渲染和用量图表。心跳重叠时合并到最新到期时间，其他运行占用 Bot 时延后。
+
+容量恢复使用单个在途处理，关闭时等待其退出。
+
+事件流按连接的实际写入时间发送保活。
+
+SSE 背压队列使用游标和周期压缩处理小增量。
+
+WebSocket 响应分块发送并等待背压，断线时释放响应流。
+
+Gateway 调度按到期时间和 ID 轮转扫描；Bot 队列异步派发，各 Bot 内仍串行执行。持续到期的心跳不会长期占据扫描批次。
+
+Bot 列表批量读取运行状态，模型上下文按完整轮次二分裁剪。
+
+列表查询复用全局资源快照；任务准入始终执行实时资源检查。
+
+本地记忆整理支持按 Bot 隔离失败并轮转处理；迁移 050 增加后台扫描索引。
+
+Agent 的 `shell` 在 Linux 沙箱中调用系统 `/bin/sh`，默认只挂载 Bot 的 `workspace/` 且断网，联网需要单次审批。显式配置 `tools.shellFilesystem: host` 后挂载完整宿主机文件系统（`sandboxed_mutation` 下可写，否则只读）。隔离不可用时拒绝执行。文件工具继续使用原生沙箱。自研 Bash 已从 Native Engine 和 Cargo 工作区执行链移除。
+
+记忆工具为 `memory_read` 和 `memory_write`，默认分别查询全部范围和写入 Bot 范围。全局写入和删除需要审批。
+
+Bot 删除会移除没有运行引用的任务，停用其余任务和心跳，移除专属访问范围；审计、运行和回执历史保留。迁移 042–043 修复旧删除留下的活动资源和无引用任务。
+
+每个 Bot 独立配置只读、标准或信任模式。规则按硬禁止、deny、ask、allow、默认模式的顺序判断。运行中权限收紧立即生效。抓页请求固定使用校验后的地址，管理桥接要求同源 JSON 请求并携带每次启动生成的桥接令牌。
+
+## 机器人记忆与管理权限
+
+记忆权限通过 memory_read 和 memory_write 单独配置。全局修改和删除始终需要审批。迁移 039 为模型、渠道、映射、API 密钥和凭据引用增加 `deleted_at`。管理端删除会停用或撤销资源并从列表隐藏，保留审计与历史记录；删除渠道时还会清理其映射，并软删除仅由该渠道承载且未被使用的逻辑模型，共享模型和在用模型保留。恢复旧备份后须先运行迁移。
+
+更新：2026-12-21。当前工作区包含 Gateway、`apps/web` React Web 客户端、Gateway Contracts 和 SDK。独立 CLI 应用仍属产品规划；目前命令行入口是根目录的脚本。
 
 ```mermaid
 flowchart TB
-    CLIENT["Web · CLI · SDK · IM"]
-    subgraph CP["TypeScript Control Plane"]
-        API["Gateway API · SSE"]
-        KERNEL["Cordis · Bot Domain"]
-        AGENT["Agent Runtime · Context · Provider"]
-        POLICY["Tool Registry · Run Permissions · Approval"]
-        REGISTRY["Execution Registry · Single-use Authorization"]
-        WORKER["Worker"]
-        STORE[("SQLite · Durable Runs · Tool Calls · Receipts")]
-        API --> KERNEL --> AGENT
-        AGENT --> POLICY
-        AGENT --> STORE
-        POLICY --> REGISTRY --> WORKER
+    CLIENT["HTTP 客户端 / SDK / WebUI / client CLI"]
+    ADMIN["本地 Admin CLI"]
+    subgraph GW["Gateway · TypeScript / Cordis"]
+        ACCESS["Client HTTP / SSE · Admin Unix Socket"]
+        BOT["Bot Runtime · Admission / Ownership"]
+        LOOP["Agent Loop · Context / Checkpoint"]
+        MODEL["Model Gateway · Routing / Budget"]
+        POLICY["Tool Policy · Approval"]
+        PLUG["Plugin Tool Registry"]
+        NATIVE["Native Execution · Worker / Supervisor"]
+        OPS["Scheduler · Operations / Recovery"]
+        WRITER["Storage Command Queue / Writer"]
+        DB[("SQLite WAL · Durable State")]
+        ACCESS --> BOT --> LOOP
+        LOOP --> MODEL
+        LOOP --> POLICY
+        POLICY --> PLUG
+        POLICY --> NATIVE
+        BOT --> WRITER
+        LOOP --> WRITER
+        MODEL --> WRITER
+        OPS --> WRITER
+        WRITER --> DB
     end
-    subgraph CONTROL["Native Execution Coordination"]
-        BINDING["Node N-API Bridge"]
-        SUPERVISOR["Supervisor · Launch · Cancel · Cleanup"]
-        BINDING --> SUPERVISOR
+    PROVIDER["External Model Providers"]
+    SERVICES["Search / HTTP / MCP servers"]
+    HOST["Host terminal sessions"]
+    subgraph OS["Linux execution boundary"]
+        ENGINE["Rust Engine · stdio JSONL"]
+        FS["Workspace / private temporary filesystem"]
+        ENGINE --> FS
     end
-    subgraph SANDBOX["One OS Sandbox · Per-execution Engine"]
-        ENGINE["Rust Native Engine · stdio JSONL"]
-        ROUTER["Authorized Tool Dispatcher"]
-        NATIVE["Read · Stat · List · Glob · Grep · Write · Edit"]
-        BASH["Bash Tool"]
-        PARSER["OMP-derived Bash Parser · AST"]
-        EXEC["Expansion · Shell State · Builtins"]
-        IO["Pipelines · Redirection · Process Adapter"]
-        ENGINE --> ROUTER
-        ROUTER --> NATIVE
-        ROUTER --> BASH --> PARSER --> EXEC --> IO
-        FS["Workspace Filesystem Adapter"]
-        PROC["External Processes · isolated PID namespace"]
-        TMP["Private bounded temporary filesystem"]
-        NATIVE --> FS
-        IO --> FS
-        IO --> PROC
-        IO --> TMP
-    end
-    OS["Linux · systemd · cgroups v2 · bubblewrap"]
-    LLM["External Model Providers"]
-    CLIENT --> API
-    POLICY --> BINDING
-    WORKER --> BINDING
-    SUPERVISOR -->|authorized launch · stdio| ENGINE
-    SUPERVISOR --> OS
-    SANDBOX --> OS
-    AGENT <--> LLM
-    SUPERVISOR -. "signed lifecycle evidence" .-> STORE
-    ENGINE -. "result · exit status" .-> SUPERVISOR
+    CLIENT --> ACCESS
+    ADMIN --> ACCESS
+    MODEL <--> PROVIDER
+    PLUG --> SERVICES
+    PLUG --> HOST
+    NATIVE --> ENGINE
 ```
 
-QorkBot 采用产品级 Monorepo。Web、CLI 和 Gateway 各自拥有运行入口。Gateway 是单机部署的模块化单体，使用 TypeScript、Cordis 和 SQLite 运行控制平面，在受限执行环境中启动 Rust Engine。应用通过 API 使用 Gateway，公共协议和 SDK 由产品工作区统一管理。 [Gateway v0.13 架构基线](gateway.md)
+## 工作区
 
-## 1. 目标目录
-
-目录按实施阶段建立。产品根目录维护共享构建入口和工作区，应用分别维护自身的构建、测试和部署资产。
-
-```text
-QorkBot/
-├── README.md
-├── LICENSE
-├── .gitignore
-├── .gitattributes
-├── .editorconfig
-├── .npmrc
-├── .node-version
-├── .env.example
-├── package.json
-├── pnpm-workspace.yaml
-├── pnpm-lock.yaml
-├── tsconfig.base.json
-├── .github/workflows/
-│   ├── ci.yml
-│   └── release.yml
-├── apps/
-│   ├── web/
-│   │   ├── package.json
-│   │   ├── tsconfig.json
-│   │   ├── src/
-│   │   ├── public/
-│   │   └── tests/
-│   ├── cli/
-│   │   ├── package.json
-│   │   ├── tsconfig.json
-│   │   ├── src/
-│   │   └── tests/
-│   └── gateway/
-│       ├── README.md
-│       ├── package.json
-│       ├── tsconfig.json
-│       ├── src/
-│       │   ├── index.ts
-│       │   ├── kernel/
-│       │   │   ├── context.ts
-│       │   │   ├── config.ts
-│       │   │   ├── bootstrap.ts
-│       │   │   └── lifecycle.ts
-│       │   ├── contracts/
-│       │   │   ├── bot.ts
-│       │   │   ├── runtime.ts
-│       │   │   ├── execution.ts
-│       │   │   ├── governance.ts
-│       │   │   └── persistence.ts
-│       │   ├── modules/
-│       │   │   ├── api/
-│       │   │   ├── bot/
-│       │   │   ├── runtime/
-│       │   │   ├── model/
-│       │   │   ├── context/
-│       │   │   ├── execution/
-│       │   │   ├── governance/
-│       │   │   ├── recovery/
-│       │   │   ├── scheduler/
-│       │   │   ├── store/
-│       │   │   ├── ops/
-│       │   │   └── observability/
-│       │   ├── plugins/
-│       │   └── worker/
-│       │       ├── index.ts
-│       │       ├── protocol.ts
-│       │       ├── client.ts
-│       │       └── host.ts
-│       ├── native/
-│       │   ├── Cargo.toml
-│       │   ├── Cargo.lock
-│       │   ├── rust-toolchain.toml
-│       │   ├── crates/
-│       │   │   ├── engine/          # Cargo.toml、src/、tests/
-│       │   │   └── sandbox/         # Cargo.toml、src/、tests/
-│       │   └── bindings/
-│       │       └── node/            # Cargo.toml、package.json、build.rs、src/、tests/
-│       ├── config/
-│       │   ├── default.yaml
-│       │   ├── example.yaml
-│       │   └── profiles/
-│       ├── migrations/
-│       ├── tests/
-│       │   ├── unit/
-│       │   ├── integration/
-│       │   ├── protocol/
-│       │   ├── recovery/
-│       │   ├── native/
-│       │   └── fixtures/
-│       ├── scripts/
-│       ├── deploy/systemd/
-│       └── docs/
-│           ├── api/
-│           ├── operations/
-│           ├── native/
-│           └── spikes/
-├── packages/
-│   ├── gateway-contracts/
-│   │   ├── package.json
-│   │   ├── tsconfig.json
-│   │   ├── src/
-│   │   │   ├── requests/
-│   │   │   ├── responses/
-│   │   │   ├── events/
-│   │   │   ├── schemas/
-│   │   │   └── index.ts
-│   │   └── tests/
-│   └── sdk/                        # package.json、tsconfig.json、src/、tests/
-├── tests/e2e/
-├── scripts/
-│   ├── bootstrap.sh
-│   ├── doctor.sh
-│   └── release.sh
-├── deploy/
-└── docs/
-    ├── architecture/
-    │   ├── overview.md
-    │   ├── gateway.md
-    │   └── decisions/
-    ├── plans/action-plan.md
-    ├── development/wsl.md
-    └── release/
-```
-
-## 2. 公开依赖与客户端接入
-
-| 关系 | 依赖或运行接口 |
+| 路径 | 职责 |
 | --- | --- |
-| Web、用户 CLI、外部调用方 → SDK | 由 SDK 封装请求、错误映射、SSE 重连与事件去重。外部调用方也可直接使用公开 HTTP/SSE。 |
-| SDK 和 Gateway → `packages/gateway-contracts/` | 双方使用同一组公开 Schema。应用间通过公开包入口引用契约。公共契约的依赖终止于 Schema 校验等基础设施。 |
-| SDK → Gateway（运行时） | 通过 Client HTTP/SSE 连接已运行的 Gateway。SDK 构建不导入 Gateway 应用。 |
-| 管理员 CLI → Gateway（运行时） | 在 Gateway 所在主机使用 Admin Unix Socket，以管理员或操作员身份按权限调用。 |
-| Gateway → Worker → Node Binding | Gateway 通过 Node IPC 管理按需 Worker。Worker 通过 N-API 调用 Sandbox。 |
-| Sandbox → Engine（运行时） | Sandbox 管理每次执行的资源边界，启动 Engine 进程并通过 stdio JSONL 交换数据。Rust 代码依赖中 Engine 与 Sandbox 各自独立，Node Binding 的 Rust 依赖指向 Sandbox。 |
+| `apps/gateway/` | 可独立运行的 Gateway，含测试、原生工程和运维说明 |
+| `apps/web/` | 以 Bot 为中心的 React 对话客户端。未选择 Bot 时显示门槛，侧边栏同时承担 Bot 选择与创建入口；通过 SDK 默认消费流式回复并在设置中提供可持久化的流式输出开关，关闭后等待完整 JSON 回复；以模态框和本机回环 Vite 桥接管理 Gateway 的 Bot、模型、自动化、凭据、运维与用量统计能力。用量统计使用 Recharts 展示请求与 Token 趋势、多币种费用，并可展开查看每条 Invocation / Attempt 的耗时、路由、用量与对账详情。 |
+| `packages/gateway-contracts/` | 公开 API 类型与协议 |
+| `packages/sdk/` | HTTP 客户端与 SSE 续接 |
+| `apps/gateway/native/` | Rust Cargo workspace、Engine、Sandbox、Node 绑定及 Shell 相关 crate |
+| `scripts/` | 开发、客户端、管理和发布脚本 |
+| `deploy/` | Linux 服务、主机检查与部署参考资产 |
+| `docs/` | 架构、计划、API、运维和开发文档 |
 
-公开契约只承载版本化 API 请求、响应、错误、公开 Run 状态和 SSE 事件。Gateway 的 `src/contracts/` 定义服务接口、领域类型、不变量、内部运行状态及持久化端口。API 边界负责公开数据与内部模型之间的映射。数据库行、内部事件、Worker IPC、原生协议及通用工具函数归各自实现目录。依赖检查应覆盖跨应用源码导入、公共包依赖应用或内部契约，以及 Gateway 内部的依赖环。
+## 边界
 
-## 3. Gateway 内部与原生工程
+- Bot 拥有权威对话；每个 Bot 同时最多拥有一个 Run。Gateway 持久化状态后发布事件。
+- 模型调用经 Logical Model、Channel 和 Channel Model 路由，记录用量与预算。
+- 用量查询保留估计、对账、仅 Token 和未知状态的区别；每条 Invocation 与 Attempt 的耗时由持久化时间戳计算，缺失结算时间时显示进行中，不推测为零。
+- 插件注册搜索、抓页、Skill、MCP、Shell、记忆和任务控制工具。`web-search` 是独立 Cordis 插件，拥有 `web.search` 工具及其设置 API `/api/plugins/web-search/settings`；Gateway 仅提供通用插件 API 分发。搜索设置通过 Storage Write Command Queue 持久化到 `system_state` 并记录审计。
+- Native 工具由 Worker 和 Supervisor 启动每次执行的 Engine。真实文件工具需通过隔离探针和容量保护；写入还需工作区配额验证。
+- Shell 默认断网，联网需要单次审批。子任务使用父任务指定的工具子集，不能再次派生。
+- 资源观测只覆盖 systemd 用户执行单元；无法观测时不能据此证明资源已关闭。
 
-| 目录 | 职责 |
-| --- | --- |
-| `src/kernel/` | 读取并校验配置、创建 Cordis 上下文、控制启动和关闭。 |
-| `src/modules/` | 承载领域与基础设施实现。API 收口 HTTP 和 Admin 接入，Model 承载 Provider，Execution 承载原 Tools Service。Runtime 拥有恢复工作流，Recovery 提供证据判定和处置规则。Ops 管理锁、维护、备份恢复和留存，Observability 提供日志、指标及状态投影。 |
-| `src/plugins/` | 注册服务、依赖注入与生命周期装配。P0-A 以 access、core、store、provider、tools 装配多个模块。 |
-| `src/worker/` | `protocol.ts` 定义并校验 IPC 消息，`client.ts` 封装 Gateway 侧请求和超时，`host.ts` 管理 Worker 侧执行与 N-API 调用，`index.ts` 是子进程启动入口。 |
-| `native/crates/engine/` | 独立 Rust 工具执行程序。实现文件操作、搜索和工具协议；一次执行对应一个 Engine。 |
-| `native/crates/sandbox/` | 独立 Rust 隔离与监督库。实现策略、能力探测、启动控制、OS 边界、资源回收和受保护证据。 |
-| `native/bindings/node/` | Node.js 绑定包与 Cargo crate。处理 napi-rs 导出、参数和结果转换、异步调用以及错误映射。 |
+详细设计见 [Gateway 架构](gateway.md)，实施顺序见 [行动计划](../plans/action-plan.md)。
 
-N-API 提供语言互操作。进程、文件、网络和资源安全由验证通过的 Sandbox 后端执行。Worker 和绑定运行于可信执行协调侧，Engine 与工具子进程进入受限边界。隔离、启动授权关闭和资源回收证据按 Gateway 基线的 Spike 与发布标准验收。 [Gateway v0.13 架构基线](gateway.md)
+### Bot 所有权与人工审查
 
-## 4. 工作区、构建与交付
+Run 进入 manual_review 时释放 Bot 所有权和该 Run 的存储预留。后续请求可正常排队；旧 Run 的执行证据和审查记录保留，未知操作不会自动重放。管理员仅可在 Bot 空闲且恢复证据通过校验时重新取得所有权并恢复旧 Run。
+### Gateway 工具模式设置
 
-目标 pnpm 工作区成员如下。Cargo workspace 位于 `apps/gateway/native/`，负责 Engine、Sandbox 和 Node Binding，使用一个 `Cargo.lock`。根 `pnpm-lock.yaml` 管理 Node 依赖；根 `tsconfig.base.json` 管理共享严格性，应用与包在自己的配置中选择目标平台、库和输出。
+本地 Admin API 的 GET/PATCH /api/settings/tool-mode 读取和保存 tools.mode。保存时校验配置文件版本，重启 Gateway 后加载。实际能力仍由启动隔离探针、工作区配额和 Bot 权限决定。
 
-```yaml
-packages:
-  - "apps/*"
-  - "packages/*"
-  - "apps/gateway/native/bindings/node"
-```
+Bot 删除释放工作区路径但保留文件和历史；复用前检查旧执行的关闭证据。创建和改绑工作区时校验 Bot 根目录，自动建立 `workspace/`，并为缺失的 `AGENTS.md`、`HEARTBEAT.md`、`IDENTITY.md`、`MEMORY.md`、`SOUL.md`、`TOOLS.md`、`USER.md` 写入模板，不覆盖已有文件。文件、搜索、Shell 与恢复清理以 `workspace/` 为工作目录；没有该子目录的旧 Bot 继续使用原根目录。写入配额按 Bot 根目录验证，未通过的 Bot 不获得写入工具。
 
-| 根命令 | 目标行为 |
-| --- | --- |
-| `pnpm dev` | 启动当前开发切片。P0-A 默认启动 Control Plane Only 的 Gateway，已接通的客户端按配置启动。 |
-| `pnpm build` | 按工作区依赖顺序构建 TypeScript 应用和共享包。原生发布构建显式运行 `pnpm build:native`。 |
-| `pnpm check` | 类型检查、依赖方向检查和适用的文档链接检查。 |
-| `pnpm lint` | 运行仓库的代码规范检查。 |
-| `pnpm test` | 运行确定性的单元、集成和协议测试，以及当前环境支持的恢复用例。 |
-| `pnpm test:e2e` | 使用隔离的测试环境运行产品端到端用例。 |
-| `pnpm build:native` | 使用固定 Rust 工具链构建 Engine 和 Node Addon，产物声明目标平台、架构及兼容要求。 |
-| `pnpm run doctor` | 调用 `scripts/doctor.sh` 检查 Linux 工作区和工具链，支持单独检查原生环境。 |
+Heartbeat 受控读取 Bot 根目录的 `HEARTBEAT.md` 作为检查指导，再追加 Gateway 固定的 `HEARTBEAT_OK` 与只读安全策略；对话、记忆和指导共同决定是否需要报告，允许已授权的只读工具。周期任务通过 schedule 插件为当前 Bot 创建，按 Bot 权限决定是否审批。其他人格与背景文件在每次模型调用准备时受控读取并冻结到请求快照。
 
-pnpm 与 Cargo 负责依赖和构建。CI 在 Linux 上执行锁文件安装、检查、构建和自动化测试。原生能力及发布 Profile 的验收使用具备对应主机能力的 Ubuntu 26.04 环境。发布工作流以同一构建候选的测试、Spike 和长稳证据决定可发布范围。 [实施行动方案](../plans/action-plan.md)
+Gateway 内置提示使用英文。提示结构、工具描述和内容边界见 [Prompt guidelines](./prompt-guidelines.md)。
+子代理的工具开关由父代理在委派时指定，执行仍受父代理权限和审批约束。
+Bot 删除保留工作区文件和恢复审查证据；活动 Run 结束后可删除 Bot。
+# Client transport
 
-## 5. 测试、部署与文档归属
+The Client SDK uses the Gateway WebSocket endpoint for chat, events and approvals.
+The Gateway validates the API key on connection and applies existing Client API
+authorization to each operation. Durable Runs continue after disconnection.
+WebSocket requests use the in-process Client dispatcher without a loopback HTTP
+request. Bot queries, authorization, event streams and chat projection are
+separate modules. WebUI hooks own connection actions, history loading, chat
+streaming and approvals. Runtime metrics are bounded process-local aggregates;
+durable execution and accounting records remain authoritative.
 
-- 应用或包测试放在对应目录。Gateway 的模块测试按单元、集成、协议、恢复和原生分层；跨应用、SDK 与 Gateway 的产品场景放在根 `tests/e2e/`。Rust crate 和 Node Binding 在各自目录维护本地测试。
-- `deploy/` 管理各应用联合部署，`apps/gateway/deploy/systemd/` 管理 Gateway 独立部署。SQLite、Socket、回执、密钥和运行数据使用独立的 Linux 数据目录。
-- 本文是产品结构的权威说明。Gateway v0.13 详细行为以 `docs/architecture/gateway.md` 为准。应用文档维护 API、操作手册、原生实现细节与 Spike 报告，引用架构基线。实施顺序以 `docs/plans/action-plan.md` 为准，开发环境以 `docs/development/wsl.md` 为准。
+普通定时任务使用五段 Cron 表达式和 IANA 时区。Gateway 持久化下次触发时间，按错过与重叠策略处理运行。旧间隔任务保留原计划，编辑保存时可转换为 Cron。Heartbeat 继续使用独立间隔配置。
 
-[Gateway v0.13 架构基线](gateway.md) · [实施行动方案](../plans/action-plan.md) · [WSL 开发规范](../development/wsl.md)
+Gateway 运行路径优化：后台调度与事件订阅减少重复扫描和唤醒；上下文复用分组计数与快照编解码；工作区写入预检聚焦目标 Bot，保留配额与隔离门。详细边界见 [Gateway 架构](gateway.md)。

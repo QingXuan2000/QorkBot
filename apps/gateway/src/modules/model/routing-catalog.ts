@@ -88,7 +88,7 @@ export class ModelRoutingCatalog {
       const db = database;
       const upsertLogical=(id:string,name:string)=>{
         db.prepare(`INSERT INTO logical_models(id,display_name,enabled,required_capabilities,created_at,updated_at) VALUES (?,?,1,'["text"]',?,?)
-          ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name,enabled=1,updated_at=excluded.updated_at`).run(id,name,now,now);
+          ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name,enabled=1,updated_at=excluded.updated_at WHERE logical_models.deleted_at IS NULL`).run(id,name,now,now);
         db.prepare(`INSERT OR IGNORE INTO routing_policies(logical_model_id,strategy,max_attempts,preserve_affinity,policy,updated_at) VALUES (?,'priority',1,1,'{}',?)`).run(id,now);
       };
       const configuredLogicalIds=new Set(models.map((model)=>input.id+'/'+model.upstreamModelId));
@@ -145,7 +145,7 @@ export class ModelRoutingCatalog {
           ||(current.credential_ref===null?null:String(current.credential_ref))!==input.credentialRef
           ||String(current.adapter_config)!==json(adapterConfig);
         revision=Number(current.current_revision)+(changed?1:0);
-        db.prepare('UPDATE channels SET name=?,protocol=?,enabled=1,priority=?,updated_at=? WHERE id=?').run(input.name,input.protocol,input.priority,now,channelId);
+        db.prepare('UPDATE channels SET name=?,protocol=?,enabled=1,priority=?,updated_at=? WHERE id=? AND deleted_at IS NULL').run(input.name,input.protocol,input.priority,now,channelId);
         if(changed){
           db.prepare('UPDATE channels SET current_revision=? WHERE id=?').run(revision,channelId);
           db.prepare('INSERT INTO channel_revisions(channel_id,revision,protocol,base_url,credential_ref,adapter_config,created_at) VALUES (?,?,?,?,?,?,?)')
@@ -159,10 +159,16 @@ export class ModelRoutingCatalog {
           ...(Number.isSafeInteger(model.contextWindow)&&Number(model.contextWindow)>0?{contextWindow:model.contextWindow}:{}),
           ...(Number.isSafeInteger(model.maxOutputTokens)&&Number(model.maxOutputTokens)>0?{maxOutputTokens:model.maxOutputTokens}:{}),
         };
-        const existing=db.prepare('SELECT capabilities FROM channel_models WHERE channel_id=? AND channel_revision=? AND logical_model_id=?').get(channelId,revision,logical) as Row|undefined;
+        const existing=db.prepare('SELECT capabilities,upstream_model_id,enabled FROM channel_models WHERE channel_id=? AND channel_revision=? AND logical_model_id=?').get(channelId,revision,logical) as Row|undefined;
         if(!existing)db.prepare(`INSERT INTO channel_models(id,channel_id,channel_revision,logical_model_id,upstream_model_id,enabled,priority,weight,capabilities,created_at,updated_at)
           VALUES (?,?,?,?,?,1,100,1,?,?,?)`).run(randomUUID(),channelId,revision,logical,model.upstreamModelId,json({supported:model.capabilities,source,verifiedAt:null,...limits}),now,now);
-        else if(Object.keys(limits).length){
+        else {
+          // The default alias can already exist when the configured default changes.
+          // Synchronize it too; otherwise routing continues to send the old upstream ID.
+          if (String(existing.upstream_model_id) !== model.upstreamModelId || Number(existing.enabled) !== 1) {
+            db.prepare('UPDATE channel_models SET upstream_model_id=?,enabled=1,updated_at=? WHERE channel_id=? AND channel_revision=? AND logical_model_id=?')
+              .run(model.upstreamModelId,now,channelId,revision,logical);
+          }
           const current=JSON.parse(String(existing.capabilities)) as Record<string,unknown>;
           const next=json({...current,supported:model.capabilities,...limits});
           if(next!==String(existing.capabilities))db.prepare('UPDATE channel_models SET capabilities=?,updated_at=? WHERE channel_id=? AND channel_revision=? AND logical_model_id=?')
@@ -217,7 +223,7 @@ export class ModelRoutingCatalog {
     const next = expectedRevision + 1, now = this.now(), baseUrl = input.baseUrl ?? protocolHosts[input.protocol];
     if (!baseUrl) throw new TypeError('Unsupported Channel protocol.');
     if(!this.#validBaseUrl(baseUrl,input.protocol))throw new TypeError('Channel API base URL is invalid.');
-    const current = database.prepare('SELECT name,enabled,priority,weight,timeout_ms,max_concurrent_requests,retry_policy FROM channels WHERE id=? AND current_revision=?').get(channelId,expectedRevision) as Row | undefined;
+    const current = database.prepare('SELECT name,enabled,priority,weight,timeout_ms,max_concurrent_requests,retry_policy FROM channels WHERE id=? AND deleted_at IS NULL AND current_revision=?').get(channelId,expectedRevision) as Row | undefined;
     if (!current) throw new Error('Channel revision conflict or Channel not found.');
     const changed = database.prepare(`UPDATE channels SET name=?,protocol=?,enabled=?,priority=?,weight=?,timeout_ms=?,max_concurrent_requests=?,retry_policy=?,current_revision=?,updated_at=? WHERE id=? AND current_revision=?`)
       .run(input.name.trim() || String(current.name),input.protocol,input.enabled===undefined?Number(current.enabled):(input.enabled?1:0),input.priority??Number(current.priority),input.weight??Number(current.weight),input.timeoutMs??Number(current.timeout_ms),input.maxConcurrentRequests===undefined?(current.max_concurrent_requests===null?null:Number(current.max_concurrent_requests)):input.maxConcurrentRequests,json(input.retryPolicy??JSON.parse(String(current.retry_policy))),next,now,channelId,expectedRevision);
@@ -230,8 +236,9 @@ export class ModelRoutingCatalog {
 
   putChannelModelInTransaction(database: DatabaseSync, input: ChannelModelInput): string {
     const id = input.id ?? randomUUID(), now = this.now();
-    const channel = database.prepare('SELECT current_revision FROM channels WHERE id=?').get(input.channelId) as Row | undefined;
+    const channel = database.prepare('SELECT current_revision FROM channels WHERE id=? AND deleted_at IS NULL').get(input.channelId) as Row | undefined;
     if (!channel) throw new Error('Channel does not exist.');
+    if (!database.prepare('SELECT 1 FROM logical_models WHERE id=? AND deleted_at IS NULL').get(input.logicalModelId)) throw new Error('Logical model does not exist.');
     const revision = Number(channel.current_revision);
     const capabilities = { ...input.capabilities, source: input.capabilities.source ?? 'manual', verifiedAt: input.capabilities.verifiedAt ?? null };
     database.prepare(`INSERT INTO channel_models(id,channel_id,channel_revision,logical_model_id,upstream_model_id,enabled,priority,weight,capabilities,created_at,updated_at)
@@ -260,10 +267,10 @@ export class ModelRoutingCatalog {
     };
     if (input.fixedChannelId) {
       const mapping = database.prepare(`SELECT 1 FROM channel_models cm JOIN channels c ON c.id=cm.channel_id AND cm.channel_revision=c.current_revision
-        WHERE cm.logical_model_id=? AND cm.channel_id=?`).get(logicalModelId, input.fixedChannelId);
+        WHERE cm.logical_model_id=? AND cm.channel_id=? AND cm.deleted_at IS NULL AND c.deleted_at IS NULL`).get(logicalModelId, input.fixedChannelId);
       if (!mapping) throw new ModelRoutingPolicyError('fixed_channel_not_mapped');
     }
-    const changed = database.prepare('UPDATE routing_policies SET strategy=?,max_attempts=?,preserve_affinity=?,policy=?,updated_at=? WHERE logical_model_id=?')
+    const changed = database.prepare('UPDATE routing_policies SET strategy=?,max_attempts=?,preserve_affinity=?,policy=?,updated_at=? WHERE logical_model_id=? AND logical_model_id IN (SELECT id FROM logical_models WHERE deleted_at IS NULL)')
       .run(input.strategy,maxAttempts,preserveAffinity?1:0,json(policy),this.now(),logicalModelId);
     if (changed.changes !== 1) throw new Error('Logical Model routing policy not found.');
     this.audit?.(database,'model.routing_policy.update',{logicalModelId,...input,maxAttempts,preserveAffinity,allowFailover,allowCrossProviderFailover});

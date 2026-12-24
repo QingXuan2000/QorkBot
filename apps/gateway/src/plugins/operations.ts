@@ -1,7 +1,7 @@
 import type { Plugin } from 'cordis';
 import type { GatewayContext } from '../kernel/context.js';
 import { PersistentAlertService } from '../modules/ops/alerts.js';
-import { BudgetReconciliationService } from '../modules/ops/budget-reconciliation.js';
+import { BudgetReconciliationService, configuredMonthlyModelLimit } from '../modules/ops/budget-reconciliation.js';
 import { WorkspaceUsageService } from '../modules/ops/workspace-usage.js';
 import { WalMaintenanceService } from '../modules/ops/wal-maintenance.js';
 import { EventRetentionService } from '../modules/ops/event-retention.js';
@@ -18,7 +18,7 @@ export const operationsPlugin: Plugin.Function<GatewayContext> = (ctx) => {
       'Some queued or owned Runs remain unreserved; Gateway retries blocked work every 30 seconds when capacity allows');
   });
   ctx.set('runStorageCapacity', runStorageCapacity);
-  ctx.set('budgetReconciliation', new BudgetReconciliationService(ctx.store));
+  ctx.set('budgetReconciliation', new BudgetReconciliationService(ctx.store, configuredMonthlyModelLimit()));
   const protection = ctx.gatewayConfig.workspace?.protection ?? {
     soft_limit_bytes: 5_368_709_120,
     stop_threshold_bytes: 8_589_934_592,

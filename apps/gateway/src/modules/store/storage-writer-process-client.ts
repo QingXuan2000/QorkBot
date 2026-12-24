@@ -47,6 +47,7 @@ export class StorageWriterProcessClient implements StorageWriteCommandTransport 
   #readyResolve: (() => void) | undefined;
   #readyReject: ((error: Error) => void) | undefined;
   #stoppedResolve: (() => void) | undefined;
+  #closePromise: Promise<void> | undefined;
   #exitStatus: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   #exitResolve!: () => void;
   readonly #exitPromise: Promise<void>;
@@ -185,7 +186,14 @@ export class StorageWriterProcessClient implements StorageWriteCommandTransport 
     });
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    if (this.#state === 'starting') return Promise.reject(new Error('Cannot close a Storage Writer process during startup.'));
+    // Shutdown can be requested by both lifecycle teardown and failure handling.
+    // Only one caller may send stop and own the stopped acknowledgement.
+    return this.#closePromise ??= this.#close();
+  }
+
+  async #close(): Promise<void> {
     if (this.#state === 'closed') return;
     if (this.#state === 'created') {
       this.#state = 'closed';

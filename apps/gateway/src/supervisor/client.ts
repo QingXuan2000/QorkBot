@@ -132,11 +132,6 @@ export class SupervisorProcessClient {
     return result.evidence[0];
   }
 
-  interruptBash(executionId: string): void {
-    if (this.#child.connected) this.#child.send({ type: 'supervisor.interrupt_bash',
-      protocolVersion: SUPERVISOR_PROTOCOL_VERSION, supervisorIdentity: this.#identity, executionId }, () => {});
-  }
-
   async launchExecution(message: NativeMessage, timeoutMs = 25_000): Promise<{ response: NativeMessage; evidence: SignedSupervisorEvidence }> {
     try { encodeNativeMessage(message); }
     catch { throw new SupervisorProcessError('invalid_configuration', 'Execution launch message failed native protocol validation.'); }

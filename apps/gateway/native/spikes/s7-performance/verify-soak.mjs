@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { strict as assert } from 'node:assert';
 
-const tools = ['read', 'glob', 'grep'];
+const supportedTools = ['read', 'glob', 'grep', 'write', 'edit', 'bash'];
 const valid = n => Number.isFinite(n) && n >= 0;
 const MIN_DATABASE_GROWTH_OBSERVATION_MS = 600_000;
 const EXECUTOR_P95_LIMIT_MS = 350;
@@ -13,6 +13,9 @@ export function verifySoak(text) {
   const start = records.shift();
   const end = records.pop();
   assert(start?.type === 'start' && Number.isSafeInteger(start.seconds) && start.seconds > 0, 'Invalid start');
+  const tools = start.tools ?? ['read', 'glob', 'grep'];
+  assert(Array.isArray(tools) && tools.length > 0 && new Set(tools).size === tools.length
+    && tools.every((tool) => typeof tool === 'string' && supportedTools.includes(tool)), 'Invalid tool selection');
   assert([1, 2, 4].includes(start.concurrency) && start.mockProvider === true, 'Invalid workload');
   const minimumAvailableBytes = start.minimumAvailableBytes;
   if (minimumAvailableBytes !== undefined) {
@@ -35,13 +38,16 @@ export function verifySoak(text) {
   assert(Number.isSafeInteger(elapsed) && elapsed >= 0, 'Invalid start time');
   const storage = { peakDatabaseBytes: 0, peakWalBytes: 0, minAvailableBytes: Infinity, minFreeInodes: Infinity,
     minimumAvailableBytes: minimumAvailableBytes ?? null };
-  const worstWindowP95Ms = { read: 0, glob: 0, grep: 0,
-    httpRead: 0, httpGlob: 0, httpGrep: 0, eventLoop: 0 };
+  const worstWindowP95Ms = { eventLoop: 0 };
+  for (const tool of tools) {
+    worstWindowP95Ms[tool] = 0;
+    worstWindowP95Ms[`http${tool[0].toUpperCase()}${tool.slice(1)}`] = 0;
+  }
   for (const w of records) {
     assert(w.type === 'window' && Number.isSafeInteger(w.elapsedMs) && w.elapsedMs > elapsed, 'Invalid window order');
     assert(w.elapsedMs - elapsed <= 240000, "Measurement gap exceeds one minute plus three Run deadlines");
     const delta = w.waves - waves;
-    assert(Number.isSafeInteger(w.waves) && delta > 0 && delta % 3 === 0, 'Incomplete tool rotation');
+    assert(Number.isSafeInteger(w.waves) && delta > 0 && delta % tools.length === 0, 'Incomplete tool rotation');
     assert(Number.isSafeInteger(w.checked) && w.checked === w.waves * start.concurrency, 'Execution count mismatch');
     if (contextResetEvery > 0) {
       assert(Number.isSafeInteger(w.contextResets)
@@ -67,7 +73,7 @@ export function verifySoak(text) {
     for (const tool of tools) {
       const sample = w.byTool?.[tool];
       for (const metric of [sample?.executor, sample?.http]) {
-        assert(metric?.count === delta / 3 * start.concurrency, 'Missing samples for ' + tool);
+        assert(metric?.count === delta / tools.length * start.concurrency, 'Missing samples for ' + tool);
         const times = [metric.p50Ms, metric.p95Ms, metric.p99Ms, metric.maxMs];
         assert(times.every((v,i) => valid(v) && (!i || v >= times[i-1]))
           && valid(metric.meanMs) && metric.meanMs <= metric.maxMs, 'Invalid latency for ' + tool);

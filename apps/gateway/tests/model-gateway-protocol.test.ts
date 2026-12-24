@@ -26,6 +26,7 @@ describe('QMP v1 canonical protocol', () => {
   it('accepts the native QorkBot chat shape and rejects provider-protocol fields', () => {
     expect(isBotChatRequest({ message: 'hello', requestId: 'request-1', stream: true })).toBe(true);
     expect(isBotChatRequest({ message: 'hello', stream: false })).toBe(true);
+    expect(isBotChatRequest({ parts: [{ type: 'text', text: 'see this' }, { type: 'image', source: { type: 'inline', mediaType: 'image/png', data: 'AAAA' } }] })).toBe(true);
     expect(isBotChatRequest({ message: 'hello', model: 'bot-1', messages: [{ role: 'user', content: 'hello' }] })).toBe(false);
     expect(isBotChatRequest({ message: 'hello', stream: 'true' })).toBe(false);
   });

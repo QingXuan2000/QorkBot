@@ -1,4 +1,5 @@
-import { permittedToolNames } from './permitted-tools.js';
+import { canonicalToolName, isToolVisible } from './permitted-tools.js';
+import { delegationTools } from './delegation-permissions.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { GatewayStore } from '../store/sqlite-store.js';
 import type { CanonicalModelAdapter, ProviderStateContinuation } from './service.js';
@@ -9,9 +10,11 @@ import { ModelRequestSchema, type JsonValue, type ModelRequest as QmpRequest, ty
 import { ContextBuilder, type ContextSnapshot } from './context-builder.js';
 import type { ModelCapability, ModelRoutingCatalog, ResolvedModelRoute } from './routing-catalog.js';
 import { ModelAdapterRegistry } from './service.js';
-import type { ModelPricingCatalog, ModelPricing } from './pricing-catalog.js';
+import type { ModelPricingCatalog } from './pricing-catalog.js';
 import type { ProviderStateStore } from './provider-state-store.js';
 import type { StorageWriteCommandQueue } from '../store/storage-write-command-queue.js';
+import { StorageWriterProcessError } from '../store/storage-writer-process-client.js';
+import { loadBotWorkspaceProfile } from '../workspace/bot-workspace.js';
 
 const json = (value: unknown): string => JSON.stringify(value);
 const MAX_MODEL_RESPONSE_BYTES = 1_048_576;
@@ -31,7 +34,7 @@ interface InvocationToolCall { providerToolCallId: string; name: string; argumen
 export class ModelInvocationService {
   constructor(
     private readonly store: GatewayStore,
-    adapter: CanonicalModelAdapter,
+    _adapter: CanonicalModelAdapter,
     private readonly contextBuilder = new ContextBuilder(),
     private readonly tools: ModelToolDescriptor[] = [],
     private readonly now: () => number = Date.now,
@@ -49,16 +52,23 @@ export class ModelInvocationService {
     if (!Number.isSafeInteger(modelTimeoutMs) || modelTimeoutMs < 1) throw new RangeError('Model deadline must be a positive integer.');
   }
 
-  async invoke(runId: string, signal?: AbortSignal, onTextDelta?: (text: string) => void): Promise<InvocationResult> {
+  async invoke(runId: string, signal?: AbortSignal, onTextDelta?: (text: string) => void, delegationCallId?: string): Promise<InvocationResult> {
     signal?.throwIfAborted();
-    const tools = await this.#toolsForRun(runId);
+    let tools = await this.#toolsForRun(runId);
+    if (delegationCallId) {
+      const args = this.store.read(db => db.prepare("SELECT arguments FROM tool_calls WHERE id=? AND run_id=? AND tool_name='task' AND status='executing'")
+        .get(delegationCallId, runId)?.arguments);
+      if (typeof args !== 'string') throw new Error('delegation_not_owned');
+      const allowed = delegationTools(JSON.parse(args));
+      tools = tools.filter(tool => allowed.has(canonicalToolName(tool.name)));
+    }
     const route = await this.#resolveRoute(runId, tools);
     await this.#yieldToEventLoop(signal);
-    const prepared = await this.#prepare(runId, route, tools);
+    const prepared = await this.#prepare(runId, route, tools, delegationCallId);
     const invocationId = prepared.invocationId;
     let providerContinuation: ProviderStateContinuation | undefined;
     try {
-      const saved=this.providerStates?.loadLatestCompatible({
+      const saved=delegationCallId ? undefined : this.providerStates?.loadLatestCompatible({
         botId:prepared.botId,contextVersion:prepared.contextVersion,channelId:route.channelId,
         channelRevision:route.channelRevision,protocol:route.protocol,upstreamModelId:route.upstreamModelId,
       },prepared.request.messages);
@@ -93,11 +103,17 @@ export class ModelInvocationService {
       let completed = false;
       const currentDeadlineMs = Math.min(this.modelTimeoutMs, activeRoute.timeoutMs);
       const modelDeadline = new AbortController();
-      const deadlineTimer = setTimeout(() => modelDeadline.abort(new Error('Model deadline exceeded.')), currentDeadlineMs);
+      let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+      const armDeadline = () => {
+        if (deadlineTimer) clearTimeout(deadlineTimer);
+        deadlineTimer = setTimeout(() => modelDeadline.abort(new Error('Model deadline exceeded.')), currentDeadlineMs);
+      };
+      armDeadline();
       const providerSignal = signal ? AbortSignal.any([signal, modelDeadline.signal]) : modelDeadline.signal;
       try {
         const modelGateway = new ModelGatewayService(activePrepared.adapter);
         for await (const event of modelGateway.invoke(activePrepared.request, providerSignal, attemptNumber === 1 ? providerContinuation : undefined)) {
+          armDeadline();
           signal?.throwIfAborted();
           if (event.type === 'text.delta') {
             const deltaBytes = Buffer.byteLength(event.text, 'utf8');
@@ -140,7 +156,7 @@ export class ModelInvocationService {
           if (text.length > 1_000_000 || calls.length > 128) throw new Error('Provider response exceeds configured limits.');
         }
       } catch {
-        clearTimeout(deadlineTimer);
+        if (deadlineTimer) clearTimeout(deadlineTimer);
         const rejectedStatus = providerFailure?.upstreamStatus;
         const retryableStatus = rejectedStatus === 429 || rejectedStatus === 500 || rejectedStatus === 502 || rejectedStatus === 503 || rejectedStatus === 504;
         const canFailOver = !signal?.aborted && providerFailure?.retryable === true && retryableStatus
@@ -173,6 +189,7 @@ export class ModelInvocationService {
                 continue;
               } catch (error) {
                 await this.#finalizeKnownFailure(runId, invocationId, providerFailure, rejectedStatus);
+                if (error instanceof StorageWriterProcessError && error.remoteErrorCode === 'model_budget_exceeded') throw error;
                 throw new Error(`Provider returned HTTP ${rejectedStatus}; failover was cancelled or unavailable before dispatch: ${error instanceof Error ? error.message : String(error)}`);
               }
             }
@@ -191,14 +208,14 @@ export class ModelInvocationService {
         await this.#markUnknown(runId, invocationId, providerFailure);
         throw new Error('Provider outcome is unknown after dispatch; automatic retry is unsafe.');
       } finally {
-        clearTimeout(deadlineTimer);
+        if (deadlineTimer) clearTimeout(deadlineTimer);
       }
       if (!completed) {
       await this.#markUnknown(runId, invocationId);
         throw new Error('Provider stream ended without completion; outcome is unknown.');
       }
       const usage = this.#persistableUsage(qmpUsage);
-      return await this.#commitResponse(runId, invocationId, text, calls, usage, providerStatePayload, activePrepared.request, activeRoute, attemptNumber);
+      return await this.#commitResponse(runId, invocationId, text, calls, usage, delegationCallId ? undefined : providerStatePayload, activePrepared.request, activeRoute, attemptNumber, Boolean(delegationCallId));
     }
   }
 
@@ -209,8 +226,7 @@ export class ModelInvocationService {
       const snapshot = db.prepare('SELECT input_snapshot FROM runs WHERE id=? AND status=?').get(runId, 'running') as Row | undefined;
       if (typeof snapshot?.input_snapshot !== 'string') return false;
       const input = parseRunInputSnapshot(String(snapshot.input_snapshot)) as ContextSnapshot;
-      const allowedTools = permittedToolNames(input.permissionProfile?.tools);
-      return mutationTools.some((tool) => allowedTools.has(tool.name));
+      return mutationTools.some((tool) => isToolVisible(input.permissionProfile, tool.name));
     });
     if (!runRequestsMutation) return this.tools;
     let available = false;
@@ -223,9 +239,8 @@ export class ModelInvocationService {
       const row = db.prepare('SELECT input_snapshot,checkpoint FROM runs WHERE id=? AND status=?').get(runId, 'running') as Row | undefined;
       if (!row || typeof row.input_snapshot !== 'string') throw new Error('Run has no immutable input snapshot.');
       const snapshot = parseRunInputSnapshot(String(row.input_snapshot)) as ContextSnapshot;
-      const allowedTools = permittedToolNames(snapshot.permissionProfile?.tools);
       const checkpoint=JSON.parse(String(row.checkpoint||'{}')) as Row;
-      return { model: String(snapshot.model), requiresTools: tools.some((tool) => allowedTools.has(tool.name)), affinity:checkpoint.modelRouteAffinity as ResolvedModelRoute|undefined };
+      return { model: String(snapshot.model), requiresTools: tools.some((tool) => isToolVisible(snapshot.permissionProfile, tool.name)), affinity:checkpoint.modelRouteAffinity as ResolvedModelRoute|undefined };
     });
     await this.routing!.expireRateLimitedChannels();
     const pinned=model.affinity&&this.routing!.preserveAffinity(model.model)?this.routing!.resolvePinned(model.model,model.affinity,model.requiresTools?['tools']:[]):undefined;
@@ -254,17 +269,22 @@ export class ModelInvocationService {
       const row = db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(runId) as Row | undefined;
       if (!row || typeof row.input_snapshot !== 'string') return false;
       const snapshot = parseRunInputSnapshot(row.input_snapshot) as ContextSnapshot;
-      const allowedTools = permittedToolNames(snapshot.permissionProfile?.tools);
-      return tools.some((tool) => allowedTools.has(tool.name));
+      return tools.some((tool) => isToolVisible(snapshot.permissionProfile, tool.name));
     });
     return requiresTools ? ['tools'] : [];
   }
 
-  async #prepare(runId: string, route: ResolvedModelRoute, tools: readonly ModelToolDescriptor[]): Promise<{
+  async #prepare(runId: string, route: ResolvedModelRoute, tools: readonly ModelToolDescriptor[], delegationCallId?: string): Promise<{
     invocationId: string; request: QmpRequest; botId: string; contextVersion: number; adapter: CanonicalModelAdapter; tools: readonly ModelToolDescriptor[];
   }> {
+    const botRoot = this.store.read((db) => db.prepare(`SELECT b.workspace_path AS workspacePath
+      FROM runs r JOIN bots b ON b.id=r.bot_id WHERE r.id=?`).get(runId)?.workspacePath);
+    const workspaceProfile = typeof botRoot === 'string' && botRoot
+      ? await loadBotWorkspaceProfile(botRoot) : undefined;
     const acknowledgement = await this.storageWrites!.submitCommand('model.invocation.prepare', {
       runId, route, tools, contextCharacterLimit: this.contextBuilder.characterLimit,
+      ...(workspaceProfile ? { workspaceProfile } : {}),
+      ...(delegationCallId ? { delegationCallId } : {}),
       reservationMicros: this.reservationMicros, now: this.now(),
     });
     const result = acknowledgement.result as { invocationId?: unknown; botId?: unknown; contextVersion?: unknown };
@@ -345,7 +365,7 @@ export class ModelInvocationService {
     });
   }
 
-  async #commitResponse(runId: string, invocationId: string, text: string, calls: InvocationToolCall[], usage: QmpUsage | null, providerStatePayload: JsonValue | undefined, request: QmpRequest, route: ResolvedModelRoute, attemptNumber: number): Promise<InvocationResult> {
+  async #commitResponse(runId: string, invocationId: string, text: string, calls: InvocationToolCall[], usage: QmpUsage | null, providerStatePayload: JsonValue | undefined, request: QmpRequest, route: ResolvedModelRoute, attemptNumber: number, delegated = false): Promise<InvocationResult> {
     const toolCallIds = calls.map(() => randomUUID());
     const estimatedCost = usage && route.pricing && this.pricing ? this.pricing.estimate(route.pricing, usage) : null;
     const payload = Buffer.from(json({ text, calls, ...(providerStatePayload === undefined ? {} : { providerStatePayload }) }), 'utf8');
@@ -363,7 +383,7 @@ export class ModelInvocationService {
     const acknowledgement = await this.storageWrites!.submitCommand('model.invocation.commit_response', { runId, invocationId, attemptNumber, route,
       requestHistoryDigest: digest(request.messages), usage, estimatedCost, toolCallIds, preserveAffinity: this.routing!.preserveAffinity(route.logicalModelId),
       ...(inline ? { inlineBase64: payload.toString('base64') } : {}), payloadSha256, chunkCount, now: this.now(),
-      ...(calls.length === 0 && text.trim() ? { settle: true } : {}) }, { operationId: stableOperationId(`${invocationId}:${attemptNumber}:response-commit`) });
+      ...(!delegated && calls.length === 0 && text.trim() ? { settle: true } : {}) }, { operationId: stableOperationId(`${invocationId}:${attemptNumber}:response-commit`) });
     const rawResult: unknown = acknowledgement.result;
     const result = rawResult && typeof rawResult === 'object' && !Array.isArray(rawResult)
       ? rawResult as { committed?: unknown; invocationId?: unknown; runId?: unknown; toolCallIds?: unknown; usageStatus?: unknown; settled?: unknown } : {};

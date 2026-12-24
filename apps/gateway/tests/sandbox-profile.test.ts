@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { canonicalJson } from '../src/supervisor/evidence.js';
 import { createMutationSandboxProfile, createReadOnlySandboxProfile } from '../src/modules/execution/sandbox-profile.js';
@@ -48,4 +49,3 @@ describe('Mutation Sandbox Profile', () => {
     expect(mutation.sandboxProfileDigest).not.toBe(readOnly.sandboxProfileDigest);
   });
 });
-import { readFileSync } from 'node:fs';

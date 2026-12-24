@@ -1,11 +1,12 @@
 import { startGateway } from './kernel/gateway.js';
+import { loadRepoEnvFile } from './load-env.js';
 
 // Provider credentials are resolved from process.env (see config.ts `key_env`
 // and model-adapter.ts `env:` refs). Load the repo-level .env, which is
-// gitignored, so local runs pick up A6_API_API_KEY and friends. The file is
+// gitignored, so local runs pick up MAGPIE_API_KEY and friends. The file is
 // optional; a missing or unreadable .env leaves the ambient environment alone.
 try {
-  process.loadEnvFile(new URL('../../../.env', import.meta.url));
+  loadRepoEnvFile();
 } catch {
   // No .env present - rely on the environment the process was started with.
 }
@@ -33,7 +34,18 @@ process.once('SIGINT', shutdown);
 process.once('SIGTERM', shutdown);
 
 try {
-  gateway = await startGateway({ signal: startupController.signal });
+  gateway = await startGateway({
+    signal: startupController.signal,
+    onRestart: process.env.QORKBOT_SUPERVISED_RESTART === '1' ? () => {
+      if (!gateway || stopping) return;
+      process.exitCode = 75;
+      gateway.logger.info({ event: 'gateway.restart.requested' }, 'Restart requested');
+      stopping = gateway.stop().catch((error: unknown) => {
+        gateway?.logger.error({ event: 'gateway.shutdown.failed', err: error }, 'Gateway shutdown failed');
+        process.exitCode = 1;
+      });
+    } : undefined,
+  });
 } catch {
   if (!startupController.signal.aborted) process.exitCode = 1;
 }

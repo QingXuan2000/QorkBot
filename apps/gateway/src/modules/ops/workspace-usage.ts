@@ -34,6 +34,8 @@ interface FileMetadata { size: number; isFile(): boolean; isDirectory(): boolean
 export class WorkspaceUsageService {
   #timer: NodeJS.Timeout | undefined;
   #scan: Promise<void> | undefined;
+  #scanGeneration = 0;
+  #mutationScans = new Map<string, { generation: number; path: string; scan: Promise<WorkspaceUsageRecord | undefined> }>();
   #started = false;
   #stopped = false;
   #paused = false;
@@ -68,31 +70,38 @@ export class WorkspaceUsageService {
   async pause(): Promise<void> {
     if (this.#stopped) return;
     this.#paused = true;
+    this.#scanGeneration++;
     if (this.#timer) clearInterval(this.#timer);
     this.#timer = undefined;
     await this.#scan;
+    await Promise.allSettled([...this.#mutationScans.values()].map(entry => entry.scan));
   }
 
   resume(): void {
     if (this.#stopped || !this.#paused) return;
     this.#paused = false;
     if (!this.#started) this.#started = true;
-    void this.reconcile();
+    // A scan interrupted by pause may still be unwinding. Start a fresh scan
+    // after it finishes, even if resume arrives before pause has returned.
+    if (this.#scan) void this.#scan.then(() => this.reconcile());
+    else void this.reconcile();
     this.#schedule();
   }
 
   async stop(): Promise<void> {
     if (this.#stopped) return this.#scan;
     this.#stopped = true;
+    this.#scanGeneration++;
     if (this.#timer) clearInterval(this.#timer);
     this.#timer = undefined;
     await this.#scan;
+    await Promise.allSettled([...this.#mutationScans.values()].map(entry => entry.scan));
   }
 
   async reconcile(): Promise<void> {
     if (this.#stopped || this.#paused || this.#signal?.aborted) return;
     if (this.#scan) return this.#scan;
-    this.#scan = this.#reconcile().catch((error: unknown) => {
+    this.#scan = this.#reconcile(this.#scanGeneration).catch((error: unknown) => {
       this.logger.error({ event: 'gateway.workspace_usage.scan_failed', err: error }, 'Workspace usage scan failed');
     }).finally(() => { this.#scan = undefined; });
     return this.#scan;
@@ -108,13 +117,32 @@ export class WorkspaceUsageService {
   async ensureMutationHeadroom(botId: string, maximumTemporaryGrowthBytes: number): Promise<boolean> {
     if (!botId || !Number.isSafeInteger(maximumTemporaryGrowthBytes) || maximumTemporaryGrowthBytes < 0
       || maximumTemporaryGrowthBytes > this.policy.maxSingleFileBytes) return false;
-    await this.reconcile();
-    const workspace = this.store.read((db) => db.prepare('SELECT workspace_path AS path FROM bots WHERE id=?').get(botId)) as
+    if (this.#stopped || this.#paused || this.#signal?.aborted) return false;
+    const workspace = this.store.read((db) => db.prepare("SELECT workspace_path AS path FROM bots WHERE id=? AND lifecycle_status<>'deleted'").get(botId)) as
       { path: string } | undefined;
-    const usage = this.store.read((db) => db.prepare(`SELECT scanned_at AS scannedAt,scan_status AS scanStatus,
-      total_bytes AS totalBytes FROM workspace_usage WHERE bot_id=?`).get(botId)) as
-      { scannedAt: number; scanStatus: WorkspaceUsageRecord['scanStatus']; totalBytes: number } | undefined;
-    if (!workspace || !usage || !Number.isSafeInteger(usage.scannedAt) || !Number.isSafeInteger(usage.totalBytes)
+    if (!workspace) return false;
+    const generation = this.#scanGeneration;
+    const interrupted = () => this.#stopped || this.#paused || this.#signal?.aborted === true || generation !== this.#scanGeneration;
+    let pending = this.#mutationScans.get(botId);
+    if (!pending || pending.generation !== generation || pending.path !== workspace.path) {
+      const scan = (async () => {
+        const usage = await this.#scanWorkspace({ id: botId, path: workspace.path }, interrupted);
+        if (interrupted()) return undefined;
+        const path = this.store.read(db => db.prepare("SELECT workspace_path AS path FROM bots WHERE id=? AND lifecycle_status<>'deleted'").get(botId)?.path);
+        if (path !== workspace.path) return undefined;
+        await this.storageWrites.submitCommand('ops.workspace_usage.upsert_batch', { results: [usage] }, { priority: 'streaming' });
+        return usage;
+      })();
+      pending = { generation, path: workspace.path, scan };
+      this.#mutationScans.set(botId, pending);
+      const entry = pending;
+      void scan.finally(() => { if (this.#mutationScans.get(botId) === entry) this.#mutationScans.delete(botId); }).catch(() => {});
+    }
+    const usage = await pending.scan;
+    if (!usage || interrupted()) return false;
+    const currentPath = this.store.read((db) => db.prepare("SELECT workspace_path AS path FROM bots WHERE id=? AND lifecycle_status<>'deleted'").get(botId)?.path);
+    if (currentPath !== workspace.path) return false;
+    if (interrupted() || !Number.isSafeInteger(usage.scannedAt) || !Number.isSafeInteger(usage.totalBytes)
       || this.now() - usage.scannedAt > this.policy.scanIntervalMs * 2
       || !['complete', 'soft_limit'].includes(usage.scanStatus)) return false;
     // The old file still occupies space while the same-directory replacement is written.
@@ -130,17 +158,18 @@ export class WorkspaceUsageService {
     this.#timer.unref();
   }
 
-  async #reconcile(): Promise<void> {
-    const bots = this.store.read((db) => db.prepare('SELECT id,workspace_path AS path FROM bots ORDER BY id').all()) as unknown as WorkspaceSnapshot[];
+  async #reconcile(generation: number): Promise<void> {
+    const interrupted = () => generation !== this.#scanGeneration || this.#stopped || this.#signal?.aborted === true;
+    const bots = this.store.read((db) => db.prepare("SELECT id,workspace_path AS path FROM bots WHERE lifecycle_status<>'deleted' ORDER BY id").all()) as unknown as WorkspaceSnapshot[];
     const results: WorkspaceUsageRecord[] = [];
     for (const bot of bots) {
-      if (this.#stopped || this.#signal?.aborted) return;
-      results.push(await this.#scanWorkspace(bot));
+      if (interrupted()) return;
+      results.push(await this.#scanWorkspace(bot, interrupted));
     }
-    if (!results.length || this.#stopped || this.#signal?.aborted) return;
+    if (!results.length || interrupted()) return;
     const batchSize = 64;
     for (let offset = 0; offset < results.length; offset += batchSize) {
-      if (this.#stopped || this.#signal?.aborted) return;
+      if (interrupted()) return;
       const batch = results.slice(offset, offset + batchSize);
       await this.storageWrites.submitCommand('ops.workspace_usage.upsert_batch', { results: batch }, { priority: 'streaming' });
     }
@@ -151,7 +180,7 @@ export class WorkspaceUsageService {
     'Workspace usage accounting completed');
   }
 
-  async #scanWorkspace(bot: WorkspaceSnapshot): Promise<WorkspaceUsageRecord> {
+  async #scanWorkspace(bot: WorkspaceSnapshot, interrupted: () => boolean): Promise<WorkspaceUsageRecord> {
     const result: WorkspaceUsageRecord = {
       botId: bot.id, scannedAt: this.now(), scanStatus: 'complete', totalBytes: 0, fileCount: 0,
       directoryCount: 0, scannedEntries: 0, largestFileBytes: 0, errorCode: null,
@@ -172,7 +201,7 @@ export class WorkspaceUsageService {
     const pendingDirectories = [bot.path];
     let stoppedAtEntryLimit = false;
     let metadataIncomplete = false;
-    while (pendingDirectories.length && !this.#stopped && !this.#signal?.aborted) {
+    while (pendingDirectories.length && !interrupted()) {
       const directoryPath = pendingDirectories.pop()!;
       let directory;
       try { directory = await opendir(directoryPath); }
@@ -183,7 +212,7 @@ export class WorkspaceUsageService {
       }
       try {
         for await (const entry of directory) {
-          if (this.#stopped || this.#signal?.aborted) break;
+          if (interrupted()) break;
           if (result.scannedEntries >= this.policy.maxFiles) {
             stoppedAtEntryLimit = true;
             result.scanStatus = 'over_limit';
@@ -248,10 +277,11 @@ const workspaceUsageBatchSchema = z.strictObject({ results: z.array(workspaceUsa
 export function registerWorkspaceUsageStorageCommands(processor: StorageWriteCommandProcessor): void {
   processor.register('ops.workspace_usage.upsert_batch', (value) => workspaceUsageBatchSchema.parse(value), (db, input) => {
     const upsert = db.prepare(`INSERT INTO workspace_usage(bot_id,scanned_at,scan_status,total_bytes,file_count,directory_count,
-      scanned_entries,largest_file_bytes,error_code) SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM bots WHERE id=?)
+      scanned_entries,largest_file_bytes,error_code) SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM bots WHERE id=? AND lifecycle_status<>'deleted')
       ON CONFLICT(bot_id) DO UPDATE SET scanned_at=excluded.scanned_at,scan_status=excluded.scan_status,
       total_bytes=excluded.total_bytes,file_count=excluded.file_count,directory_count=excluded.directory_count,
-      scanned_entries=excluded.scanned_entries,largest_file_bytes=excluded.largest_file_bytes,error_code=excluded.error_code`);
+      scanned_entries=excluded.scanned_entries,largest_file_bytes=excluded.largest_file_bytes,error_code=excluded.error_code
+      WHERE excluded.scanned_at>workspace_usage.scanned_at`);
     let updated = 0;
     for (const result of input.results) updated += Number(upsert.run(result.botId,result.scannedAt,result.scanStatus,result.totalBytes,
       result.fileCount,result.directoryCount,result.scannedEntries,result.largestFileBytes,result.errorCode,result.botId).changes);

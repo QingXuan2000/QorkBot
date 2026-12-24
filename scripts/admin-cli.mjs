@@ -31,6 +31,7 @@ Commands:
   alerts [json-filters]
   ack-alert <id>
   pause-system
+  drain-system [timeout-ms]
   resume-system
   permissions <id>
   set-permissions <id> <revision> <json-profile>
@@ -151,6 +152,10 @@ switch (command) {
   case 'ack-alert':
     if (args.length !== 1) throw new Error(usage);
     request = { method: 'POST', path: `/api/alerts/${encodeURIComponent(args[0])}/acknowledge`, body: {} };
+    break;
+  case 'drain-system':
+    if (args.length > 1 || (args.length === 1 && (!/^\d+$/.test(args[0]) || Number(args[0]) < 100 || Number(args[0]) > 120000))) throw new Error(usage);
+    request = { method: 'POST', path: '/api/ops/drain', body: args.length ? { timeoutMs: Number(args[0]) } : {} };
     break;
   case 'pause-system':
   case 'resume-system':

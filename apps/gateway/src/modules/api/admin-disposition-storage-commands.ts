@@ -18,7 +18,7 @@ export function registerAdminDispositionStorageCommands(processor: StorageWriteC
     const run = db.prepare('SELECT status,trigger_type AS triggerType FROM runs WHERE id=? AND bot_id=?').get(String(review.runId), String(review.botId)) as Row | undefined;
     if (!run || run.status !== 'manual_review') throw new AdminStorageCommandError(409, 'run_not_in_manual_review');
     const bot = db.prepare('SELECT active_run_id AS activeRunId FROM bots WHERE id=?').get(String(review.botId)) as Row | undefined;
-    if (!bot || bot.activeRunId !== review.runId) throw new AdminStorageCommandError(409, 'recovery_ownership_conflict');
+    if (!bot) throw new AdminStorageCommandError(409, 'recovery_ownership_conflict');
 
     const executions = db.prepare(`SELECT e.id,e.launch_status AS launchStatus,e.lifecycle_status AS lifecycleStatus,
         e.start_status AS startStatus,e.process_status AS processStatus,e.outcome
@@ -51,9 +51,9 @@ export function registerAdminDispositionStorageCommands(processor: StorageWriteC
         'cancelling','unknown','reconciling','manual_review')`).run(now, String(review.runId));
     const settled = db.prepare("UPDATE runs SET status='abandoned',updated_at=? WHERE id=? AND status='manual_review'").run(now, String(review.runId));
     if (settled.changes !== 1) throw new AdminStorageCommandError(409, 'run_settlement_conflict');
-    const released = db.prepare('UPDATE bots SET active_run_id=NULL,updated_at=? WHERE id=? AND active_run_id=?')
+    db.prepare('UPDATE bots SET active_run_id=NULL,updated_at=? WHERE id=? AND active_run_id=?')
       .run(now, String(review.botId), String(review.runId));
-    if (released.changes !== 1) throw new AdminStorageCommandError(409, 'recovery_ownership_conflict');
+    // A detached review must never release a newer Run's ownership.
     if (run.triggerType === 'heartbeat') db.prepare("UPDATE job_runs SET heartbeat_outcome='unknown',heartbeat_reason='authorized_abandonment',heartbeat_completed_at=? WHERE run_id=?")
       .run(now, String(review.runId));
     db.prepare("INSERT INTO events(bot_id,run_id,type,payload,created_at) VALUES (?,?,'run.settled',?,?)")
@@ -71,14 +71,13 @@ export function registerAdminDispositionStorageCommands(processor: StorageWriteC
     if (!run) throw new AdminStorageCommandError(404, 'run_not_found');
     if (run.status !== 'manual_review') throw new AdminStorageCommandError(409, 'run_not_in_restore_review');
     const bot = db.prepare('SELECT active_run_id AS activeRunId FROM bots WHERE id=?').get(String(run.botId)) as Row | undefined;
-    if (!bot || bot.activeRunId !== input.runId) throw new AdminStorageCommandError(409, 'restore_ownership_conflict');
+    if (!bot) throw new AdminStorageCommandError(409, 'restore_ownership_conflict');
     const now = input.now;
     const invocationStatuses = db.prepare('SELECT status,transport_status AS transportStatus,usage_status AS usageStatus FROM model_invocations WHERE run_id=? ORDER BY ordinal').all(input.runId) as Row[];
     const toolStatuses = db.prepare('SELECT tool_name AS toolName,status FROM tool_calls WHERE run_id=? ORDER BY created_at,id').all(input.runId) as Row[];
     const settled = db.prepare("UPDATE runs SET status='abandoned',updated_at=? WHERE id=? AND status='manual_review'").run(now, input.runId);
     if (settled.changes !== 1) throw new AdminStorageCommandError(409, 'run_not_in_restore_review');
-    const released = db.prepare('UPDATE bots SET active_run_id=NULL,updated_at=? WHERE id=? AND active_run_id=?').run(now, String(run.botId), input.runId);
-    if (released.changes !== 1) throw new AdminStorageCommandError(409, 'restore_ownership_conflict');
+    db.prepare('UPDATE bots SET active_run_id=NULL,updated_at=? WHERE id=? AND active_run_id=?').run(now, String(run.botId), input.runId);
     if (run.triggerType === 'heartbeat') db.prepare("UPDATE job_runs SET heartbeat_outcome='unknown',heartbeat_reason='restore_disposition',heartbeat_completed_at=? WHERE run_id=?").run(now, input.runId);
     db.prepare("INSERT INTO events(bot_id,run_id,type,payload,created_at) VALUES (?,?, 'run.settled',?,?)")
       .run(String(run.botId), input.runId, JSON.stringify({ runId: input.runId, status: 'abandoned', reason: 'restore_quarantine_disposition' }), now);

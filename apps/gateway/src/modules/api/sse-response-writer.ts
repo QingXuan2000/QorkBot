@@ -1,10 +1,11 @@
-import type { ServerResponse } from 'node:http';
+import type { ClientResponse } from './client-transport.js';
 
 export const MAX_SSE_PENDING_BYTES = 1_048_576;
 export const MAX_SSE_DRAIN_MS = 30_000;
 
 export class BoundedSseResponseWriter {
-  readonly #pending: string[] = [];
+  readonly #pending: Array<string | undefined> = [];
+  #head = 0;
   readonly #completion: Promise<void>;
   #resolveCompletion!: () => void;
   #pendingBytes = 0;
@@ -13,7 +14,7 @@ export class BoundedSseResponseWriter {
   #closed = false;
   #drainTimer?: NodeJS.Timeout;
 
-  constructor(private readonly response: ServerResponse, private readonly maxPendingBytes = MAX_SSE_PENDING_BYTES) {
+  constructor(private readonly response: ClientResponse, private readonly maxPendingBytes = MAX_SSE_PENDING_BYTES) {
     if (!Number.isSafeInteger(maxPendingBytes) || maxPendingBytes < 0) throw new RangeError('SSE pending byte limit must be a non-negative integer.');
     this.#completion = new Promise((resolve) => { this.#resolveCompletion = resolve; });
     response.on('drain', this.#onDrain);
@@ -68,9 +69,19 @@ export class BoundedSseResponseWriter {
 
   #pump(): void {
     if (this.#closed || this.#blocked) return;
-    while (this.#pending.length > 0) {
-      const chunk = this.#pending.shift()!;
+    while (this.#head < this.#pending.length) {
+      const chunk = this.#pending[this.#head]!;
+      this.#pending[this.#head++] = undefined;
       this.#pendingBytes -= Buffer.byteLength(chunk, 'utf8');
+      if (this.#head === this.#pending.length) {
+        this.#pending.length = 0;
+        this.#head = 0;
+      } else if (this.#head >= 1024 && this.#head * 2 >= this.#pending.length) {
+        // Compact occasionally; shifting every delta makes a slow client's
+        // backlog quadratic in the number of small frames.
+        this.#pending.splice(0, this.#head);
+        this.#head = 0;
+      }
       try {
         if (!this.response.write(chunk)) {
           this.#setBlocked();
@@ -97,6 +108,7 @@ export class BoundedSseResponseWriter {
     clearTimeout(this.#drainTimer);
     this.#drainTimer = undefined;
     this.#pending.length = 0;
+    this.#head = 0;
     this.#pendingBytes = 0;
     this.response.off('drain', this.#onDrain);
     this.response.off('finish', this.#onFinish);

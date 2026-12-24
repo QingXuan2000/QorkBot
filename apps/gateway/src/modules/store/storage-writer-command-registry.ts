@@ -1,4 +1,6 @@
 import type { Logger } from 'pino';
+import { registerLocalMemoryCommands } from '../runtime/local-memory-storage.js';
+import { isSafeWorkspaceRoot } from '../execution/path-policy.js';
 import type { GatewayConfig } from '../../config.js';
 import type { GatewayStore } from './sqlite-store.js';
 import { StorageWriteCommandProcessor } from './storage-write-processor.js';
@@ -11,12 +13,13 @@ import { registerExecutionStorageCommands } from '../execution/storage-commands.
 import { registerAdminStorageCommands } from '../api/admin-storage-commands.js';
 import { registerAdminDispositionStorageCommands } from '../api/admin-disposition-storage-commands.js';
 import { registerApprovalStorageCommands } from '../api/approval-storage-commands.js';
+import { registerWebSearchStorageCommands } from '../plugins/web-search-storage-commands.js';
 import { ModelRoutingCatalog, registerModelRoutingStorageCommands } from '../model/routing-catalog.js';
 import { ModelPricingCatalog } from '../model/pricing-catalog.js';
 import { ProviderStateStore } from '../model/provider-state-store.js';
 import { registerModelCatalogStorageCommands, registerModelProviderStorageCommands } from '../model/catalog-storage-commands.js';
 import { registerModelInvocationStorageCommands } from '../model/model-invocation-storage.js';
-import { BudgetReconciliationService } from '../ops/budget-reconciliation.js';
+import { BudgetReconciliationService, configuredMonthlyModelLimit } from '../ops/budget-reconciliation.js';
 import { registerAlertStorageCommands } from '../ops/alerts.js';
 import { registerRunStorageCapacityCommands, RunStorageCapacityService, defaultRunStorageReservationBytes } from '../ops/run-storage-capacity.js';
 import { registerWorkspaceUsageStorageCommands } from '../ops/workspace-usage.js';
@@ -47,6 +50,7 @@ export function registerStorageWriterCommands(options: StorageWriterCommandRegis
   );
   const systemAvailable = (workspacePath?: string) => store.getSystemMode() === 'ready'
     && isStorageAdmissionAvailable(observeDataFilesystem(config.dataDir, minFreeDiskBytes))
+    && (!workspacePath || isSafeWorkspaceRoot(workspacePath, config.dataDir))
     && (!workspacePath || isStorageAdmissionAvailable(observeWorkspaceFilesystem(workspacePath, minFreeDiskBytes)));
   const runtime = new BotRuntime(store, {
     authorizeAdministrator: (principalId) => {
@@ -70,14 +74,17 @@ export function registerStorageWriterCommands(options: StorageWriterCommandRegis
     database.prepare('INSERT INTO audit_log(principal_id,action,decision,payload,created_at) VALUES (?,?,?,?,?)')
       .run('local-admin', action, 'allow', JSON.stringify(payload), Date.now());
   });
-  const budget = new BudgetReconciliationService(store);
+  const monthlyLimit = configuredMonthlyModelLimit();
+  const budget = new BudgetReconciliationService(store, monthlyLimit);
   const stateKey = process.env.MODEL_STATE_ENCRYPTION_KEY;
   const providerStates = stateKey?.trim() ? new ProviderStateStore(store, stateKey) : undefined;
 
   registerSystemStorageCommands(processor);
+  registerLocalMemoryCommands(processor);
   registerAdminStorageCommands(processor);
   registerAdminDispositionStorageCommands(processor);
   registerApprovalStorageCommands(processor, config);
+  registerWebSearchStorageCommands(processor);
   registerRuntimeStorageCommands(processor, runtime);
   registerExecutionStorageCommands(processor, authorizeToolForExecutionInTransaction);
   registerAlertStorageCommands(processor);
@@ -87,7 +94,7 @@ export function registerStorageWriterCommands(options: StorageWriterCommandRegis
   registerModelProviderStorageCommands(processor, routing);
   registerModelCatalogStorageCommands(processor, routing, pricing, budget);
   registerModelInvocationStorageCommands(processor, () => providerStates,
-    (database, input, now) => runtime.settleRunInTransaction(database, input, now));
+    (database, input, now) => runtime.settleRunInTransaction(database, input, now), monthlyLimit ?? Number.MAX_SAFE_INTEGER);
 
   const retention = config.retention;
   const retentionDays = Number((retention?.streaming_events ?? '7d').slice(0, -1));

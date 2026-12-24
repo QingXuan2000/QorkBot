@@ -1,8 +1,9 @@
 import { createHash, sign, type KeyObject } from 'node:crypto';
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { appendFileSync, realpathSync, readFileSync, readlinkSync, statSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, fstatSync, openSync, realpathSync, readFileSync, readlinkSync, statSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, relative, resolve, sep } from 'node:path';
+import { filePathPolicy } from '../modules/execution/path-policy.js';
 import { fileURLToPath } from 'node:url';
 import type { SandboxExecutionProfile } from '../modules/execution/sandbox-profile.js';
 import { mutationPlanDigest, parseNativeMessage, type NativeMessage } from '../worker/protocol.js';
@@ -26,6 +27,8 @@ export interface SandboxExecutionPrepare {
   permissionProfileId: string;
   resourceGroupKey: string;
   workspacePath: string;
+  externalFile?: { workspacePath: string; targetPath: string };
+  approvedSensitivePath?: string;
   requestDigest: string;
   permissionDigest: string;
   sandboxProfileDigest: string;
@@ -95,12 +98,41 @@ export class SandboxedEngineSession {
 
     const workspacePath = realpathSync(request.workspacePath);
     if (workspacePath === '/' || !statSync(workspacePath).isDirectory()) throw new Error('workspace_path_invalid');
+    if (request.externalFile && (typeof request.externalFile.workspacePath !== 'string'
+      || typeof request.externalFile.targetPath !== 'string' || dirname(request.externalFile.targetPath) !== workspacePath)) {
+      throw new Error('external_target_invalid');
+    }
+    if (request.externalFile) {
+      const policy = filePathPolicy('read', { path: request.externalFile.targetPath }, request.externalFile.workspacePath);
+      if (!policy.outsideWorkspace || policy.protectedPath || policy.resolvedPath !== request.externalFile.targetPath) {
+        throw new Error('external_target_invalid');
+      }
+    }
+    let sensitiveRelative: string | undefined;
+    if (request.approvedSensitivePath) {
+      const originalRoot = request.externalFile?.workspacePath ?? workspacePath;
+      const policy = filePathPolicy('read', { path: request.approvedSensitivePath }, originalRoot);
+      if (!policy.sensitive || policy.protectedPath || policy.resolvedPath !== request.approvedSensitivePath
+        || (request.externalFile ? request.externalFile.targetPath !== request.approvedSensitivePath : policy.outsideWorkspace)) {
+        throw new Error('sensitive_target_invalid');
+      }
+      sensitiveRelative = relative(workspacePath, request.approvedSensitivePath).split(sep).join('/');
+    }
     const enginePath = realpathSync(this.engineBinaryPath);
     if (!statSync(enginePath).isFile()) throw new Error('engine_binary_unavailable');
     const mutationNamespace = mutationTempNamespace(request.executionId);
     pathsValidatedAt = process.hrtime.bigint();
     const unit = `qorkbot-exec-${request.resourceGroupKey}.service`;
-    const child = spawn('/usr/bin/systemd-run', this.#systemdRunArgs(unit, workspacePath, enginePath, request.profile, mutationNamespace), {
+    // A read-only external access mounts exactly the approved file. A mutation keeps
+    // its parent directory because the Engine creates a temporary sibling and renames it.
+    const singleFileMount = request.externalFile && request.profile.filesystem.writableRoots.length === 0
+      ? { hostPath: request.externalFile.targetPath, name: basename(request.externalFile.targetPath) } : undefined;
+    // Pin the approved target and verify the sandbox mounted that same inode.
+    const targetFd = !request.externalFile ? undefined
+      : singleFileMount
+        ? openSync(singleFileMount.hostPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+        : openSync(workspacePath, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    const child = spawn('/usr/bin/systemd-run', this.#systemdRunArgs(unit, workspacePath, enginePath, request.profile, mutationNamespace, sensitiveRelative, singleFileMount), {
       stdio: ['pipe', 'pipe', 'pipe'], env: this.#systemdEnvironment(),
     });
     processSpawnedAt = process.hrtime.bigint();
@@ -112,6 +144,13 @@ export class SandboxedEngineSession {
       if (readyFrame.type !== 'engine.ready' || readyFrame.protocolVersion !== 1) throw new Error('engine_handshake_invalid');
       engineReadyAt = process.hrtime.bigint();
       const observed = this.#verifyBoundary(unit, enginePath, request.profile);
+      if (targetFd !== undefined) {
+        const pinned = fstatSync(targetFd);
+        const mounted = statSync(singleFileMount
+          ? `/proc/${observed.pid}/root/workspace/bot/${singleFileMount.name}`
+          : `/proc/${observed.pid}/root/workspace/bot`);
+        if (pinned.dev !== mounted.dev || pinned.ino !== mounted.ino) throw new Error('external_mount_identity_mismatch');
+      }
       active = {
         request, workspaceRoot: workspacePath, unit, cgroup: observed.cgroup, enginePid: observed.pid,
         engineStartTime: observed.startTime, mutationNamespace, child, exitPromise, nextLine: lines.nextLine, sendLine: lines.sendLine,
@@ -144,7 +183,7 @@ export class SandboxedEngineSession {
       const exited = await this.#withTimeout(exitPromise, 5_000).then(() => true, () => false);
       if (!exited || !this.#verifyUnitClosed(unit)) throw new Error('execution_close_unverified');
       throw error;
-    }
+    } finally { if (targetFd !== undefined) closeSync(targetFd); }
   }
 
   async launch(message: NativeMessage): Promise<{ response: NativeMessage; evidence: SignedSupervisorEvidence }> {
@@ -155,17 +194,16 @@ export class SandboxedEngineSession {
     const tool = payload.tool;
     const args = payload.arguments;
     const rawAuthorization = payload.authorization;
-    if (!['read','stat','list','glob','grep','bash','write','edit'].includes(String(tool)) || !args || typeof args !== 'object' || Array.isArray(args)
+    if (!['read','stat','list','glob','grep','write','edit'].includes(String(tool)) || !args || typeof args !== 'object' || Array.isArray(args)
       || !rawAuthorization || typeof rawAuthorization !== 'object' || Array.isArray(rawAuthorization)) {
       throw new Error('tool_request_invalid');
     }
-    const mode = (args as Record<string, unknown>).mode;
     const mutationProfile = !active.request.profile.process.allowProcessExecution
       && active.request.profile.filesystem.writableRoots.length === 1;
     const mutationTool = tool === 'write' || tool === 'edit';
-    if (active.request.profile.process.allowProcessExecution !== (tool === 'bash' && (mode === 'process' || mode === 'gnu'))
+    if (active.request.profile.process.allowProcessExecution
       || mutationProfile !== mutationTool) {
-      throw new Error('bash_profile_mismatch');
+      throw new Error('native_profile_mismatch');
     }
     const authorization = rawAuthorization as ConsumedAuthorization;
     const now = Date.now();
@@ -180,6 +218,24 @@ export class SandboxedEngineSession {
       || authorization.executionDeadlineAt <= now || authorization.executionDeadlineAt <= authorization.latestStartAt) {
       throw new Error('launch_authorization_invalid');
     }
+    let engineMessage = message;
+    if (active.request.externalFile) {
+      const file = active.request.externalFile;
+      if (!['read','write','edit','grep'].includes(String(tool)) || typeof (args as Record<string, unknown>).path !== 'string') {
+        throw new Error('external_target_invalid');
+      }
+      const policy = filePathPolicy(String(tool), args as Record<string, unknown>, file.workspacePath);
+      if (!policy.outsideWorkspace || policy.protectedPath || policy.resolvedPath !== file.targetPath
+        || policy.sensitive && active.request.approvedSensitivePath !== policy.resolvedPath
+        || dirname(file.targetPath) !== active.workspaceRoot) throw new Error('external_target_changed');
+      engineMessage = { ...message, payload: { ...payload, arguments: { ...args as Record<string, unknown>, path: basename(file.targetPath) } } };
+    } else if (['read','write','edit','grep'].includes(String(tool)) && typeof (args as Record<string, unknown>).path === 'string') {
+      const policy = filePathPolicy(String(tool), args as Record<string, unknown>, active.workspaceRoot);
+      if (policy.outsideWorkspace || policy.protectedPath || !policy.resolvedPath
+        || policy.sensitive && active.request.approvedSensitivePath !== policy.resolvedPath) throw new Error('workspace_target_changed');
+      const path = relative(active.workspaceRoot, policy.resolvedPath).split(sep).join('/') || '.';
+      engineMessage = { ...message, payload: { ...payload, arguments: { ...args as Record<string, unknown>, path } } };
+    }
     active.launched = true;
     const startedAt = Date.now();
     const evidence = this.#signedEvidence(message.executionId, 'process_started', {
@@ -187,8 +243,11 @@ export class SandboxedEngineSession {
       resourceGroupKey: active.request.resourceGroupKey, processIdentityVerified: true,
       processId: active.enginePid, processStartTime: active.engineStartTime, startedAt,
     }, startedAt);
-    active.sendLine(JSON.stringify(message));
-    const response = parseNativeMessage(await this.#withTimeout(active.nextLine(), ENGINE_RESPONSE_TIMEOUT_MS));
+    active.sendLine(JSON.stringify(engineMessage));
+    let response = parseNativeMessage(await this.#withTimeout(active.nextLine(), ENGINE_RESPONSE_TIMEOUT_MS));
+    if (engineMessage !== message && response.type === 'execution.result' && response.payload.noOp === true) {
+      response = { ...response, payload: { ...response.payload, path: (args as Record<string, unknown>).path } };
+    }
     if (response.requestId !== message.requestId || response.executionId !== message.executionId
       || response.workerIdentity !== message.workerIdentity || response.botId !== message.botId
       || response.runId !== message.runId || response.toolCallId !== message.toolCallId
@@ -202,13 +261,6 @@ export class SandboxedEngineSession {
       active.pendingMutationPlan = response;
     } else active.response = response;
     return { response, evidence };
-  }
-
-  // One launch per process. EOF is a cancellation request only while Bash runs.
-  interruptBash(executionId: string): void {
-    const active = this.#active;
-    if (active?.request.executionId === executionId && active.request.profile.process.allowProcessExecution
-      && active.launched && !active.response) active.child.stdin?.end();
   }
 
   async acknowledgeMutation(message: NativeMessage): Promise<NativeMessage> {
@@ -297,10 +349,8 @@ export class SandboxedEngineSession {
       || request.profile.filesystem.readableRoots[0] !== '/workspace/bot'
       || request.profile.filesystem.writableRoots.length > 1
       || (request.profile.filesystem.writableRoots.length === 1 && request.profile.filesystem.writableRoots[0] !== '/workspace/bot')
-      || (request.profile.process.allowProcessExecution && request.profile.filesystem.writableRoots.length !== 1)
-      || (request.profile.process.allowProcessExecution
-        ? request.profile.filesystem.runtimeRoots.length !== 2 || request.profile.filesystem.runtimeRoots[1] !== '/opt/node'
-        : request.profile.filesystem.runtimeRoots.length !== 1)
+      || request.profile.process.allowProcessExecution !== false
+      || request.profile.filesystem.runtimeRoots.length !== 1
       || request.profile.filesystem.runtimeRoots[0] !== '/usr'
       || !request.profile.filesystem.privateTemporaryDirectory
       || request.profile.filesystem.maxTemporaryDirectoryBytes !== 8_388_608
@@ -321,7 +371,8 @@ export class SandboxedEngineSession {
     }
   }
 
-  #systemdRunArgs(unit: string, workspace: string, engine: string, profile: SandboxExecutionProfile, mutationNamespace: string): string[] {
+  #systemdRunArgs(unit: string, workspace: string, engine: string, profile: SandboxExecutionProfile, mutationNamespace: string,
+    sensitiveRelative?: string, externalFile?: { hostPath: string; name: string }): string[] {
     const r = profile.resources;
     const processMode = profile.process.allowProcessExecution;
     const mutationMode = !processMode && profile.filesystem.writableRoots.length === 1;
@@ -332,7 +383,8 @@ export class SandboxedEngineSession {
       `--property=RuntimeMaxSec=${Math.ceil(r.maxDurationMs / 1000)}s`, '--property=TimeoutStopSec=750ms',
       '--property=SendSIGKILL=yes', `--property=LimitNOFILE=${r.maxOpenFiles}`, '--property=KillMode=control-group',
       ...(mutationMode ? [`--property=LimitFSIZE=${r.maxSingleFileBytes}`] : []),
-      '--', '/usr/bin/bwrap', '--unshare-all', '--uid', '0', '--gid', '0', '--cap-drop', 'ALL',
+      '--', '/usr/bin/bwrap', '--unshare-all', ...(profile.network.mode === 'full' ? ['--share-net'] : []),
+      '--uid', '0', '--gid', '0', '--cap-drop', 'ALL',
       '--ro-bind', '/usr', '/usr', ...(processMode
         ? ['--overlay-src', workspace, '--tmp-overlay', '/workspace/bot', '--chdir', '/workspace/bot', '--new-session',
           '--ro-bind', process.execPath, '/opt/node/bin/node',
@@ -341,12 +393,16 @@ export class SandboxedEngineSession {
           '--symlink', '../lib/node_modules/npm/bin/npx-cli.js', '/opt/node/bin/npx']
         : mutationMode
           ? ['--bind', workspace, '/workspace/bot', '--chdir', '/workspace/bot']
-          : ['--ro-bind', workspace, '/workspace/bot']),
+          : externalFile
+            ? ['--dir', '/workspace/bot', '--ro-bind', externalFile.hostPath, '/workspace/bot/' + externalFile.name]
+            : ['--ro-bind', workspace, '/workspace/bot']),
       '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
       ...(processMode ? [] : ['--proc', '/proc']), '--dev', '/dev', '--size', String(profile.filesystem.maxTemporaryDirectoryBytes),
       '--tmpfs', '/tmp', '--ro-bind', engine, '/qorkbot-engine',
-      '--clearenv', '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'QORKBOT_MUTATION_NAMESPACE', mutationNamespace,
-      '--', '/qorkbot-engine', ...(processMode ? ['--bash-overlay'] : []),
+      '--clearenv', '--setenv', 'PATH', processMode ? '/opt/node/bin:/usr/bin:/bin' : '/usr/bin:/bin',
+      '--setenv', 'HOME', '/workspace/bot', '--setenv', 'QORKBOT_MUTATION_NAMESPACE', mutationNamespace,
+      ...(sensitiveRelative ? ['--setenv', 'QORKBOT_APPROVED_FILE', sensitiveRelative] : []),
+      '--', '/qorkbot-engine',
     ];
   }
 
@@ -398,10 +454,6 @@ export class SandboxedEngineSession {
     const workspaceMount = mountInfo.find((line) => line.split(' ')[4] === '/workspace/bot');
     const workspaceMountFields = workspaceMount?.split(' ') ?? [];
     const workspaceMountOptions = workspaceMountFields[5]?.split(',') ?? [];
-    if (profile.process.allowProcessExecution
-      && !(workspaceMount?.includes(' - overlay ') && workspaceMountOptions.includes('rw'))) {
-      throw new Error('bash_overlay_not_verified');
-    }
     if (!profile.process.allowProcessExecution && profile.filesystem.writableRoots.length === 1
       && (!workspaceMountOptions.includes('rw') || workspaceMount?.includes(' - overlay '))) {
       throw new Error('mutation_workspace_mount_not_verified');
@@ -416,8 +468,11 @@ export class SandboxedEngineSession {
     const mountOptions = `${mountFields[5] ?? ''},${mountFields.slice(mountSeparator + 3).join(',')}`;
     const tempFilesystemBounded = mountSeparator > 0 && mountFields[mountSeparator + 1] === 'tmpfs'
       && new RegExp(`(?:^|,)size=${profile.filesystem.maxTemporaryDirectoryBytes / 1024}k(?:,|$)`).test(mountOptions);
+    const networkIsolated = profile.network.mode === 'full'
+      ? readlinkSync(`/proc/${pid}/ns/net`) === hostNetNs
+      : readlinkSync(`/proc/${pid}/ns/net`) !== hostNetNs;
     const namespacesIsolated = readlinkSync(`/proc/${pid}/ns/pid`) !== hostPidNs
-      && readlinkSync(`/proc/${pid}/ns/net`) !== hostNetNs
+      && networkIsolated
       && readlinkSync(`/proc/${pid}/ns/user`) !== hostUserNs;
     if (!noNewPrivileges || openFileLimits[0] !== String(profile.resources.maxOpenFiles)
       || openFileLimits[1] !== String(profile.resources.maxOpenFiles)

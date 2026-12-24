@@ -7,7 +7,7 @@ const validWorkspaceRoot = extra.length === 2 && extra[0] === '--workspace-root'
 const validArguments = extra.length === 0 || validWorkspaceRoot;
 const workspaceRoot = validWorkspaceRoot ? extra[1] : undefined;
 if (!backupPath || !validArguments) {
-  process.stderr.write('Usage: pnpm restore <verified-backup-directory> [--workspace-root <absolute-path>]\n');
+  process.stderr.write('Usage: node dist/restore-cli.js <verified-backup-directory> [--workspace-root <absolute-path>]\n');
   process.exitCode = 2;
 } else {
   try {

@@ -13,7 +13,7 @@ export interface SandboxExecutionProfile {
     allowExternalFilesystem: false;
   };
   process: { allowProcessExecution: boolean; noNewPrivileges: true; isolatedPidNamespace: true };
-  network: { mode: 'none'; independentNamespace: true };
+  network: { mode: 'none'; independentNamespace: true } | { mode: 'full'; independentNamespace: false };
   resources: {
     maxMemoryBytes: 134_217_728;
     maxProcesses: 32;
@@ -26,7 +26,7 @@ export interface SandboxExecutionProfile {
   output: { maxStdoutBytes: 1_048_576; maxStderrBytes: 262_144; maxResultBytes: 1_048_576 };
 }
 
-/** @deprecated Use SandboxExecutionProfile, which also describes Bash and mutation profiles. */
+/** @deprecated Use SandboxExecutionProfile. */
 export type ReadOnlySandboxProfile = SandboxExecutionProfile;
 
 export interface EffectiveSandboxProfile {
@@ -42,19 +42,15 @@ export function createReadOnlySandboxProfile(): EffectiveSandboxProfile {
   return createSandboxProfile('read_only');
 }
 
-/** Process writes are isolated in a disposable overlay, never the host directory. */
-export function createBashSandboxProfile(): EffectiveSandboxProfile {
-  return createSandboxProfile('bash_overlay');
-}
-
 /** Persistent workspace writes are reserved for the atomic Native Engine mutation protocol. */
 export function createMutationSandboxProfile(): EffectiveSandboxProfile {
   return createSandboxProfile('mutation');
 }
 
-function createSandboxProfile(mode: 'read_only' | 'bash_overlay' | 'mutation'): EffectiveSandboxProfile {
-  const processMode = mode === 'bash_overlay';
+function createSandboxProfile(mode: 'read_only' | 'mutation'): EffectiveSandboxProfile {
+  const processMode = false;
   const writable = mode !== 'read_only';
+  const network = { mode: 'none' as const, independentNamespace: true as const };
   const profile: SandboxExecutionProfile = {
     version: 1,
     filesystem: {
@@ -67,7 +63,7 @@ function createSandboxProfile(mode: 'read_only' | 'bash_overlay' | 'mutation'): 
       allowExternalFilesystem: false,
     },
     process: { allowProcessExecution: processMode, noNewPrivileges: true, isolatedPidNamespace: true },
-    network: { mode: 'none', independentNamespace: true },
+    network,
     resources: {
       maxMemoryBytes: 134_217_728,
       maxProcesses: 32,

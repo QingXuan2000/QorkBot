@@ -12,3 +12,6 @@ target/
 *.node
 *.log
 apps/gateway/native/bin/
+.artifacts/
+
+/del/

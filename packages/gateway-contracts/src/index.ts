@@ -1,10 +1,26 @@
 export interface PrincipalScope {
   roles: Array<'client' | 'approver'>;
   botIds: string[];
+  allBots?: boolean;
+}
+
+/** Latest reported input usage in the Bot's current context; null means unavailable. */
+export interface ContextUsage {
+  inputTokens: number | null;
+  contextWindow: number | null;
+  measuredAt: number | null;
+}
+
+export interface MessageContentPart {
+  type: 'text' | 'image' | 'audio' | 'video' | 'file';
+  text?: string;
+  name?: string;
+  source?: { type: 'inline'; mediaType: string; data: string } | { type: 'url'; url: string };
 }
 
 export interface AdmitMessageRequest {
-  message: string;
+  message?: string;
+  parts?: MessageContentPart[];
   requestId?: string;
   expectedHistoryRevision?: number;
 }
@@ -29,6 +45,20 @@ export interface PublicRun {
 
 export interface StopRunResponse { runId: string; status: string }
 
+export type ApprovalGrantScope = 'once' | 'session' | 'always';
+export interface PendingToolApproval {
+  approvalId: string; runId: string; toolCallId: string; toolName: string;
+  arguments: Record<string, unknown>; status: string; requestDigest: string;
+  createdAt: number; deadlineAt: number; onceOnly: boolean;
+  resolvedTargetPath: string | null; permissionRule: string | null;
+}
+export interface ToolApprovalDecision {
+  decision: 'approve' | 'deny'; answer?: string; grantScope?: ApprovalGrantScope;
+}
+export interface ToolApprovalResponse {
+  approvalId: string; runId: string; status: string; replayed: boolean; resume: boolean;
+}
+
 export interface PublicMessage {
   id: string;
   runId: string;
@@ -42,12 +72,37 @@ export interface PublicMessage {
   contentTrust: string;
   instructionAuthority: string;
   provenance: string;
+  toolNames?: string[];
+  toolCalls?: Array<{ id: string; name: string; status: string }>;
 }
 
 export interface PublicEvent { id:number; dataEpoch:string; botId:string; runId:string|null; type:string; payload:Record<string,unknown>; createdAt:number }
 export interface EventCursor { dataEpoch: string; eventId: number }
 export interface SseResetPayload { reason: 'data_epoch_changed'; dataEpoch: string }
 export interface SseAuthorizationRevokedPayload { error: 'unauthorized' }
+
+export const BOT_AVATAR_SHAPES = [
+  'clover',
+  'flower',
+  'triangle',
+  'square',
+  'blob',
+  'ghost',
+  'circle',
+  'drop',
+  'star',
+  'droid',
+  'mech',
+  'alien',
+  'hexagon',
+  'cat',
+  'cloud',
+  'pill',
+  'pebble',
+  'puddle',
+] as const;
+
+export type BotAvatarShape = typeof BOT_AVATAR_SHAPES[number];
 
 export interface PublicBot {
   id: string;
@@ -58,6 +113,9 @@ export interface PublicBot {
   contextVersion: number;
   historyRevision: number;
   availability: string;
+  lastAssistantMessage: string | null;
+  avatarType?: BotAvatarShape;
+  avatarColor?: string;
 }
 
 export const PrincipalScopeSchema = {
@@ -67,15 +125,16 @@ export const PrincipalScopeSchema = {
   properties: {
     roles: { type: 'array', uniqueItems: true, items: { enum: ['client', 'approver'] } },
     botIds: { type: 'array', uniqueItems: true, items: { type: 'string', minLength: 1 } },
+    allBots: { type: 'boolean' },
   },
 } as const;
 
 export const AdmitMessageRequestSchema = {
   type: 'object',
   additionalProperties: false,
-  required: ['message'],
   properties: {
     message: { type: 'string', minLength: 1, maxLength: 32_768 },
+    parts: { type: 'array', minItems: 1, maxItems: 8 },
     requestId: { type: 'string', minLength: 1, maxLength: 200 },
     expectedHistoryRevision: { type: 'integer', minimum: 1 },
   },
@@ -83,12 +142,20 @@ export const AdmitMessageRequestSchema = {
 
 export const PublicBotSchema = {
   type: 'object', additionalProperties: true,
-  required: ['id','name','lifecycleStatus','model','configRevision','contextVersion','historyRevision','availability'],
+  required: ['id','name','lifecycleStatus','model','configRevision','contextVersion','historyRevision','availability','lastAssistantMessage'],
   properties: {
     id: { type: 'string', minLength: 1 }, name: { type: 'string' }, lifecycleStatus: { type: 'string' },
     model: { type: 'string', minLength: 1 }, configRevision: { type: 'integer', minimum: 1 },
     contextVersion: { type: 'integer', minimum: 1 }, historyRevision: { type: 'integer', minimum: 1 },
-    availability: { enum: ['unavailable','blocked','recovering','paused','busy','available'] },
+    availability: { enum: ['unavailable','recovering','paused','busy','available'] },
+    lastAssistantMessage: {
+      oneOf: [
+        { type: 'string', minLength: 1, maxLength: 240 },
+        { type: 'null' },
+      ],
+    },
+    avatarType: { enum: BOT_AVATAR_SHAPES },
+    avatarColor: { type: 'string', pattern: '^#[0-9a-f]{6}$' },
   },
 } as const;
 
@@ -127,6 +194,9 @@ export const PublicMessageSchema = {
     source: { type: 'string' }, content: { type: ['string','null'] }, visibility: { const: 'public' },
     contentTrust: { enum: ['trusted','untrusted','mixed','unknown'] }, instructionAuthority: { enum: ['system','authorized_user','data'] },
     provenance: { type: 'string' },
+    toolNames: { type: 'array', items: { type: 'string' } },
+    toolCalls: { type: 'array', items: { type: 'object', required: ['id', 'name', 'status'],
+      properties: { id: { type: 'string' }, name: { type: 'string' }, status: { type: 'string' } } } },
   },
 } as const;
 
@@ -144,18 +214,63 @@ export const ClientApiPaths = {
   capabilities: 'GET /api/capabilities',
 } as const;
 
-export interface BotChatRequest { message: string; requestId?: string; stream?: boolean }
+export interface BotChatRequest { message?: string; parts?: MessageContentPart[]; requestId?: string; stream?: boolean }
 export interface BotChatResponse { botId: string; runId: string; status: 'completed'; reply: string }
 
 export function isBotChatRequest(value: unknown): value is BotChatRequest {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const candidate = value as Record<string, unknown>;
-  if (Object.keys(candidate).some((key) => key !== 'message' && key !== 'requestId' && key !== 'stream')) return false;
-  return typeof candidate.message === 'string' && candidate.message.trim().length > 0
-    && candidate.message.length <= 32_768
+  if (Object.keys(candidate).some((key) => key !== 'message' && key !== 'parts' && key !== 'requestId' && key !== 'stream')) return false;
+  return requestHasContent(candidate)
     && (candidate.requestId === undefined || typeof candidate.requestId === 'string'
       && candidate.requestId.trim().length > 0 && candidate.requestId.length <= 200)
     && (candidate.stream === undefined || typeof candidate.stream === 'boolean');
+}
+
+function requestHasContent(candidate: Record<string, unknown>): boolean {
+  const messageOk = candidate.message === undefined || typeof candidate.message === 'string'
+    && candidate.message.trim().length > 0 && candidate.message.length <= 32_768;
+  const partsOk = candidate.parts === undefined || validMessageParts(candidate.parts);
+  const hasMessage = typeof candidate.message === 'string' && candidate.message.trim().length > 0;
+  const hasParts = Array.isArray(candidate.parts) && candidate.parts.length > 0;
+  return messageOk && partsOk && (hasMessage || hasParts);
+}
+
+function validMessageParts(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 8) return false;
+  let bytes = 0;
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+    const part = item as Record<string, unknown>;
+    if (part.type === 'text') {
+      if (typeof part.text !== 'string' || part.text.length > 32_768) return false;
+      bytes += part.text.length;
+      continue;
+    }
+    if (!['image', 'audio', 'video', 'file'].includes(String(part.type)) || !part.source || typeof part.source !== 'object' || Array.isArray(part.source)) return false;
+    const source = part.source as Record<string, unknown>;
+    if (source.type === 'inline') {
+      if (typeof source.mediaType !== 'string' || !/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(source.mediaType)
+        || typeof source.data !== 'string' || source.data.length < 1 || source.data.length > 5_500_000
+        || !/^[A-Za-z0-9+/]+={0,2}$/.test(source.data)) return false;
+      bytes += source.data.length;
+    } else if (source.type === 'url') {
+      if (typeof source.url !== 'string' || source.url.length < 1 || source.url.length > 2_048) return false;
+    } else return false;
+    if (part.name !== undefined && (typeof part.name !== 'string' || part.name.length > 256)) return false;
+  }
+  return bytes <= 5_500_000;
+}
+
+/** Persist either plain text or a structured multimodal envelope. */
+export function storedMessageContent(input: { message?: string; parts?: MessageContentPart[] }): string {
+  if (input.parts?.length) {
+    const parts: MessageContentPart[] = [];
+    if (input.message?.trim()) parts.push({ type: 'text', text: input.message });
+    parts.push(...input.parts);
+    return JSON.stringify({ kind: 'qorkbot.content', parts });
+  }
+  return input.message ?? '';
 }
 
 export function isBotChatResponse(value: unknown): value is BotChatResponse {
@@ -169,10 +284,8 @@ export function isBotChatResponse(value: unknown): value is BotChatResponse {
 export function isAdmitMessageRequest(value: unknown): value is AdmitMessageRequest {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const candidate = value as Record<string, unknown>;
-  if (Object.keys(candidate).some((key) => key !== 'message' && key !== 'requestId' && key !== 'expectedHistoryRevision')) return false;
-  return typeof candidate.message === 'string'
-    && candidate.message.trim().length > 0
-    && candidate.message.length <= 32_768
+  if (Object.keys(candidate).some((key) => key !== 'message' && key !== 'parts' && key !== 'requestId' && key !== 'expectedHistoryRevision')) return false;
+  return requestHasContent(candidate)
     && (candidate.requestId === undefined || typeof candidate.requestId === 'string'
       && candidate.requestId.trim().length > 0 && candidate.requestId.length <= 200)
     && (candidate.expectedHistoryRevision === undefined || Number.isSafeInteger(candidate.expectedHistoryRevision)
@@ -182,11 +295,13 @@ export function isAdmitMessageRequest(value: unknown): value is AdmitMessageRequ
 export function isPrincipalScope(value: unknown): value is PrincipalScope {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const candidate = value as Record<string, unknown>;
-  if (Object.keys(candidate).some((key) => key !== 'roles' && key !== 'botIds')) return false;
+  if (Object.keys(candidate).some((key) => key !== 'roles' && key !== 'botIds' && key !== 'allBots')) return false;
   return Array.isArray(candidate.roles)
     && candidate.roles.every((role) => role === 'client' || role === 'approver')
     && new Set(candidate.roles).size === candidate.roles.length
     && Array.isArray(candidate.botIds)
+    && (candidate.allBots === undefined || typeof candidate.allBots === 'boolean')
+    && !(candidate.allBots === true && candidate.botIds.length > 0)
     && candidate.botIds.every((botId) => typeof botId === 'string' && botId.length > 0)
     && new Set(candidate.botIds).size === candidate.botIds.length;
 }
@@ -257,14 +372,24 @@ function nonEmptyString(value: unknown): value is string { return typeof value =
 function safeIntegerAtLeast(value: unknown, minimum: number): value is number {
   return Number.isSafeInteger(value) && Number(value) >= minimum;
 }
+export function isBotAvatarShape(value: unknown): value is BotAvatarShape {
+  return typeof value === 'string' && BOT_AVATAR_SHAPES.includes(value as BotAvatarShape);
+}
+export function isBotAvatarColor(value: unknown): value is string {
+  return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
+}
 
 export function isPublicBot(value: unknown): value is PublicBot {
-  const item = requiredRecord(value, ['id','name','lifecycleStatus','model','configRevision','contextVersion','historyRevision','availability']);
+  const item = requiredRecord(value, ['id','name','lifecycleStatus','model','configRevision','contextVersion','historyRevision','availability','lastAssistantMessage']);
   return Boolean(item && nonEmptyString(item.id) && typeof item.name === 'string'
     && nonEmptyString(item.lifecycleStatus) && nonEmptyString(item.model)
     && safeIntegerAtLeast(item.configRevision, 1) && safeIntegerAtLeast(item.contextVersion, 1)
     && safeIntegerAtLeast(item.historyRevision, 1)
-    && ['unavailable','blocked','recovering','paused','busy','available'].includes(String(item.availability)));
+    && ['unavailable','recovering','paused','busy','available'].includes(String(item.availability))
+    && (item.lastAssistantMessage === null
+      || nonEmptyString(item.lastAssistantMessage) && item.lastAssistantMessage.length <= 240)
+    && (item.avatarType === undefined || isBotAvatarShape(item.avatarType))
+    && (item.avatarColor === undefined || isBotAvatarColor(item.avatarColor)));
 }
 
 export function isRunReference(value: unknown): value is RunReference {
@@ -293,5 +418,8 @@ export function isPublicMessage(value: unknown): value is PublicMessage {
     && safeIntegerAtLeast(item.messageOrdinal, 1) && ['user','assistant','system','tool'].includes(String(item.role))
     && nonEmptyString(item.source) && (item.content === null || typeof item.content === 'string')
     && item.visibility === 'public' && ['trusted','untrusted','mixed','unknown'].includes(String(item.contentTrust))
-    && ['system','authorized_user','data'].includes(String(item.instructionAuthority)) && typeof item.provenance === 'string');
+    && ['system','authorized_user','data'].includes(String(item.instructionAuthority)) && typeof item.provenance === 'string'
+    && (item.toolNames === undefined || Array.isArray(item.toolNames) && item.toolNames.every((name) => typeof name === 'string'))
+    && (item.toolCalls === undefined || Array.isArray(item.toolCalls) && item.toolCalls.every((tool) =>
+      Boolean(tool && typeof tool === 'object' && ['id', 'name', 'status'].every((key) => typeof (tool as Record<string, unknown>)[key] === 'string')))));
 }
